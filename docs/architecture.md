@@ -1,5 +1,25 @@
 # Architecture and implementation decisions
 
+Branch-use correction (2026-10-15): checkout results distinguish a completed branch switch requiring
+saved-change recovery from a blocked checkout. The existing reference/recovery schemas, explicit
+preload methods and authorized main handlers carry `requiresRecovery`, `checkoutReturnBranch` and
+the named `abort-checkout` action; no channel, generic execution or security boundary changes.
+The stash journal optionally records the original branch/tip, destination ref and interrupted-return
+state. Abort validates branch identity/occupancy before scoped rollback, checks out without force,
+restores the saved index/worktree and retains the stash. Staged-application refusals fall back to
+three-way content application only for Git's index-conflict refusal and an unchanged tracked tree.
+Manual/index-fallback recovery retains the stash; only a one-shot checkout reapply drops its exact
+automatic stash. Existing recovery refs remain until dismissed.
+
+Reference enumeration combines branches/tags/remotes in one bounded read. Checkout validation omits
+tracking-count/merged-ancestry and annotation work that is absent from its snapshot, while retaining
+fresh HEAD/ref/upstream/worktree/pending/conflict checks inside the common-directory mutation queue.
+Independent HEAD reads run concurrently; pre-queue discovery avoids a redundant HEAD read. Renderer
+reference actions have a synchronous guard and discard pre-mutation reads, then refresh asynchronously
+after completion. Sidebar Ctrl/Cmd/Shift selection feeds the existing reviewed bulk-delete capability.
+Rename/Delete shortcuts obtain their own fresh review so a keystroke during refresh is not lost.
+See [research alignment](research/fork-catalogue-alignment.md#branch-use-correction--2026-10-15).
+
 CI toolbar correction (2026-10-09): [compact-width accessible names](reviews/ci-releases.md#compact-toolbar-correction--2026-10-09)
 gives ordinary toolbar buttons the same explicit action labels as split/menu buttons. The responsive
 layout and tooltips stay intact; native/package smoke exercises settings entry at three widths.

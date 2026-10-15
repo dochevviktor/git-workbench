@@ -224,6 +224,7 @@ function Workbench({
     | {
         repositoryId: string;
         reference: RepositoryHistoryReference;
+        selection: readonly RepositoryHistoryReference[];
         update: UpdateContextMenu;
       }
     | undefined
@@ -588,7 +589,11 @@ function Workbench({
   }, [active]);
 
   const openReferenceDialog = useCallback(
-    (request: ReferenceDialogRequest, snapshot = referenceContext?.snapshot) => {
+    (
+      request: ReferenceDialogRequest,
+      snapshot = referenceContext?.snapshot,
+      reviewedContext = referenceContext,
+    ) => {
       const generation = ++previewGeneration.current;
       setPreviewError(undefined);
       setReferenceFailure(undefined);
@@ -636,7 +641,7 @@ function Workbench({
         });
         return;
       }
-      setReviewedReferenceContext(referenceContext);
+      setReviewedReferenceContext(reviewedContext);
       setDialogSnapshot(snapshot);
       if (request.kind.startsWith('checkout')) loadLocalChangesPreview();
       setReferenceDialog(request);
@@ -649,6 +654,29 @@ function Workbench({
     setReferenceDialog(undefined);
     setReferenceFailure(undefined);
   }, []);
+
+  const reviewReferenceShortcut = (reference: RepositoryHistoryReference, rename: boolean) => {
+    const owner = active?.id;
+    if (!owner || referenceBusy) return;
+    const generation = ++previewGeneration.current;
+    void window.desktop?.repository.getReferenceContext({ id: owner }).then((result) => {
+      if (activeRepositoryId.current !== owner || previewGeneration.current !== generation) return;
+      if (!result.ok) {
+        reportError(result.error.message);
+        return;
+      }
+      const context = result.value;
+      const branch = context.branches.find((item) => item.fullName === reference.fullName);
+      const tag = context.tags.find((item) => item.fullName === reference.fullName);
+      if (branch && (rename || (!branch.isHead && !branch.worktreePath)))
+        openReferenceDialog(
+          { kind: rename ? 'rename-branch' : 'delete-branch', branch },
+          context.snapshot,
+          context,
+        );
+      else if (tag && !rename) openReferenceDialog({ kind: 'delete-tag', tag }, context.snapshot, context);
+    });
+  };
 
   const openWorktreeDialog = useCallback(
     (request: WorktreeDialogRequest) => {
@@ -812,6 +840,7 @@ function Workbench({
             setReferenceDialog(undefined);
             setReferenceFailure(undefined);
             setReferenceStatus({ message: result.message, blocked: false });
+            if (result.requiresRecovery) setView('changes');
             refresh();
             return;
           }
@@ -827,7 +856,16 @@ function Workbench({
           reloadReferences();
         });
     },
-    [active?.id, applyReference, dialogSnapshot, referenceDialog, refresh, reloadReferences, reportError],
+    [
+      active?.id,
+      applyReference,
+      dialogSnapshot,
+      referenceDialog,
+      refresh,
+      reloadReferences,
+      reportError,
+      setView,
+    ],
   );
 
   const checkoutBranch = useCallback(
@@ -2517,8 +2555,38 @@ function Workbench({
     });
   };
 
-  const referenceMenuItems = (reference: RepositoryHistoryReference) => {
+  const referenceMenuItems = (
+    reference: RepositoryHistoryReference,
+    selection: readonly RepositoryHistoryReference[] = [],
+  ) => {
     const context = referencesReady ? referenceContext : undefined;
+    if (selection.length > 1 && selection.every((item) => item.kind === 'branch')) {
+      const fullNames = selection.map((item) => item.fullName);
+      const unavailable =
+        context &&
+        fullNames.some((name) => {
+          const branch = context.branches.find((item) => item.fullName === name);
+          return !branch || branch.isHead || branch.worktreePath;
+        });
+      return [
+        {
+          id: 'delete-selected-branches',
+          label: `Delete ${fullNames.length} Branches…`,
+          disabled: !context || referenceBusy || Boolean(unavailable),
+          disabledReason: !context
+            ? referenceLoading
+            : unavailable
+              ? 'The selection includes the current branch, an occupied branch, or a branch that no longer exists.'
+              : undefined,
+          run: () =>
+            openReferenceDialog({
+              kind: 'delete-references',
+              referenceType: 'branch',
+              selectedFullNames: fullNames,
+            }),
+        },
+      ];
+    }
     const current = context?.branches.find((candidate) => candidate.isHead);
     const branch = context?.branches.find((candidate) => candidate.fullName === reference.fullName);
     const tag = context?.tags.find((candidate) => candidate.fullName === reference.fullName);
@@ -2933,18 +3001,22 @@ function Workbench({
       items.push(...customItems('branch', reference.fullName));
     return items;
   };
-  const openReferenceMenu = (reference: RepositoryHistoryReference, event: ReactMouseEvent<HTMLElement>) => {
+  const openReferenceMenu = (
+    reference: RepositoryHistoryReference,
+    event: ReactMouseEvent<HTMLElement>,
+    selection: readonly RepositoryHistoryReference[] = [],
+  ) => {
     pendingReferenceMenu.current = undefined;
     const update = showContextMenu({
       anchor: contextMenuAnchor(event, event.currentTarget),
       label: reference.name,
-      items: referenceMenuItems(reference),
+      items: referenceMenuItems(reference, selection),
       onClose: () => {
         pendingReferenceMenu.current = undefined;
       },
     });
     if (active && !referencesReady)
-      pendingReferenceMenu.current = { repositoryId: active.id, reference, update };
+      pendingReferenceMenu.current = { repositoryId: active.id, reference, selection, update };
   };
   useLayoutEffect(() => {
     const pending = pendingReferenceMenu.current;
@@ -2955,7 +3027,7 @@ function Workbench({
     }
     if (!referencesReady) return;
     pendingReferenceMenu.current = undefined;
-    pending.update(referenceMenuItems(pending.reference));
+    pending.update(referenceMenuItems(pending.reference, pending.selection));
   });
 
   const error = desktop.error ?? repositoryError ?? operationError;
@@ -3279,22 +3351,19 @@ function Workbench({
                 else revealSearchResult(reference.target);
               }}
               onReferenceRename={(reference) => {
-                const branch = referenceContext?.branches.find(
-                  (candidate) => candidate.fullName === reference.fullName,
-                );
-                if (branch && !referenceBusy) openReferenceDialog({ kind: 'rename-branch', branch });
+                reviewReferenceShortcut(reference, true);
               }}
-              onReferenceDelete={(reference) => {
+              onReferenceDelete={(reference, selection) => {
                 if (referenceBusy) return;
-                const branch = referenceContext?.branches.find(
-                  (candidate) => candidate.fullName === reference.fullName,
-                );
-                const tag = referenceContext?.tags.find(
-                  (candidate) => candidate.fullName === reference.fullName,
-                );
-                if (branch && !branch.isHead && !branch.worktreePath)
-                  openReferenceDialog({ kind: 'delete-branch', branch });
-                else if (tag) openReferenceDialog({ kind: 'delete-tag', tag });
+                if (selection.length > 1) {
+                  openReferenceDialog({
+                    kind: 'delete-references',
+                    referenceType: 'branch',
+                    selectedFullNames: selection.map((item) => item.fullName),
+                  });
+                  return;
+                }
+                reviewReferenceShortcut(reference, false);
               }}
               onReferenceDragStart={onReferenceDragStart}
               onReferenceDrop={onReferenceDrop}

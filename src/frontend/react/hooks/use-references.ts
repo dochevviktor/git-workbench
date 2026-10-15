@@ -29,6 +29,7 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
   const [error, setError] = useState<string>();
   const generation = useRef(0);
   const operationGeneration = useRef(0);
+  const actionInFlight = useRef(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -51,6 +52,7 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
   }, []);
 
   const reload = useCallback(() => {
+    if (actionInFlight.current) return;
     if (!repositoryId) {
       setContext(undefined);
       setRemotes([]);
@@ -80,6 +82,7 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
     generation.current += 1;
     operationGeneration.current += 1;
     setBusy(false);
+    actionInFlight.current = false;
     setContext(undefined);
     setRemotes([]);
     setError(undefined);
@@ -100,7 +103,10 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
       if (!repositoryId || !api) {
         throw new Error('Open this application in Electron to change branches and tags.');
       }
+      if (actionInFlight.current) throw new Error('A reference action is already running.');
+      actionInFlight.current = true;
       setBusy(true);
+      generation.current++;
       const actionGeneration = operationGeneration.current;
       try {
         const current = context;
@@ -115,22 +121,20 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
         const operation = await waitForOperation(api, accepted);
         if (operation.result?.kind !== 'reference') throw new Error(operation.message);
         const result = operation.result.value;
-        // Watcher refreshes can run during a write. Only a read started after completion may
-        // supply the next dialog's snapshot; invalidate any earlier read before requesting it.
-        if (!mounted.current || operationGeneration.current !== actionGeneration) return result;
-        generation.current++;
-        const refreshed = await read(repositoryId).catch(() => undefined);
-        if (mounted.current && operationGeneration.current === actionGeneration) {
-          generation.current++;
-          setContext(refreshed);
-          setLoading(false);
-        }
         return result;
       } finally {
-        if (mounted.current && operationGeneration.current === actionGeneration) setBusy(false);
+        if (mounted.current && operationGeneration.current === actionGeneration) {
+          actionInFlight.current = false;
+          generation.current++;
+          setContext(undefined);
+          setBusy(false);
+          // Completion is visible immediately. Refresh in the background; the backend still
+          // revalidates every subsequent mutation, and the old context cannot open a new review.
+          reload();
+        }
       }
     },
-    [context, read, repositoryId],
+    [context, reload, repositoryId],
   );
 
   const applyRemote = useCallback(

@@ -1243,7 +1243,8 @@ export class RepositoryService {
     onCommand?: (args: readonly string[]) => void,
     progress?: Pick<OperationHandle, 'appendOutput' | 'setProgress'>,
   ): Promise<RepositoryReferenceActionResult> {
-    const cached = await this.requireWorktree(ownerId, request.id);
+    // Resolve the queue without reading HEAD twice. The fresh worktree read remains inside it.
+    const cached = await this.refreshOpenRepository(ownerId, request.id, false);
     return this.withRepositoryMutation(cached.commonDir, async () => {
       const summary = await this.requireWorktree(ownerId, request.id);
       try {
@@ -1258,13 +1259,17 @@ export class RepositoryService {
         const changesSnapshot = 'changesSnapshot' in action ? action.changesSnapshot : undefined;
         // Validate the original reference snapshot before saving any local changes.
         if (policy !== 'keep') {
-          const context = await readReferenceContext(this.runner, {
-            repositoryId: request.id,
-            cwd: summary.worktreePath,
-            gitDir: summary.gitDir,
-            worktreePath: summary.worktreePath,
-            head: summary.head,
-          });
+          const context = await readReferenceContext(
+            this.runner,
+            {
+              repositoryId: request.id,
+              cwd: summary.worktreePath,
+              gitDir: summary.gitDir,
+              worktreePath: summary.worktreePath,
+              head: summary.head,
+            },
+            'checkout',
+          );
           if (context.snapshot !== request.snapshot) throw new StaleReferenceSnapshotError();
         }
         return await withLocalChanges(
@@ -1343,6 +1348,18 @@ export class RepositoryService {
             return result;
           },
           signal,
+          (result, outcome) =>
+            result.status === 'applied'
+              ? {
+                  ...result,
+                  requiresRecovery: true,
+                  message:
+                    `${result.message} ${outcome === 'conflicted' ? 'Resolve the saved changes in Local Changes.' : 'The saved index could not be restored. Review the changes before continuing.'} You can abort${summary.head.state === 'branch' ? ' to return to the original branch' : ''}. The stash is retained.`.slice(
+                      0,
+                      512,
+                    ),
+                }
+              : result,
         );
       } catch (error) {
         if (error instanceof StaleReferenceSnapshotError) {
@@ -4179,9 +4196,11 @@ export class RepositoryService {
   }
 
   private async discoverHead(directory: string): Promise<RepositoryHead> {
-    const fullName = await this.optionalOutput(directory, ['symbolic-ref', '--quiet', 'HEAD']);
+    const [fullName, commit] = await Promise.all([
+      this.optionalOutput(directory, ['symbolic-ref', '--quiet', 'HEAD']),
+      this.optionalOutput(directory, ['rev-parse', '--verify', '--quiet', 'HEAD']),
+    ]);
     const branch = fullName?.startsWith('refs/heads/') ? fullName.slice('refs/heads/'.length) : fullName;
-    const commit = await this.optionalOutput(directory, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     if (branch && commit) return { state: 'branch', name: branch, commit };
     if (branch) return { state: 'unborn', name: branch, commit: null };
     if (commit) return { state: 'detached', name: null, commit };

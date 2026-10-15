@@ -210,7 +210,11 @@ export async function resolveConflict(
 
 async function afterResolution(runner: ConflictRunner, context: ConflictContext, id: string) {
   const state = await readConflictState(runner, context, { id });
-  if (state.conflictedCount === 0 && state.operation === 'stash')
+  if (
+    state.conflictedCount === 0 &&
+    state.operation === 'stash' &&
+    !(await readStashApplication(context.gitDir))?.checkoutFrom
+  )
     await finishStashApplication(context.gitDir);
   return state;
 }

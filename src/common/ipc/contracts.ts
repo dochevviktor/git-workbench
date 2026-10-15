@@ -1251,6 +1251,8 @@ export const repositoryReferenceActionResultSchema = z.discriminatedUnion('statu
     /** Git's own output, kept as bounded inert text. */
     output: z.string().max(65_536),
     head: repositoryHeadSchema,
+    /** Checkout completed, but saved changes require manual resolution. */
+    requiresRecovery: z.boolean().optional(),
   }),
   z.strictObject({
     status: z.literal('blocked'),
@@ -2296,6 +2298,7 @@ export const repositoryRebaseBackupSchema = z.strictObject({
 });
 export const repositoryRecoveryStateSchema = z.strictObject({
   operationLabel: z.string().max(512).optional(),
+  checkoutReturnBranch: z.string().min(1).max(4_096).optional(),
   snapshot: repositoryDiffSnapshotSchema,
   pendingOperation: repositoryCommitPendingOperationSchema.nullable(),
   copies: z.array(repositoryRecoveryCopySchema).max(100),
@@ -2306,7 +2309,16 @@ export const repositoryRecoveryStateSchema = z.strictObject({
 export const repositoryRecoveryRequestSchema = z.strictObject({
   id: repositoryIdSchema,
   snapshot: repositoryDiffSnapshotSchema,
-  action: z.enum(['continue', 'skip', 'abort', 'apply', 'finish', 'drop', 'dismiss-rebase-backup']),
+  action: z.enum([
+    'continue',
+    'skip',
+    'abort',
+    'abort-checkout',
+    'apply',
+    'finish',
+    'drop',
+    'dismiss-rebase-backup',
+  ]),
   copyId: z.uuid().optional(),
 });
 

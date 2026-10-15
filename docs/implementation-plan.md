@@ -1,5 +1,11 @@
 # Git Workbench implementation plan
 
+Branch-use follow-up (2026-10-15): correct F12/P05 checkout conflict reporting, sidebar multi-selection
+and missing-upstream presentation, with F15/F17/P06 abort-to-source recovery and bounded P14 performance
+work. The source-return option is explicitly requested behavior; the catalogue's captured Abort stayed
+on the destination. [Alignment and evidence](research/fork-catalogue-alignment.md#branch-use-correction--2026-10-15)
+retain this distinction and native-platform limits. Verification is recorded in the progress ledger.
+
 CI toolbar correction (2026-10-09): [packaged native failures](reviews/ci-releases.md#compact-toolbar-correction--2026-10-09)
 at `5d27bc6` share an accessible-name change at compact widths. Explicit toolbar action labels and
 a three-width native/package regression address it. The first hosted rerun also exposed a watcher-limit
@@ -299,6 +305,26 @@ automatic stash/reapply, specialized conflict continuation, and worktree-owned t
 outside this slice; F38 Lean Branching remains separate.
 
 ## Progress ledger
+
+Branch-use follow-up, 2026-10-15: `npm run check` passes **753 tests with 11 capability/benchmark skips**,
+including type/lint/format checks; production build passes. All **24 targeted headless Electron
+scenarios pass**, including desktop/preload smoke, with no automatic retries. Disposable tests cover staged/unstaged
+checkout conflicts, restart/finish, return/stay abort, moved/occupied source refusal, index-only
+fallback, an interrupted return and retention of older stashes. Headless tests cover Ctrl/Cmd/Shift selection, counted review,
+warning tooltip, reload/return and a deliberately held post-checkout reference read. An initial
+optimization incorrectly rechecked operation-busy state inside its own registered job; the UI suite
+exposed it, and queue discovery plus an operation-registry regression correct it. The old stale-branch
+test also used the exact title now extended by the requested tooltip; its assertion now verifies that
+tooltip while retaining the same Git checks. Removing the completion wait also exposed an F2 request
+arriving during reference refresh. Rename/Delete now acquire a fresh review; the held-refresh scenario
+verifies that the keystroke survives until its result arrives. Final checks include these corrections.
+
+The 1,000-branch fixture measures **14 → 9 Git processes per clean checkout** (36% fewer); full
+reference enumeration uses one process instead of three, and checkout validation skips unused ancestry
+counts. Linux backend samples are roughly 50–64 ms and do not establish a significant wall-clock
+speedup alone. The controlled UI test proves completion is no longer held by a slow reference refresh.
+Native Windows/macOS latency, other large-repository workloads and P14's wider release gates remain
+unverified; no entire phase is promoted by this correction.
 
 CI compact toolbar correction, 2026-10-09: `npm run check` passes **736 unit/integration tests with
 11 capability/benchmark skips**, build/AppImage creation pass, and **20 packaged scenarios pass with

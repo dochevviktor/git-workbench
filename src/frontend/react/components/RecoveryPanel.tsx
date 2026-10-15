@@ -27,6 +27,7 @@ export function RecoveryPanel({
   const [error, setError] = useState<string>();
   const [running, setRunning] = useState(false);
   const [confirmAbort, setConfirmAbort] = useState<string>();
+  const [returnToBranch, setReturnToBranch] = useState(true);
   useEffect(() => {
     let active = true;
     const read = async () => {
@@ -154,10 +155,33 @@ export function RecoveryPanel({
                 danger
                 busy={running}
                 className="p05-dialog p06-dialog"
-                onSubmit={() => void run('abort', undefined, confirmAbort)}
+                onSubmit={() =>
+                  void run(
+                    state.checkoutReturnBranch && returnToBranch ? 'abort-checkout' : 'abort',
+                    undefined,
+                    confirmAbort,
+                  )
+                }
                 onClose={() => setConfirmAbort(undefined)}
               >
-                {null}
+                {state.checkoutReturnBranch && (
+                  <>
+                    <dt />
+                    <dd>
+                      <label className="reference-checkbox">
+                        <input
+                          type="checkbox"
+                          checked={returnToBranch}
+                          onChange={(event) => setReturnToBranch(event.target.checked)}
+                        />
+                        Return to '{state.checkoutReturnBranch}' and restore my changes
+                      </label>
+                      <p className="dialog-inline-note">
+                        The saved stash is kept. Current conflict resolution edits will be discarded.
+                      </p>
+                    </dd>
+                  </>
+                )}
               </DialogShell>
             )}
           </div>
@@ -200,7 +224,7 @@ export function RecoveryPanel({
                 ) : (
                   <button
                     className="button button-small"
-                    title="Dismiss this entry; the saved Git stash is retained"
+                    title="Dismiss this recovery entry; existing Git stashes are retained"
                     disabled={disabled}
                     onClick={() => void run('drop', copy.id)}
                   >
@@ -211,8 +235,8 @@ export function RecoveryPanel({
             ))}
             {Boolean(state?.copies.length) && (
               <p className="muted">
-                Recovery copies preserve staged, unstaged, and untracked changes. The corresponding Git
-                stashes remain available after an entry is dismissed.
+                Recovery copies preserve staged, unstaged, and untracked changes. Dismissing an entry never
+                deletes an existing Git stash.
               </p>
             )}
           </details>

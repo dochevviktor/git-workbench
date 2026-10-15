@@ -445,6 +445,49 @@ describe('review correctness regressions', () => {
 });
 
 describe('branch workflow recovery', () => {
+  it('measures checkout process work with 1000 local branches', async () => {
+    const commands: string[][] = [];
+    const f = await fixture((git) => ({
+      executable: git.executable,
+      version: () => git.version(),
+      run: async (args, options) => {
+        commands.push([...args]);
+        return git.run(args, options);
+      },
+    }));
+    const head = await f.run('rev-parse', 'HEAD');
+    await f.git.run(['update-ref', '--stdin'], {
+      cwd: f.cwd,
+      stdin: Array.from({ length: 1000 }, (_, i) => `create refs/heads/topic-${i} ${head}\n`).join(''),
+    });
+    const timings: number[] = [];
+    const counts: number[] = [];
+    for (const name of ['topic-0', 'main', 'topic-1', 'main']) {
+      const context = await f.service.getReferenceContext(1, f.id);
+      commands.length = 0;
+      const start = performance.now();
+      const operation = await terminal(
+        f.service,
+        f.service.startReferenceAction(1, {
+          id: f.id,
+          snapshot: context.snapshot,
+          action: { kind: 'checkout-branch', fullName: `refs/heads/${name}` },
+        }),
+      );
+      timings.push(Math.round(performance.now() - start));
+      counts.push(commands.length);
+      expect(operation).toMatchObject({
+        status: 'succeeded',
+        result: { kind: 'reference', value: { status: 'applied', head: { name } } },
+      });
+      expect(commands.length).toBeLessThanOrEqual(9);
+    }
+    console.info('Branch checkout (1000 refs)', {
+      timings,
+      counts,
+      commands: commands.map((args) => args.slice(0, 3).join(' ')),
+    });
+  });
   it('checks out an explicitly selected inactive Pull destination and preserves local changes', async () => {
     const f = await remoteFixture();
     await f.run('checkout', '--quiet', '-b', 'topic');
@@ -495,9 +538,61 @@ describe('branch workflow recovery', () => {
     expect(await f.run('show', ':base.txt')).toBe('staged');
     expect(await readFile(join(f.cwd, 'base.txt'), 'utf8')).toBe('staged\nunstaged\n');
     expect(await readFile(join(f.cwd, 'new.txt'), 'utf8')).toBe('untracked\n');
+    expect(await f.run('stash', 'list')).toBe('');
     expect((await f.service.getRecovery(1, f.id)).copies).toMatchObject([
       { pending: false, commitId: expect.any(String) },
     ]);
+  });
+
+  it('drops only the automatic stash after a one-shot checkout', async () => {
+    const f = await fixture();
+    await writeFile(join(f.cwd, 'base.txt'), 'older saved work\n');
+    await f.run('stash', 'push', '-m', 'Keep this older stash');
+    const older = await f.run('rev-parse', 'refs/stash');
+    await f.run('branch', 'topic');
+    await writeFile(join(f.cwd, 'base.txt'), 'current work\n');
+    const preview = await f.service.previewLocalChanges(1, f.id);
+    expect(
+      await f.apply({
+        kind: 'checkout-branch',
+        fullName: 'refs/heads/topic',
+        localChanges: 'stash',
+        changesSnapshot: preview.snapshot,
+      }),
+    ).toMatchObject({ status: 'applied' });
+    expect(await f.run('stash', 'list', '--format=%H')).toBe(older);
+    expect(await readFile(join(f.cwd, 'base.txt'), 'utf8')).toBe('current work\n');
+  });
+
+  it('retains index-only changes for recovery when an index fallback merges without conflicts', async () => {
+    const f = await fixture();
+    await f.run('checkout', '-qb', 'topic');
+    await writeFile(join(f.cwd, 'base.txt'), 'topic\n');
+    await f.run('commit', '-qam', 'topic');
+    await f.run('checkout', '-q', 'main');
+    await writeFile(join(f.cwd, 'base.txt'), 'index only\n');
+    await f.run('add', 'base.txt');
+    await writeFile(join(f.cwd, 'base.txt'), 'base\n');
+    const preview = await f.service.previewLocalChanges(1, f.id);
+    expect(
+      await f.apply({
+        kind: 'checkout-branch',
+        fullName: 'refs/heads/topic',
+        localChanges: 'stash',
+        changesSnapshot: preview.snapshot,
+      }),
+    ).toMatchObject({
+      status: 'applied',
+      requiresRecovery: true,
+      message: expect.stringContaining('saved index'),
+    });
+    expect(await f.run('ls-files', '--unmerged')).toBe('');
+    expect((await f.service.getRecovery(1, f.id)).pendingOperation).toBe('stash');
+    expect(await recoveryOperation(f.service, f.id, 'abort-checkout')).toMatchObject({ status: 'succeeded' });
+    expect(await f.run('branch', '--show-current')).toBe('main');
+    expect(await f.run('show', ':base.txt')).toBe('index only');
+    expect(await readFile(join(f.cwd, 'base.txt'), 'utf8')).toBe('base\n');
+    expect(await f.run('stash', 'list')).not.toBe('');
   });
 
   it('refuses a changed discard preview and retains a recoverable copy of a confirmed discard', async () => {
@@ -549,28 +644,31 @@ describe('branch workflow recovery', () => {
     expect((await f.service.getRecovery(1, f.id)).copies).toHaveLength(1);
   });
 
-  it('keeps saved changes discoverable after checkout conflicts and service restart', async () => {
+  it.each([false, true])('keeps checkout conflicts resolvable across restart (staged=%s)', async (staged) => {
     const f = await fixture();
     await f.run('checkout', '--quiet', '-b', 'topic');
     await writeFile(join(f.cwd, 'base.txt'), 'topic\n');
     await f.run('commit', '--quiet', '-am', 'topic');
     await f.run('checkout', '--quiet', 'main');
     await writeFile(join(f.cwd, 'base.txt'), 'local\n');
+    if (staged) await f.run('add', 'base.txt');
     const preview = await f.service.previewLocalChanges(1, f.id);
-    await expect(
-      f.apply({
+    expect(
+      await f.apply({
         kind: 'checkout-branch',
         fullName: 'refs/heads/topic',
         localChanges: 'stash',
         changesSnapshot: preview.snapshot,
       }),
-    ).rejects.toMatchObject({ code: 'OPERATION_FAILED', message: expect.stringContaining('Recovery') });
+    ).toMatchObject({ status: 'applied', requiresRecovery: true, head: { name: 'topic' } });
+    expect(await f.run('branch', '--show-current')).toBe('topic');
     f.service.dispose();
     const reopened = new RepositoryService({ storagePath: f.storagePath, runner: f.git });
     services.push(reopened);
     await reopened.open(1, f.cwd);
     const recovery = await reopened.getRecovery(1, f.id);
     expect(recovery.copies[0]?.pending).toBe(true);
+    expect(recovery.checkoutReturnBranch).toBe('main');
     expect(await f.run('show', `${recovery.copies[0]!.commitId}:base.txt`)).toBe('local');
     expect(await f.run('ls-files', '--unmerged')).not.toBe('');
     await writeFile(join(f.cwd, 'base.txt'), 'resolved\n');
@@ -586,6 +684,103 @@ describe('branch workflow recovery', () => {
         }),
       ),
     ).toMatchObject({ status: 'succeeded' });
+    expect(await f.run('stash', 'list')).not.toBe('');
+    expect(await f.run('show', ':base.txt')).toBe('resolved');
+    expect((await reopened.getRecovery(1, f.id)).pendingOperation).toBeNull();
+  });
+
+  it.each(['return', 'stay', 'moved', 'occupied'] as const)(
+    'aborts checkout conflicts safely: %s',
+    async (action) => {
+      const f = await fixture();
+      await f.run('checkout', '-qb', 'topic');
+      await writeFile(join(f.cwd, 'base.txt'), 'topic\n');
+      await f.run('commit', '-qam', 'topic');
+      const target = await f.run('rev-parse', 'HEAD');
+      await f.run('checkout', '-q', 'main');
+      await writeFile(join(f.cwd, 'base.txt'), 'staged\n');
+      await f.run('add', 'base.txt');
+      await writeFile(join(f.cwd, 'base.txt'), 'staged\nunstaged\n');
+      await writeFile(join(f.cwd, 'new.txt'), 'untracked\n');
+      const preview = await f.service.previewLocalChanges(1, f.id);
+      expect(
+        await f.apply({
+          kind: 'checkout-branch',
+          fullName: 'refs/heads/topic',
+          localChanges: 'stash',
+          changesSnapshot: preview.snapshot,
+        }),
+      ).toMatchObject({ status: 'applied', requiresRecovery: true });
+      const saved = await f.run('rev-parse', 'refs/stash');
+      if (action === 'moved') await f.run('update-ref', 'refs/heads/main', target);
+      if (action === 'occupied') await f.run('worktree', 'add', join(f.root, 'other'), 'main');
+      // Independent edits outside the stash's rollback scope must survive either abort route.
+      await writeFile(join(f.cwd, 'unrelated.txt'), 'keep\n');
+      const before = await f.run('ls-files', '--stage');
+      const result = await recoveryOperation(f.service, f.id, action === 'stay' ? 'abort' : 'abort-checkout');
+      expect(await f.run('rev-parse', 'refs/stash')).toBe(saved);
+      expect(await readFile(join(f.cwd, 'unrelated.txt'), 'utf8')).toBe('keep\n');
+      if (action === 'moved' || action === 'occupied') {
+        expect(result.status).toBe('failed');
+        expect(await f.run('ls-files', '--stage')).toBe(before);
+        expect(await f.run('branch', '--show-current')).toBe('topic');
+      } else {
+        expect(result.status).toBe('succeeded');
+        expect(await f.run('ls-files', '--unmerged')).toBe('');
+        expect((await f.service.getRecovery(1, f.id)).pendingOperation).toBeNull();
+        if (action === 'return') {
+          expect(await f.run('branch', '--show-current')).toBe('main');
+          expect(await f.run('show', ':base.txt')).toBe('staged');
+          expect(await readFile(join(f.cwd, 'base.txt'), 'utf8')).toBe('staged\nunstaged\n');
+          expect(await readFile(join(f.cwd, 'new.txt'), 'utf8')).toBe('untracked\n');
+        } else {
+          expect(await f.run('branch', '--show-current')).toBe('topic');
+          expect(await f.run('diff', 'HEAD')).toBe('');
+        }
+      }
+    },
+  );
+
+  it('resumes an interrupted return after checkout without losing the saved index', async () => {
+    let interruptReturn = false;
+    const f = await fixture((git) => ({
+      executable: git.executable,
+      version: () => git.version(),
+      run: async (args, options) => {
+        const result = await git.run(args, options);
+        if (interruptReturn && args[0] === 'checkout' && args[1] === '--no-recurse-submodules') {
+          interruptReturn = false;
+          throw new Error('Simulated interruption after returning to the original branch.');
+        }
+        return result;
+      },
+    }));
+    await f.run('checkout', '-qb', 'topic');
+    await writeFile(join(f.cwd, 'base.txt'), 'topic\n');
+    await f.run('commit', '-qam', 'topic');
+    await f.run('checkout', '-q', 'main');
+    await writeFile(join(f.cwd, 'base.txt'), 'saved index\n');
+    await f.run('add', 'base.txt');
+    const preview = await f.service.previewLocalChanges(1, f.id);
+    expect(
+      await f.apply({
+        kind: 'checkout-branch',
+        fullName: 'refs/heads/topic',
+        localChanges: 'stash',
+        changesSnapshot: preview.snapshot,
+      }),
+    ).toMatchObject({ requiresRecovery: true });
+    interruptReturn = true;
+    expect(await recoveryOperation(f.service, f.id, 'abort-checkout')).toMatchObject({ status: 'failed' });
+    expect(await f.run('branch', '--show-current')).toBe('main');
+    f.service.dispose();
+    await f.service.settled();
+    const reopened = new RepositoryService({ storagePath: f.storagePath, runner: f.git });
+    services.push(reopened);
+    await reopened.open(1, f.cwd);
+    expect(await recoveryOperation(reopened, f.id, 'abort-checkout')).toMatchObject({ status: 'succeeded' });
+    expect(await f.run('show', ':base.txt')).toBe('saved index');
+    expect(await f.run('stash', 'list')).not.toBe('');
   });
 
   it('merges a divergent branch through the operation registry and preserves both parents', async () => {

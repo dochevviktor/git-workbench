@@ -10,6 +10,8 @@ import type {
 } from '../../../common/ipc/contracts';
 import type { HistoryRevealRequest } from '../hooks/use-repository-history';
 import { referenceSections } from '../lib/references';
+import { emptySelection, pruneSelection, selectKey } from '../lib/list-selection';
+import type { ListSelection } from '../lib/list-selection';
 import type { ReferenceTreeNode } from '../lib/references';
 import {
   BranchIcon,
@@ -23,6 +25,7 @@ import {
   StashItemIcon,
   SubmoduleIcon,
   TagIcon,
+  WarningIcon,
 } from './Icons';
 import { CommitSearchPanel } from './CommitSearchPanel';
 import { TreeView } from './TreeView';
@@ -51,7 +54,9 @@ interface RepositorySidebarProps {
   readonly onReferenceSelect: (reference: RepositoryHistoryReference) => void;
   readonly onReferenceActivate?: ((reference: RepositoryHistoryReference) => void) | undefined;
   readonly onReferenceRename?: ((reference: RepositoryHistoryReference) => void) | undefined;
-  readonly onReferenceDelete?: ((reference: RepositoryHistoryReference) => void) | undefined;
+  readonly onReferenceDelete?:
+    | ((reference: RepositoryHistoryReference, selection: readonly RepositoryHistoryReference[]) => void)
+    | undefined;
   readonly onReferenceDragStart: (
     reference: RepositoryHistoryReference,
     event: ReactDragEvent<HTMLElement>,
@@ -63,6 +68,7 @@ interface RepositorySidebarProps {
   readonly onReferenceContextMenu: (
     reference: RepositoryHistoryReference,
     event: ReactMouseEvent<HTMLElement>,
+    selection: readonly RepositoryHistoryReference[],
   ) => void;
   readonly onSectionContextMenu: (section: string, event: ReactMouseEvent<HTMLElement>) => void;
   readonly onRemoteContextMenu: (remote: string, event: ReactMouseEvent<HTMLElement>) => void;
@@ -82,6 +88,7 @@ interface SidebarSession {
   readonly filter: string;
   readonly toggled: ReadonlySet<string>;
   readonly activeKey: string | undefined;
+  readonly selection?: ListSelection;
 }
 const sidebarSessions = repositorySessionMap<SidebarSession>();
 
@@ -89,13 +96,8 @@ function trackingText(
   reference: RepositoryHistoryReference,
   branch: RepositoryBranch | undefined,
 ): ReactNode {
-  const upstream = branch?.upstream ?? reference.upstream;
   if (branch?.upstreamGone ?? reference.upstreamGone) {
-    return (
-      <span className="reference-gone" title={`The upstream branch ${upstream} no longer exists.`}>
-        gone
-      </span>
-    );
+    return null;
   }
   const ahead = branch?.ahead ?? reference.ahead;
   const behind = branch?.behind ?? reference.behind;
@@ -106,7 +108,16 @@ function trackingText(
   return parts.join(' ') || null;
 }
 
-function referenceIcon(reference: RepositoryHistoryReference): ReactNode {
+function referenceIcon(reference: RepositoryHistoryReference, branch?: RepositoryBranch): ReactNode {
+  if (branch?.upstreamGone ?? reference.upstreamGone)
+    return (
+      <span className="reference-branch-icon">
+        {reference.isHead ? <CheckIcon size={14} /> : <BranchIcon size={14} />}
+        <span className="reference-gone">
+          <WarningIcon size={10} />
+        </span>
+      </span>
+    );
   if (reference.isHead && reference.kind === 'branch') return <CheckIcon size={14} />;
   if (reference.kind === 'tag') return <TagIcon size={14} />;
   if (reference.kind === 'stash') return <StashItemIcon size={14} />;
@@ -185,9 +196,10 @@ export function RepositorySidebar({
   // Keys whose expansion differs from their default state.
   const [toggled, setToggled] = useState<ReadonlySet<string>>(() => saved?.toggled ?? new Set());
   const [activeKey, setActiveKey] = useState<string | undefined>(saved?.activeKey);
+  const [selection, setSelection] = useState<ListSelection>(() => saved?.selection ?? emptySelection);
   useEffect(() => {
-    sidebarSessions.set(repository.id, { mode, filter, toggled, activeKey });
-  }, [repository.id, mode, filter, toggled, activeKey]);
+    sidebarSessions.set(repository.id, { mode, filter, toggled, activeKey, selection });
+  }, [repository.id, mode, filter, toggled, activeKey, selection]);
   const filtering = filter.trim().length > 0;
   const sections = useMemo(() => referenceSections(references, filter), [references, filter]);
   const branchesByFullName = useMemo(
@@ -230,18 +242,22 @@ export function RepositorySidebar({
     ) => {
       for (const node of nodes) {
         if (node.type === 'reference') {
+          const branch = branchesByFullName.get(node.reference.fullName);
+          const gone = branch?.upstreamGone ?? node.reference.upstreamGone;
           byKey.set(node.key, node.reference);
           result.push({
             key: node.key,
             level,
             label: node.name,
-            icon: referenceIcon(node.reference),
+            icon: referenceIcon(node.reference, branch),
             meta: trackingText(node.reference, branchesByFullName.get(node.reference.fullName)),
             expandable: false,
             expanded: false,
             parentKey,
             className: node.reference.isHead ? 'reference current' : 'reference',
-            title: node.reference.fullName,
+            title: gone
+              ? `${node.reference.fullName}\nThe upstream branch ${branch?.upstream ?? node.reference.upstream} no longer exists.`
+              : node.reference.fullName,
             draggable: node.reference.kind === 'branch',
           });
           continue;
@@ -441,6 +457,19 @@ export function RepositorySidebar({
   };
 
   const changedFiles = visibleChangeCount ?? repository.workingTree.changedFileCount;
+  // Only visible local branches of the same kind participate in a range. Filters and refreshes
+  // cannot leave hidden/deleted targets in a destructive selection.
+  const selectionOrder = useMemo(
+    () => items.filter((item) => referencesByKey.get(item.key)?.kind === 'branch').map((item) => item.key),
+    [items, referencesByKey],
+  );
+  useEffect(() => setSelection((current) => pruneSelection(selectionOrder, current)), [selectionOrder]);
+  const visibleSelection = pruneSelection(selectionOrder, selection);
+  const selectedKeys = new Set(visibleSelection.keys);
+  const selectedReferences = visibleSelection.keys.flatMap((key) => {
+    const reference = referencesByKey.get(key);
+    return reference ? [reference] : [];
+  });
   const noMatches =
     filtering &&
     Object.values(sections.counts).every((count) => count === 0) &&
@@ -462,8 +491,15 @@ export function RepositorySidebar({
         const reference = activeKey ? referencesByKey.get(activeKey) : undefined;
         if (event.key === 'Delete' && reference && onReferenceDelete) {
           event.preventDefault();
-          onReferenceDelete(reference);
-        } else if (event.key === 'F2' && reference?.kind === 'branch' && onReferenceRename) {
+          if (reference.kind !== 'branch' || selectedReferences.length)
+            onReferenceDelete(selectedReferences[0] ?? reference, selectedReferences);
+        } else if (
+          event.key === 'F2' &&
+          reference?.kind === 'branch' &&
+          selectedKeys.has(activeKey ?? '') &&
+          selectedKeys.size <= 1 &&
+          onReferenceRename
+        ) {
           event.preventDefault();
           onReferenceRename(reference);
         }
@@ -546,7 +582,10 @@ export function RepositorySidebar({
               placeholder="Filter"
               aria-label="Filter references"
               spellCheck={false}
-              onChange={(event) => setFilter(event.target.value)}
+              onChange={(event) => {
+                setFilter(event.target.value);
+                setSelection(emptySelection);
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && filter) {
                   event.preventDefault();
@@ -562,9 +601,19 @@ export function RepositorySidebar({
             label="References"
             idPrefix="sidebar"
             activeKey={activeKey}
-            onActiveChange={setActiveKey}
+            selectedKeys={
+              selectedKeys.size || referencesByKey.get(activeKey ?? '')?.kind === 'branch'
+                ? selectedKeys
+                : new Set(activeKey ? [activeKey] : [])
+            }
+            onActiveChange={(key, modifiers) => {
+              setActiveKey(key);
+              setSelection(selectKey(selectionOrder, visibleSelection, key, modifiers));
+              if (!selectionOrder.includes(key)) setSelection(emptySelection);
+            }}
             onToggle={toggle}
-            onSelect={(item) => {
+            onSelect={(item, modifiers) => {
+              if (modifiers.toggle || modifiers.range) return;
               // Remember a click while a section is still empty/loading, so newly arrived
               // references become visible without requiring the user to click a second time.
               if (item.key.startsWith('section:') && !item.expandable) toggle(item, true);
@@ -587,7 +636,7 @@ export function RepositorySidebar({
                 return;
               }
               const reference = referencesByKey.get(item.key);
-              if (reference) (onReferenceActivate ?? onReferenceSelect)(reference);
+              if (reference && selectedKeys.size <= 1) (onReferenceActivate ?? onReferenceSelect)(reference);
             }}
             onContextMenu={(item, event) => {
               const worktree = worktreesByKey.get(item.key);
@@ -602,7 +651,7 @@ export function RepositorySidebar({
               }
               const reference = referencesByKey.get(item.key);
               if (reference) {
-                onReferenceContextMenu(reference, event);
+                onReferenceContextMenu(reference, event, selectedReferences);
                 return;
               }
               if (item.key.startsWith('section:')) {
@@ -620,7 +669,8 @@ export function RepositorySidebar({
             }}
             onDragStart={(item, event) => {
               const reference = referencesByKey.get(item.key);
-              if (reference) onReferenceDragStart(reference, event);
+              if (selectedKeys.size > 1) event.preventDefault();
+              else if (reference) onReferenceDragStart(reference, event);
             }}
             onDrop={(item, event) => {
               const reference = referencesByKey.get(item.key);

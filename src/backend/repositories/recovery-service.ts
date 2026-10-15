@@ -28,6 +28,7 @@ import {
   beginStashApplication,
   finishStashApplication,
   readStashApplication,
+  returnFromStashCheckout,
 } from './stash-application';
 import { readOperationInfo } from './conflict-service';
 
@@ -174,6 +175,9 @@ export async function readRecovery(
       : { operationLabel: 'No operation in progress' };
   return {
     copies,
+    ...(pendingOperation === 'stash'
+      ? { checkoutReturnBranch: (await readStashApplication(context.gitDir))?.checkoutFrom?.branch }
+      : {}),
     rebaseBackups,
     operationLabel: operation.operationLabel,
     pendingOperation,
@@ -252,7 +256,7 @@ export async function previewLocalChanges(
   };
 }
 
-/** Runs inside the common-repository mutation queue. Saved data is retained even after a successful apply. */
+/** Runs inside the common-repository mutation queue. Recovery refs always retain the saved data. */
 export async function withLocalChanges<T>(
   runner: RecoveryRunner,
   context: Context,
@@ -261,6 +265,7 @@ export async function withLocalChanges<T>(
   title: string,
   work: () => Promise<T>,
   signal?: AbortSignal,
+  checkoutRecovery?: (result: T, outcome: 'conflicted' | 'index-not-restored') => T,
 ): Promise<T> {
   if (signal?.aborted) throw new GitCancelledError();
   if (policy === 'keep') return work();
@@ -321,7 +326,20 @@ export async function withLocalChanges<T>(
     });
     // No-commit operations leave intentional staged changes. Keep the saved copy pending until
     // those changes have been reviewed and committed, instead of applying over their index.
-    if (remaining.counts.staged + remaining.counts.unstaged === 0) await reapply(runner, context, saved);
+    if (remaining.counts.staged + remaining.counts.unstaged === 0) {
+      const outcome = await reapply(runner, context, saved, Boolean(checkoutRecovery));
+      if (outcome !== 'applied' && checkoutRecovery) return checkoutRecovery(result, outcome);
+      if (checkoutRecovery && outcome === 'applied') {
+        // Drop only this exact automatic stash, and only after the first application succeeds.
+        const entries = (
+          await runner.run(['stash', 'list', '--format=%H%x00%gd'], options(context.cwd))
+        ).stdout.split('\n');
+        const selector = entries.map((line) => line.split('\0')).find(([id]) => id === saved.commitId)?.[1];
+        if (selector && /^stash@\{\d+\}$/u.test(selector))
+          // Failed cleanup does not undo a successful checkout; the named recovery ref remains.
+          await runner.run(['stash', 'drop', selector], options(context.cwd)).catch(() => undefined);
+      }
+    }
   } else if (policy === 'stash') return result;
   else
     await save(
@@ -361,17 +379,53 @@ async function reapply(
   runner: RecoveryRunner,
   context: Context,
   copy: RepositoryRecoveryCopy,
-): Promise<void> {
+  checkout = false,
+): Promise<'applied' | 'conflicted' | 'index-not-restored'> {
   if (!copy.commitId)
     throw new ExpectedBackendError(
       'OPERATION_FAILED',
       'No completed stash was found for this entry. Inspect Git stashes before dismissing it.',
     );
+  let restoredIndex = true;
   try {
-    await beginStashApplication(runner, context.cwd, context.gitDir, copy.commitId);
-    await runner.run(['stash', 'apply', '--index', copy.commitId], options(context.cwd));
+    const checkoutFrom =
+      checkout && context.head.state === 'branch' && context.head.name && context.head.commit
+        ? { branch: context.head.name, commit: context.head.commit }
+        : undefined;
+    await beginStashApplication(runner, context.cwd, context.gitDir, copy.commitId, checkoutFrom);
+    try {
+      await runner.run(['stash', 'apply', '--index', copy.commitId], options(context.cwd));
+    } catch (error) {
+      // Git can reject the saved index patch before attempting a three-way content merge.
+      // Retry without index restoration only for that refusal and an untouched tracked tree.
+      if (
+        !checkout ||
+        !(error instanceof GitCommandError) ||
+        !`${error.stdout}\n${error.stderr}`.includes('conflicts in index')
+      )
+        throw error;
+      const changes = await readWorkingChanges(runner, {
+        repositoryId: context.id,
+        cwd: context.cwd,
+        includeUntracked: false,
+        includeIgnored: false,
+      });
+      if (changes.counts.staged || changes.counts.unstaged || changes.counts.conflicted) throw error;
+      restoredIndex = false;
+      await runner.run(['stash', 'apply', copy.commitId], options(context.cwd));
+    }
+    if (!restoredIndex) return 'index-not-restored';
     await finishStashApplication(context.gitDir);
   } catch (error) {
+    if (checkout && error instanceof GitCommandError && (await readStashApplication(context.gitDir))) {
+      const changes = await readWorkingChanges(runner, {
+        repositoryId: context.id,
+        cwd: context.cwd,
+        includeUntracked: false,
+        includeIgnored: false,
+      });
+      if (changes.counts.conflicted) return 'conflicted';
+    }
     const detail =
       error instanceof GitCommandError ? displayOutput(error.stdout, error.stderr).slice(0, 240) : '';
     throw new ExpectedBackendError(
@@ -383,6 +437,7 @@ async function reapply(
     context,
     (await load(runner, context)).map((item) => (item.id === copy.id ? { ...item, pending: false } : item)),
   );
+  return 'applied';
 }
 
 export async function recover(
@@ -408,9 +463,19 @@ export async function recover(
     await dismissRebaseBackup(runner, context.cwd, context.gitDir, request.copyId);
     return;
   }
-  if (request.action === 'continue' || request.action === 'skip' || request.action === 'abort') {
+  if (
+    request.action === 'continue' ||
+    request.action === 'skip' ||
+    request.action === 'abort' ||
+    request.action === 'abort-checkout'
+  ) {
     if (!state.pendingOperation)
       throw new ExpectedBackendError('OPERATION_FAILED', 'No Git operation is waiting for recovery.');
+    if (
+      request.action === 'abort-checkout' &&
+      (state.pendingOperation !== 'stash' || !state.checkoutReturnBranch)
+    )
+      throw new ExpectedBackendError('OPERATION_FAILED', 'There is no interrupted checkout to return from.');
     if (request.action === 'skip' && !['rebase', 'cherry-pick', 'revert'].includes(state.pendingOperation))
       throw new ExpectedBackendError(
         'OPERATION_FAILED',
@@ -475,7 +540,9 @@ export async function recover(
     }
     if (state.pendingOperation === 'stash') {
       const application = await readStashApplication(context.gitDir);
-      if (request.action === 'abort') await abortStashApplication(runner, context.cwd, context.gitDir);
+      if (request.action === 'abort-checkout')
+        await returnFromStashCheckout(runner, context.cwd, context.gitDir);
+      else if (request.action === 'abort') await abortStashApplication(runner, context.cwd, context.gitDir);
       else await finishStashApplication(context.gitDir);
       // Do not reapply the recovery copy which was just resolved or aborted.
       await save(
@@ -555,7 +622,8 @@ export async function recover(
       context,
       state.copies.map((item) => (item.id === copy.id ? { ...item, pending: true } : item)),
     );
-    return reapply(runner, context, copy);
+    await reapply(runner, context, copy);
+    return;
   }
   if (request.action === 'finish') {
     const changes = await readWorkingChanges(runner, {

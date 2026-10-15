@@ -52,7 +52,7 @@ interface TreeViewProps {
   /** Enter or double click. */
   readonly onActivate?: ((item: TreeItem) => void) | undefined;
   /** Single click or keyboard movement. */
-  readonly onSelect?: ((item: TreeItem) => void) | undefined;
+  readonly onSelect?: ((item: TreeItem, modifiers: SelectionModifiers) => void) | undefined;
   readonly onContextMenu?: ((item: TreeItem, event: ReactMouseEvent<HTMLElement>) => void) | undefined;
   readonly onDragStart?: ((item: TreeItem, event: ReactDragEvent<HTMLElement>) => void) | undefined;
   readonly onDrop?: ((item: TreeItem, event: ReactDragEvent<HTMLElement>) => void) | undefined;
@@ -102,7 +102,7 @@ export function TreeView({
     const item = items[Math.max(0, Math.min(items.length - 1, index))];
     if (!item) return;
     onActiveChange(item.key, { toggle: false, range: extend });
-    onSelect?.(item);
+    onSelect?.(item, { toggle: false, range: extend });
     rows.reveal(Math.max(0, Math.min(items.length - 1, index)));
     window.requestAnimationFrame(() =>
       document.getElementById(rowId(item))?.scrollIntoView({ block: 'nearest' }),
@@ -199,7 +199,7 @@ export function TreeView({
                 // A right click keeps an existing multi-selection the menu is about to act on.
                 const keepSelection = event.button === 2 && selected;
                 if (!keepSelection) onActiveChange(item.key, selectionModifiers(event));
-                if (event.button === 0) onSelect?.(item);
+                if (event.button === 0) onSelect?.(item, selectionModifiers(event));
               }}
               onClick={(event) => {
                 if (fromDisclosure(event)) return;

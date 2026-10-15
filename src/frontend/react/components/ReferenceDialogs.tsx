@@ -29,7 +29,12 @@ export interface ReferenceTarget {
 }
 
 export type ReferenceDialogRequest =
-  | { readonly kind: 'delete-references'; readonly referenceType: 'branch' | 'tag'; readonly stale?: boolean }
+  | {
+      readonly kind: 'delete-references';
+      readonly referenceType: 'branch' | 'tag';
+      readonly stale?: boolean;
+      readonly selectedFullNames?: readonly string[];
+    }
   | { readonly kind: 'checkout-branch'; readonly branch: RepositoryBranch }
   | { readonly kind: 'new-branch'; readonly target: ReferenceTarget }
   | { readonly kind: 'new-tag'; readonly target: ReferenceTarget }
@@ -90,6 +95,7 @@ export function ReferenceDialog(props: ReferenceDialogProps) {
           {...props}
           referenceType={props.request.referenceType}
           stale={props.request.stale ?? false}
+          selectedFullNames={props.request.selectedFullNames}
         />
       );
     case 'checkout-branch':
@@ -655,31 +661,43 @@ function DeleteReferencesDialog({
   context,
   referenceType,
   stale,
+  selectedFullNames,
   failure,
   onSubmit,
   ...rest
-}: ReferenceDialogProps & { readonly referenceType: 'branch' | 'tag'; readonly stale: boolean }) {
+}: ReferenceDialogProps & {
+  readonly referenceType: 'branch' | 'tag';
+  readonly stale: boolean;
+  readonly selectedFullNames?: readonly string[] | undefined;
+}) {
   const candidates = referenceType === 'branch' ? (context?.branches ?? []) : (context?.tags ?? []);
   const unavailable = (candidate: RepositoryBranch | RepositoryTag) =>
     'isHead' in candidate && (candidate.isHead || Boolean(candidate.worktreePath));
   const [selected, setSelected] = useState<ReadonlySet<string>>(
     () =>
       new Set(
-        stale
-          ? candidates
-              .filter(
-                (candidate) =>
-                  'upstreamGone' in candidate && candidate.upstreamGone && !unavailable(candidate),
-              )
-              .slice(0, 100)
-              .map((candidate) => candidate.fullName)
-          : [],
+        selectedFullNames ??
+          (stale
+            ? candidates
+                .filter(
+                  (candidate) =>
+                    'upstreamGone' in candidate && candidate.upstreamGone && !unavailable(candidate),
+                )
+                .slice(0, 100)
+                .map((candidate) => candidate.fullName)
+            : []),
       ),
   );
   const [force, setForce] = useState(false);
   const unmerged = candidates.some(
     (candidate) => selected.has(candidate.fullName) && 'merged' in candidate && !candidate.merged,
   );
+  const invalidSelection =
+    selected.size > 100 ||
+    [...selected].some((name) => {
+      const candidate = candidates.find((item) => item.fullName === name);
+      return !candidate || unavailable(candidate);
+    });
   return (
     <DialogShell
       {...rest}
@@ -689,14 +707,18 @@ function DeleteReferencesDialog({
       icon={referenceType === 'branch' ? <BranchIcon size={26} /> : <TagIcon size={26} />}
       warning={
         failure?.message ??
-        (unmerged ? 'Selected branches contain commits not merged into the current branch.' : null)
+        (invalidSelection
+          ? 'Select at most 100 available local branches. Current and occupied branches cannot be deleted.'
+          : unmerged
+            ? 'Selected branches contain commits not merged into the current branch.'
+            : null)
       }
       danger
       submitLabel={`Delete ${selected.size || ''} ${referenceType === 'branch' ? 'Branches' : 'Tags'}`.replace(
         '  ',
         ' ',
       )}
-      submitDisabled={!selected.size || (unmerged && !force)}
+      submitDisabled={!selected.size || invalidSelection || (unmerged && !force)}
       onSubmit={() => onSubmit({ kind: 'delete-references', fullNames: [...selected], force })}
     >
       <dt>Delete:</dt>

@@ -1,5 +1,40 @@
 # Fork catalogue alignment — 2026-09-20
 
+## Branch-use correction — 2026-10-15
+
+Scope: F12/P05 sidebar selection, upstream warning and checkout; F15/F17/P06 saved-change recovery;
+P14 branch-operation work. Research references and confidence are recorded in
+[the public-surface update](fork-public-surface.md). The private bundle is unchanged.
+
+Before editing presentation, compared the original `P1-003:F1` conflict screenshot
+`20260919T155618_564846Z_continuous04-dirty-autostash-conflict_de1cbb`, the delete confirmation from
+`P1-001-create-rename-delete-subcase:F2` (`20260919T202059_551877Z_branch-delete-confirm_3ac564`),
+their case JSON/Git evidence, and the public 1.48 branch-status/multiple-selection images. The
+application baseline is `test-results/branch-baseline/branch-usage-sidebar-warns-cd0a0-Ctrl-Shift-branch-selection/branches-before-selection.png`.
+It displayed a trailing "gone" label and supported only one sidebar selection.
+
+The correction uses an independently drawn small yellow triangle over the branch/check glyph and
+a row tooltip naming the missing upstream. Ctrl/Cmd toggles branches, Shift extends a visible range,
+right-click retains selected branches, and Delete/the counted menu opens the existing bounded review.
+Current/occupied branches remain protected, force remains explicit, and remote refs are retained.
+The grey selection rows and corner warning were compared again against the original/public images
+using `test-results/branch-complete/branch-usage-sidebar-warns-cd0a0-Ctrl-Shift-branch-selection/`.
+
+`P1-003:F1` establishes a switched destination and retained stash with conflict resolution available.
+The application now closes the checkout dialog and opens Local Changes for recovery. The durable
+journal records the source branch/tip and destination identity; Abort offers returning to the unchanged,
+unoccupied source branch, or staying on the destination. The return option is a deliberate extension
+requested by the user; the original captured Abort stayed on the destination. Comparison of
+`test-results/branch-complete/branch-usage-checkout-keep-d6b71-and-can-return-after-reload/checkout-abort.png`
+retains the compact confirmation and top recovery banner. Clean reapply removes only its automatic
+stash; conflicted/manual/index-fallback paths retain it. Private staged/untracked variants remain
+unknown; independent repository tests establish this implementation's behavior.
+
+The process-count and delayed-refresh tests establish bounded performance improvements, not native
+Windows timings or full Fork speed parity. P14 remains partial. No broader catalogue topic is promoted.
+
+## Earlier corrections
+
 Compact toolbar correction — **2026-10-09**: [the CI record](../reviews/ci-releases.md#compact-toolbar-correction--2026-10-09)
 links W3C/Playwright naming contracts and independent F31/F34 regression evidence, with high confidence
 for the locally reproduced failure. Hosted desktop sizes exposed the shared responsive breakpoint;

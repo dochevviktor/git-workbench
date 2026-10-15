@@ -4610,9 +4610,24 @@ textarea.reference-message {
   background: color-mix(in srgb, var(--danger) 88%, #000000);
 }
 
-/* A branch whose upstream no longer exists is stale; the sidebar says so beside its name. */
-.tree-item .reference-gone {
+/* The warning sits in the branch glyph's corner; the row tooltip explains the missing upstream. */
+.reference-branch-icon {
+  position: relative;
+  display: inline-flex;
+}
+
+.reference-branch-icon .reference-gone {
+  position: absolute;
+  right: -4px;
+  bottom: -2px;
+  display: flex;
   color: var(--warning);
+  background: var(--sidebar-bg);
+  border-radius: 2px;
+}
+
+.reference-branch-icon .reference-gone svg path:first-child {
+  fill: light-dark(#f3c623, #e6bd36);
 }
 
 .reference-status {

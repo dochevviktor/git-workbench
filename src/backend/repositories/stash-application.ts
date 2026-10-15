@@ -19,6 +19,18 @@ const schema = z.strictObject({
   source: gitObjectIdSchema,
   paths: z.array(stashPath).max(10_000),
   createdPaths: z.array(stashPath).max(10_000),
+  checkoutFrom: z
+    .strictObject({
+      branch: z
+        .string()
+        .min(1)
+        .max(4_096)
+        .refine((value) => !value.startsWith('-')),
+      commit: gitObjectIdSchema,
+    })
+    .optional(),
+  checkoutBranch: z.string().startsWith('refs/heads/').nullable().optional(),
+  returning: z.boolean().optional(),
 });
 const name = 'git-workbench-stash-apply.json';
 
@@ -38,7 +50,13 @@ export async function readStashApplication(gitDir: string) {
 }
 
 /** Persist provenance and exact rollback scope before the application can change the index. */
-export async function beginStashApplication(runner: Runner, cwd: string, gitDir: string, source: string) {
+export async function beginStashApplication(
+  runner: Runner,
+  cwd: string,
+  gitDir: string,
+  source: string,
+  checkoutFrom?: { readonly branch: string; readonly commit: string },
+) {
   if (await readStashApplication(gitDir))
     throw new ExpectedBackendError(
       'OPERATION_FAILED',
@@ -56,6 +74,27 @@ export async function beginStashApplication(runner: Runner, cwd: string, gitDir:
     .split('\0')
     .filter(Boolean);
   const third = parents[2];
+  // A staged edit can have been undone in the working file; it still belongs to rollback scope.
+  changed.push(
+    ...(
+      await runner.run(
+        [
+          'diff-tree',
+          '--no-commit-id',
+          '--name-only',
+          '--no-renames',
+          '-r',
+          '-z',
+          `${source}^1`,
+          `${source}^2`,
+          '--',
+        ],
+        options,
+      )
+    ).stdout
+      .split('\0')
+      .filter(Boolean),
+  );
   if (third)
     changed.push(
       ...(await runner.run(['ls-tree', '-r', '--name-only', '-z', third], options)).stdout
@@ -74,7 +113,23 @@ export async function beginStashApplication(runner: Runner, cwd: string, gitDir:
     if (headPaths.has(path)) paths.push(path);
     else if (!(await lstat(join(cwd, path)).catch(() => undefined))) createdPaths.push(path);
   }
-  const journal = schema.parse({ version: 1, head, source, paths, createdPaths });
+  const checkoutBranch = checkoutFrom
+    ? ((await runner.run(['symbolic-ref', '--quiet', 'HEAD'], options).catch(() => null))?.stdout.trim() ??
+      null)
+    : undefined;
+  const journal = schema.parse({
+    version: 1,
+    head,
+    source,
+    paths,
+    createdPaths,
+    checkoutFrom,
+    checkoutBranch,
+  });
+  await saveJournal(gitDir, journal);
+}
+
+async function saveJournal(gitDir: string, journal: z.infer<typeof schema>) {
   const temporary = join(gitDir, `${name}.${randomUUID()}.tmp`);
   await writeFile(temporary, JSON.stringify(journal), { flag: 'wx', mode: 0o600 });
   await rename(temporary, join(gitDir, name));
@@ -86,7 +141,12 @@ export async function finishStashApplication(gitDir: string) {
   });
 }
 
-export async function abortStashApplication(runner: Runner, cwd: string, gitDir: string) {
+export async function abortStashApplication(
+  runner: Runner,
+  cwd: string,
+  gitDir: string,
+  retainJournal = false,
+) {
   const journal = await readStashApplication(gitDir);
   if (!journal) return;
   const options = { cwd, timeoutMs: 120_000, maxOutputBytes: 4 * 1024 * 1024 };
@@ -96,6 +156,16 @@ export async function abortStashApplication(runner: Runner, cwd: string, gitDir:
       'STALE_SNAPSHOT',
       'HEAD moved since the stash was applied. Resolve the remaining files and finish the application.',
     );
+  if (journal.checkoutFrom) {
+    const branch =
+      (await runner.run(['symbolic-ref', '--quiet', 'HEAD'], options).catch(() => null))?.stdout.trim() ??
+      null;
+    if (branch !== journal.checkoutBranch)
+      throw new ExpectedBackendError(
+        'STALE_SNAPSHOT',
+        'The checked-out branch changed since the stash was applied.',
+      );
+  }
   // Preflight every affected path before restoring anything. Never traverse a replaced directory.
   for (const path of [...journal.paths, ...journal.createdPaths]) {
     let parent = cwd;
@@ -133,5 +203,58 @@ export async function abortStashApplication(runner: Runner, cwd: string, gitDir:
       if (error.code !== 'ENOENT') throw error;
     });
   }
+  if (!retainJournal) await finishStashApplication(gitDir);
+}
+
+/** Return only to the recorded, unchanged source branch; never force checkout or reset that branch. */
+export async function returnFromStashCheckout(runner: Runner, cwd: string, gitDir: string) {
+  const journal = await readStashApplication(gitDir);
+  const origin = journal?.checkoutFrom;
+  if (!journal || !origin)
+    throw new ExpectedBackendError(
+      'OPERATION_FAILED',
+      'This stash application has no checkout to return to.',
+    );
+  const options = { cwd, timeoutMs: 120_000, maxOutputBytes: 4 * 1024 * 1024 };
+  const originRef = `refs/heads/${origin.branch}`;
+  const branch = (
+    await runner.run(['symbolic-ref', '--quiet', 'HEAD'], options).catch(() => null)
+  )?.stdout.trim();
+  const rows = (
+    await runner.run(
+      ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(worktreepath)', originRef],
+      options,
+    )
+  ).stdout
+    .split('\n')
+    .map((line) => line.split('\0'));
+  const original = rows.find(([ref]) => ref === originRef);
+  if (original?.[1] !== origin.commit || (original[2] && branch !== originRef))
+    throw new ExpectedBackendError(
+      'STALE_SNAPSHOT',
+      'The original branch moved, was deleted, or is checked out in another worktree. The stash is retained.',
+    );
+  if (!journal.returning || branch !== originRef) {
+    await abortStashApplication(runner, cwd, gitDir, true);
+    await saveJournal(gitDir, { ...journal, returning: true });
+    await runner.run(['checkout', '--no-recurse-submodules', origin.branch, '--'], options);
+  }
+  const [returnedHead, returnedBranch] = await Promise.all([
+    runner.run(['rev-parse', '--verify', 'HEAD'], options),
+    runner.run(['symbolic-ref', '--quiet', 'HEAD'], options),
+  ]);
+  if (returnedHead.stdout.trim() !== origin.commit || returnedBranch.stdout.trim() !== originRef)
+    throw new ExpectedBackendError(
+      'STALE_SNAPSHOT',
+      'The original branch changed during checkout. Its saved changes have not been reapplied; the stash is retained.',
+    );
+  // A failed/restarted return must not apply twice over an already restored or edited worktree.
+  const dirty = await runner.run(['status', '--porcelain', '--untracked-files=no'], options);
+  if (dirty.stdout.trim())
+    throw new ExpectedBackendError(
+      'OPERATION_FAILED',
+      'The original branch has local changes. Review them and continue the stash application; the saved stash is retained.',
+    );
+  await runner.run(['stash', 'apply', '--index', journal.source], options);
   await finishStashApplication(gitDir);
 }

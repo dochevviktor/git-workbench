@@ -86,23 +86,28 @@ interface RawBranch {
 export async function readReferenceContext(
   runner: ReferenceRunner,
   input: ReferenceContextInput,
+  purpose: 'display' | 'checkout' = 'display',
 ): Promise<RepositoryReferenceContext> {
-  const [rawBranches, rawTags, rawRemoteBranches, remotes, worktrees, merged, pendingOperation, changes] =
-    await Promise.all([
-      readBranches(runner, input.cwd),
-      readTags(runner, input.cwd),
-      readRemoteBranchNames(runner, input.cwd),
-      readRemotes(runner, input.cwd),
-      readWorktreeBranches(runner, input.cwd),
-      readMergedBranches(runner, input.cwd, input.head),
-      detectPendingOperation(input.gitDir),
-      readWorkingChanges(runner, {
-        repositoryId: input.repositoryId,
-        cwd: input.cwd,
-        includeUntracked: true,
-        includeIgnored: false,
-      }),
-    ]);
+  const [
+    { branches: rawBranches, tags: rawTags, remoteBranches: rawRemoteBranches },
+    remotes,
+    worktrees,
+    merged,
+    pendingOperation,
+    changes,
+  ] = await Promise.all([
+    readReferences(runner, input.cwd, purpose === 'display'),
+    readRemotes(runner, input.cwd),
+    readWorktreeBranches(runner, input.cwd),
+    purpose === 'display' ? readMergedBranches(runner, input.cwd, input.head) : new Set<string>(),
+    detectPendingOperation(input.gitDir),
+    readWorkingChanges(runner, {
+      repositoryId: input.repositoryId,
+      cwd: input.cwd,
+      includeUntracked: true,
+      includeIgnored: false,
+    }),
+  ]);
 
   const branches = rawBranches.slice(0, branchLimit).map((branch): RepositoryBranch => {
     const isHead =
@@ -155,7 +160,13 @@ export async function applyReferenceAction(
   runner: ReferenceRunner,
   input: ReferenceActionInput,
 ): Promise<RepositoryReferenceActionResult> {
-  const context = await readReferenceContext(runner, input);
+  const context = await readReferenceContext(
+    runner,
+    input,
+    isCheckout(input.action.kind) || (input.action.kind === 'create-branch' && input.action.checkout)
+      ? 'checkout'
+      : 'display',
+  );
   if (context.snapshot !== input.snapshot) throw new StaleReferenceSnapshotError();
 
   const action = input.action;
@@ -827,37 +838,69 @@ async function isValidReferenceName(
 
 // `upstream:track` makes Git count ahead and behind for every branch in the same pass, which is what
 // the sidebar shows beside each name.
-const branchFormat = [
-  '%(refname)',
-  '%(objectname)',
-  '%(upstream)',
-  '%(upstream:short)',
-  '%(upstream:track,nobracket)',
-  '%(HEAD)',
-  '%(upstream:remotename)',
-  '%(upstream:remoteref)',
-].join('%00');
-
-async function readBranches(runner: ReferenceRunner, cwd: string): Promise<RawBranch[]> {
+/** Enumerate refs once. Checkout validation needs identities, not every branch's ancestry counts. */
+async function readReferences(runner: ReferenceRunner, cwd: string, display: boolean) {
+  const format = [
+    '%(refname)',
+    '%(objectname)',
+    '%(objecttype)',
+    '%(*objectname)',
+    '%(upstream)',
+    '%(upstream:short)',
+    display ? '%(upstream:track,nobracket)' : '',
+    '%(HEAD)',
+    '%(upstream:remotename)',
+    '%(upstream:remoteref)',
+    '%(symref)',
+    display ? '%(taggername) %(taggeremail)' : '',
+    display ? '%(taggerdate:iso-strict)' : '',
+    display ? '%(if:equals=tag)%(objecttype)%(then)%(contents)%(end)' : '',
+    '',
+  ].join('%00');
   const result = await runner.run(
-    ['for-each-ref', `--format=${branchFormat}`, 'refs/heads'],
+    ['for-each-ref', `--format=${format}`, 'refs/heads', 'refs/tags', 'refs/remotes'],
     readOptions(cwd),
   );
   const branches: RawBranch[] = [];
-  for (const line of result.stdout.split('\n')) {
+  const tags: RepositoryTag[] = [];
+  const remoteBranches: string[] = [];
+  for (const line of result.stdout.split('\0\n')) {
     if (!line.trim()) continue;
     const [
       fullName,
       target,
+      objectType,
+      peeled,
       upstreamFullName,
       upstreamShort,
       track,
       headMarker,
       upstreamRemote,
       upstreamRef,
+      symref,
+      tagger,
+      taggedAt,
+      message,
     ] = line.split('\0');
     if (!fullName || !target || !objectIdPattern.test(target)) {
-      throw new Error('Git returned an invalid branch record.');
+      throw new Error('Git returned an invalid reference record.');
+    }
+    if (fullName.startsWith('refs/remotes/')) {
+      if (!symref) remoteBranches.push(fullName.slice('refs/remotes/'.length));
+      continue;
+    }
+    if (fullName.startsWith('refs/tags/')) {
+      tags.push({
+        name: fullName.slice('refs/tags/'.length),
+        fullName,
+        target: peeled && objectIdPattern.test(peeled) ? peeled : target,
+        annotated: objectType === 'tag',
+        objectId: target,
+        tagger: objectType === 'tag' ? tagger?.trim() || null : null,
+        taggedAt: objectType === 'tag' ? taggedAt || null : null,
+        message: objectType === 'tag' ? (message ?? '').slice(0, 65_536) : '',
+      });
+      continue;
     }
     branches.push({
       fullName,
@@ -871,58 +914,7 @@ async function readBranches(runner: ReferenceRunner, cwd: string): Promise<RawBr
       isHead: headMarker?.trim() === '*',
     });
   }
-  return branches;
-}
-
-const tagFormat = [
-  '%(refname)',
-  '%(objectname)',
-  '%(objecttype)',
-  '%(*objectname)',
-  '%(taggername) %(taggeremail)',
-  '%(taggerdate:iso-strict)',
-  '%(contents)',
-  '',
-].join('%00');
-
-async function readTags(runner: ReferenceRunner, cwd: string): Promise<RepositoryTag[]> {
-  const result = await runner.run(['for-each-ref', `--format=${tagFormat}`, 'refs/tags'], readOptions(cwd));
-  const tags: RepositoryTag[] = [];
-  for (const line of result.stdout.split('\0\n')) {
-    if (!line.trim()) continue;
-    const [fullName, objectName, objectType, peeled, tagger, taggedAt, message] = line.split('\0');
-    if (!fullName || !objectName || !objectIdPattern.test(objectName)) {
-      throw new Error('Git returned an invalid tag record.');
-    }
-    const target = peeled && objectIdPattern.test(peeled) ? peeled : objectName;
-    tags.push({
-      name: fullName.slice('refs/tags/'.length),
-      fullName,
-      target,
-      annotated: objectType === 'tag',
-      objectId: objectName,
-      tagger: objectType === 'tag' ? tagger?.trim() || null : null,
-      taggedAt: objectType === 'tag' ? taggedAt || null : null,
-      message: objectType === 'tag' ? (message ?? '').slice(0, 65_536) : '',
-    });
-  }
-  return tags;
-}
-
-async function readRemoteBranchNames(runner: ReferenceRunner, cwd: string): Promise<string[]> {
-  const result = await runner.run(
-    ['for-each-ref', '--format=%(refname)%00%(symref)', 'refs/remotes'],
-    readOptions(cwd),
-  );
-  const names: string[] = [];
-  for (const line of result.stdout.split('\n')) {
-    if (!line.trim()) continue;
-    const [name, symbolicTarget] = line.split('\0');
-    // `origin/HEAD` is a symbolic pointer, not a branch a user picks as an upstream.
-    if (!name || symbolicTarget?.trim()) continue;
-    names.push(name.slice('refs/remotes/'.length));
-  }
-  return names;
+  return { branches, tags, remoteBranches };
 }
 
 async function readRemotes(runner: ReferenceRunner, cwd: string): Promise<string[]> {
@@ -1004,9 +996,11 @@ async function readMergedBranches(
 }
 
 async function readHead(runner: ReferenceRunner, cwd: string): Promise<RepositoryHead> {
-  const fullName = await optionalOutput(runner, cwd, ['symbolic-ref', '--quiet', 'HEAD']);
+  const [fullName, commit] = await Promise.all([
+    optionalOutput(runner, cwd, ['symbolic-ref', '--quiet', 'HEAD']),
+    optionalOutput(runner, cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']),
+  ]);
   const branch = fullName?.startsWith('refs/heads/') ? fullName.slice('refs/heads/'.length) : fullName;
-  const commit = await optionalOutput(runner, cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (branch && commit && objectIdPattern.test(commit)) return { state: 'branch', name: branch, commit };
   if (branch) return { state: 'unborn', name: branch, commit: null };
   if (commit && objectIdPattern.test(commit)) return { state: 'detached', name: null, commit };
