@@ -3,6 +3,36 @@ import { highlightDiff } from '../../src/frontend/react/lib/diff-syntax';
 import { parseUnifiedDiff } from '../../src/frontend/react/lib/diff';
 
 describe('inert diff syntax', () => {
+  it('rejects oversized patches before repeatedly examining source text for tokens', () => {
+    const sourceLines = 1_000;
+    const parsed = parseUnifiedDiff(
+      `@@ -0,0 +1,${sourceLines + 1} @@\n${'+const value = "short source";\n'.repeat(sourceLines)}+${'x'.repeat(1_000_000)}\n`,
+    );
+    let textReads = 0;
+    const document = {
+      ...parsed,
+      hunks: parsed.hunks.map((hunk) => ({
+        ...hunk,
+        lines: hunk.lines.map((line) => ({
+          ...line,
+          get text() {
+            textReads += 1;
+            return line.text;
+          },
+        })),
+      })),
+    };
+    expect(highlightDiff(document, 'large.ts').size).toBe(0);
+    expect(textReads).toBeLessThan(sourceLines * 2);
+  });
+
+  it('preserves the exact character limit including plain note lines', () => {
+    const patch = `@@ -0,0 +1 @@\n+return 1\n${'x'.repeat(999_992)}`;
+    const document = parseUnifiedDiff(patch);
+    expect(highlightDiff(document, 'boundary.ts').size).toBe(1);
+    expect(highlightDiff(parseUnifiedDiff(`${patch}x`), 'boundary.ts').size).toBe(0);
+  });
+
   it('colors Python tokens while preserving Unicode, tabs and CRLF offsets', () => {
     const document = parseUnifiedDiff('@@ -1 +1 @@\n-value = 12\n+return "café 漢字"\t# comment\r\n');
     const line = document.hunks[0]!.lines[1]!;

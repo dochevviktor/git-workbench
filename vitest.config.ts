@@ -8,7 +8,14 @@ export default defineConfig({
     environment: 'node',
     include: ['tests/unit/**/*.test.ts'],
     clearMocks: true,
-    maxWorkers: 2,
+    // Scale budgets must not compete with another unit-test worker for CPU or memory.
+    maxWorkers:
+      process.env.HISTORY_BENCHMARK === '1' ||
+      process.env.P14_BENCHMARK === '1' ||
+      process.env.DIFF_BENCHMARK === '1' ||
+      process.env.RENDERER_BENCHMARK === '1'
+        ? 1
+        : 2,
     ...(process.env.CI_REPORT_DIR
       ? {
           reporters: ['default', 'json', 'junit'],

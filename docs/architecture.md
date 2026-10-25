@@ -1,5 +1,14 @@
 # Architecture and implementation decisions
 
+Performance follow-up (2026-10-25): [measured optimizations](reviews/performance-optimization.md)
+reduce redundant working-diff status visibility and reuse bounded ancestry traversal within each
+merge projection. Missing unstaged targets and selected gitlinks retain the full untracked-status
+fallback needed for submodule visibility and snapshots. Status reads receive the owning diff's
+cancellation signal. Syntax limits are checked before token allocation; existing plain-text behavior
+and graph/selection semantics remain.
+CI separates checked local build/package commands from reuse of the already validated bundle,
+retaining all platform, sandbox, smoke and release gates. No IPC or security boundary changes.
+
 Branch-use correction (2026-10-15): checkout results distinguish a completed branch switch requiring
 saved-change recovery from a blocked checkout. The existing reference/recovery schemas, explicit
 preload methods and authorized main handlers carry `requiresRecovery`, `checkoutReturnBranch` and

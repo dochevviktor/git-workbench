@@ -163,13 +163,20 @@ export function highlightDiff(
   const result = new Map<string, readonly SyntaxRange[]>();
   if (!language) return result;
   let characters = 0;
+  // Oversized patches always use plain text. Check their size before creating tokens that would
+  // all be discarded, particularly when the initial megabyte contains many short source lines.
+  for (const hunk of document.hunks) {
+    for (const line of hunk.lines) {
+      characters += line.text.length;
+      if (characters > 1_000_000) return result;
+    }
+  }
   let tokens = 0;
   for (const hunk of document.hunks) {
     const old: LexState = {};
     const next: LexState = {};
     for (const line of hunk.lines) {
-      characters += line.text.length;
-      if (characters > 1_000_000 || tokens > 100_000) return new Map();
+      if (tokens > 100_000) return new Map();
       if (line.kind === 'note') continue;
       // A very long logical line stays plain, with state reset at the next line.
       if (line.text.length > 16_384) {

@@ -1,5 +1,15 @@
 # Fork catalogue alignment — 2026-09-20
 
+## Performance follow-up — 2026-10-25
+
+The [optimization record](../reviews/performance-optimization.md) retains F05 graph projection and
+F09 selected-diff behavior while removing measured redundant computation and Git output. Reviewed
+`P0-026:F1` and `P2-017:F1`, their original cases, rename/graph screenshots and Git manifests;
+the public-surface update records date, confidence and platform limits. No layout/style changes
+require a new before/after visual correction. No captured case, Fork speed claim or feature-completion
+status is promoted. The private bundle is unchanged; Linux measurements do not establish native
+Windows/macOS performance or Fork's unknown collapse algorithm. P14 remains partial.
+
 ## Branch-use correction — 2026-10-15
 
 Scope: F12/P05 sidebar selection, upstream warning and checkout; F15/F17/P06 saved-change recovery;

@@ -207,13 +207,37 @@ async function ensureWorkingTarget(
   const changes = await readWorkingChanges(runner, {
     repositoryId: input.repositoryId,
     cwd: input.cwd,
-    includeUntracked: true,
-    includeIgnored: true,
+    // Ordinary tracked files need no untracked/ignored scan. Keep the full tracked set so status retains
+    // rename detection and the same snapshot metadata as the Changes view.
+    includeUntracked: input.target.area === 'untracked',
+    includeIgnored: input.target.area === 'ignored',
+    signal: input.signal,
   });
-  const change = changes[input.target.area].find(
+  let change = changes[input.target.area].find(
     (candidate) =>
       candidate.path === input.target.path && candidate.previousPath === input.target.previousPath,
   );
+  if (
+    (!change && input.target.area === 'unstaged') ||
+    change?.oldMode === '160000' ||
+    change?.newMode === '160000'
+  ) {
+    // --untracked-files=no also hides gitlinks dirty only because of untracked child files.
+    // It changes staged gitlinks' worktree status too. Recheck gitlinks and missing unstaged
+    // targets through the same bounded reader, retaining rename detection and snapshot metadata
+    // without adding a scan to ordinary tracked-file reads.
+    const withUntracked = await readWorkingChanges(runner, {
+      repositoryId: input.repositoryId,
+      cwd: input.cwd,
+      includeUntracked: true,
+      includeIgnored: false,
+      signal: input.signal,
+    });
+    change = withUntracked[input.target.area].find(
+      (candidate) =>
+        candidate.path === input.target.path && candidate.previousPath === input.target.previousPath,
+    );
+  }
   if (!change) {
     throw new RevisionPathError(
       'That file is no longer in the selected working-tree changes. Refresh and try again.',

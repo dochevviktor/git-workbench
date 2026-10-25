@@ -92,7 +92,14 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await manager.getByRole('button', { name: 'Read-only Status repository · Enabled' }).click();
     await manager.getByRole('button', { name: 'Export…' }).click();
     await expect
-      .poll(async () => (await readFile(sharedPath, 'utf8')).includes('git-workbench-custom-commands'))
+      .poll(async () => {
+        try {
+          return (await readFile(sharedPath, 'utf8')).includes('git-workbench-custom-commands');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+          throw error;
+        }
+      })
       .toBe(true);
     await manager.getByRole('button', { name: 'Import…' }).click();
     await expect(

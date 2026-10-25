@@ -160,34 +160,52 @@ function secondaryBranchCommits(
 ): ReadonlySet<string> {
   const secondary = new Set<string>();
   const pending = parents.slice(1);
+  const reachableFromFirst = boundedReachability(parents[0]!, records, positions);
   while (pending.length > 0) {
     const commitId = pending.pop();
-    if (!commitId || secondary.has(commitId) || reachableBefore(parents[0], commitId, records, positions))
-      continue;
+    if (!commitId || secondary.has(commitId) || reachableFromFirst(commitId)) continue;
     secondary.add(commitId);
     pending.push(...(records.get(commitId)?.parents ?? []));
   }
   return secondary;
 }
 
-/** A topological stream lets an ancestry query stop before scanning history older than its target. */
-function reachableBefore(
-  start: string | undefined,
-  target: string,
+/**
+ * Reuse the first parent's visited ancestry across a merge's secondary-branch queries. Defer
+ * older frontier nodes until a target reaches them, preserving the topological bound without
+ * walking the same first-parent chain again for every commit on a long secondary branch.
+ */
+function boundedReachability(
+  start: string,
   records: ReadonlyMap<string, HistoryRecord>,
   positions: ReadonlyMap<string, number>,
-): boolean {
-  const limit = positions.get(target) ?? Infinity;
-  const pending = start ? [start] : [];
-  const visited = new Set<string>();
-  while (pending.length) {
-    const id = pending.pop()!;
-    if (id === target) return true;
-    if (visited.has(id) || (positions.get(id) ?? Infinity) > limit) continue;
-    visited.add(id);
-    pending.push(...(records.get(id)?.parents ?? []));
-  }
-  return false;
+): (target: string) => boolean {
+  const visited = new Set([start]);
+  let frontier = [start];
+  let nextPosition = positions.get(start) ?? Infinity;
+  return (target) => {
+    if (visited.has(target)) return true;
+    const limit = positions.get(target) ?? Infinity;
+    if (limit < nextPosition) return false;
+    const pending = frontier;
+    frontier = [];
+    nextPosition = Infinity;
+    while (pending.length) {
+      const id = pending.pop()!;
+      const position = positions.get(id) ?? Infinity;
+      if (position > limit) {
+        frontier.push(id);
+        nextPosition = Math.min(nextPosition, position);
+        continue;
+      }
+      for (const parent of records.get(id)?.parents ?? []) {
+        if (visited.has(parent)) continue;
+        visited.add(parent);
+        pending.push(parent);
+      }
+    }
+    return visited.has(target);
+  };
 }
 
 function nearestVisibleAncestors(
@@ -198,8 +216,8 @@ function nearestVisibleAncestors(
   const pending = [start];
   const visited = new Set<string>();
   const boundaries: string[] = [];
-  while (pending.length > 0) {
-    const commitId = pending.shift();
+  for (let index = 0; index < pending.length; index += 1) {
+    const commitId = pending[index];
     if (!commitId || visited.has(commitId)) continue;
     visited.add(commitId);
     if (visibleCommitIds.has(commitId)) {

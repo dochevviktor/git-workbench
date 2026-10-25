@@ -38,7 +38,29 @@ const metadata = {
   imageVersion: process.env.ImageVersion ?? null,
 };
 const steps = JSON.parse(process.env.CI_STEP_OUTCOMES ?? '{}') as Record<string, { outcome?: string }>;
-const statuses = Object.entries(steps).map(([name, step]) => ({ name, outcome: step.outcome ?? 'unknown' }));
+const statuses = await Promise.all(
+  Object.entries(steps).map(async ([name, step]) => {
+    let durationMs: number | null = null;
+    if (/^[a-z0-9-]+$/iu.test(name)) {
+      try {
+        const report = JSON.parse(await readFile(join(directory, `${name}.step.json`), 'utf8')) as {
+          name?: unknown;
+          durationMs?: unknown;
+        };
+        if (
+          report.name === name &&
+          typeof report.durationMs === 'number' &&
+          Number.isFinite(report.durationMs) &&
+          report.durationMs >= 0
+        )
+          durationMs = report.durationMs;
+      } catch {
+        // Actions and steps that did not start have no timing record.
+      }
+    }
+    return { name, outcome: step.outcome ?? 'unknown', durationMs };
+  }),
+);
 await writeFile(join(directory, 'environment.json'), JSON.stringify(metadata, null, 2));
 await writeFile(join(directory, 'steps.json'), JSON.stringify(statuses, null, 2));
 const lines = [
@@ -46,9 +68,12 @@ const lines = [
   '',
   `Node ${metadata.node}; commit ${metadata.commit ?? 'local'}.`,
   '',
-  '| Step | Outcome |',
-  '| --- | --- |',
-  ...statuses.map((step) => `| ${step.name} | ${step.outcome} |`),
+  '| Step | Outcome | Duration |',
+  '| --- | --- | --- |',
+  ...statuses.map(
+    (step) =>
+      `| ${step.name} | ${step.outcome} | ${step.durationMs === null ? '—' : `${(step.durationMs / 1000).toFixed(2)} s`} |`,
+  ),
   '',
 ];
 const failures: Array<{ report: string; test: string; message: string }> = [];

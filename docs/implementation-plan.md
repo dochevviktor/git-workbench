@@ -1,5 +1,11 @@
 # Git Workbench implementation plan
 
+Performance optimization (2026-10-25): the [application/CI review](reviews/performance-optimization.md)
+records bounded F05/F09/P14 improvements: reused collapse ancestry, early syntax-size checks, reduced
+working-diff status visibility with submodule snapshot preservation, and one typecheck/bundle pass
+per CI OS. Existing scale budgets and platform/release gates remain. Verification and the initial
+export-test timing failure are recorded in the progress ledger; P14 remains partial.
+
 Branch-use follow-up (2026-10-15): correct F12/P05 checkout conflict reporting, sidebar multi-selection
 and missing-upstream presentation, with F15/F17/P06 abort-to-source recovery and bounded P14 performance
 work. The source-return option is explicitly requested behavior; the catalogue's captured Abort stayed
@@ -305,6 +311,24 @@ automatic stash/reapply, specialized conflict continuation, and worktree-owned t
 outside this slice; F38 Lean Branching remains separate.
 
 ## Progress ledger
+
+Performance run, 2026-10-25: `npm run check` passes **767 tests with 13 capability/benchmark skips**,
+production build passes, and the final full headless desktop run passes **102 scenarios with six
+explicit skips**, without automatic retries. All five backend/projection scale tests and both browser
+scale cases pass. The real CI package path reuses the build successfully; **20 AppImage scenarios
+pass with one Windows-only skip**, including sandbox/preload checks. Workflow lint passes.
+
+Measured improvements include long-branch collapse **16,955 → 137 ms**, oversized syntax fallback
+**53.2 → 0.96 ms**, and a seven-read tracked-diff median **106.1 → 54.6 ms** with status output
+**755,719 → 139 bytes**. CI reduces typecheck passes **3 → 1** and bundle builds **2 → 1** per OS;
+hosted wall-clock savings are unverified. The [review](reviews/performance-optimization.md) records
+hardware, fixtures, independent repeat measurements, unchanged broad budgets and reproduction commands.
+Independent review corrected submodule visibility/staged-snapshot regressions before the final checks.
+The initial full desktop run exposed an asynchronous export-file polling race; the test now waits
+only on ENOENT while retaining its content assertion and other errors. The clean desktop/package
+runs verify that correction; the original trace and failure remain documented. Git LFS is unavailable
+on this host. Native Windows/macOS, hosted CI and P14's wider release gates remain unverified;
+P14 stays partial and no Fork case-level unknown is promoted.
 
 Branch-use follow-up, 2026-10-15: `npm run check` passes **753 tests with 11 capability/benchmark skips**,
 including type/lint/format checks; production build passes. All **24 targeted headless Electron

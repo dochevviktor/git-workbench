@@ -1,5 +1,14 @@
 # Fork: captured and public feature surface
 
+Performance follow-up — **2026-10-25**: [independent measurements and verification](../reviews/performance-optimization.md)
+cover F05 collapse, F09 diff work and P14/CI efficiency. Re-read `P0-026:F1` and `P2-017:F1`,
+their original cases and linked rename/graph screenshots and Git manifests. Confidence is high for
+the captured Windows 2.22.0.0 states; the 351-commit graph case explicitly supplies no performance
+benchmark. Algorithm, status-output and timing results are Git Workbench evidence on Linux, not
+new Fork findings. Native Windows/macOS timing and exact Fork internal behavior remain unverified.
+Layout/style and the private bundle are unchanged. [Alignment](fork-catalogue-alignment.md#performance-follow-up--2026-10-25)
+retains the existing case-level unknowns and P14's partial status.
+
 Branch-use correction — **2026-10-15** (F12/F15/F17, P05/P06/P14): original
 `P1-003:F1` and `P1-003-clean-reapply-subcase:F1–F3` establish destination checkout with
 stash conflicts/retention, and removal of the automatic stash after clean reapplication.
@@ -1341,6 +1350,11 @@ Current cross-feature audit: [P14 ledger, 2026-10-01](../reviews/p14-release-aud
 It supplements the scopes below with explicit unsupported/native/live-provider gates. F04/F09/F35 have
 P14 scale evidence; F24 has old/new-tool and credential-rejection regressions; F34 has contrast/input/crash
 verification and a manual preview-update policy. Unknown Fork states and P14's remaining gates stay open.
+
+The [2026-10-25 performance run](../reviews/performance-optimization.md) adds measured F05 long-branch
+collapse and F09 status/syntax improvements, including explicit submodule snapshot regressions.
+Existing large-history, diff, watcher and statistics budgets remain the baseline. This extends the
+implementation evidence without promoting any remaining Fork/native-platform parity gate.
 
 Phase IDs refer to [the implementation plan](../implementation-plan.md).
 The [2026-09-19 remediation](../reviews/f01-f13-review.md#remediation-verified--2026-09-19) verifies F12

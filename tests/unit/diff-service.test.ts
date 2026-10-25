@@ -1,9 +1,12 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GitCancelledError, GitOutputLimitError, GitRunner } from '../../src/backend/git/runner';
 import { readRepositoryDiff } from '../../src/backend/repositories/diff-service';
+import type { GitRunOptions } from '../../src/backend/git/runner';
+import { readWorkingChanges } from '../../src/backend/repositories/working-tree-service';
+import { createWorkingSnapshot } from '../../src/backend/repositories/working-snapshot';
 
 const temporaryDirectories: string[] = [];
 const repositoryId = `repo-${'f'.repeat(64)}`;
@@ -23,6 +26,191 @@ afterEach(async () => {
 });
 
 describe('repository diff service', () => {
+  it('reads only the needed visibility while preserving rename snapshots and untracked/ignored diffs', async () => {
+    const cwd = await fixtureDirectory();
+    const git = new GitRunner();
+    await git.run(['init', '--quiet'], { cwd });
+    await writeFile(join(cwd, 'old name.txt'), 'base\n');
+    await writeFile(join(cwd, '.gitignore'), '*.cache\n');
+    await git.run(['add', '.'], { cwd });
+    await git.run([...author, 'commit', '--quiet', '-m', 'base'], { cwd });
+    await git.run(['mv', 'old name.txt', 'new name.txt'], { cwd });
+    await writeFile(join(cwd, 'new name.txt'), 'changed\n');
+    await writeFile(join(cwd, 'untracked.txt'), 'new\n');
+    await writeFile(join(cwd, 'ignored.cache'), 'cached\n');
+    const full = await readWorkingChanges(git, {
+      repositoryId,
+      cwd,
+      includeUntracked: true,
+      includeIgnored: true,
+    });
+    let statusOutput = '';
+    const runner = {
+      run: async (args: readonly string[], options: GitRunOptions) => {
+        const result = await git.run(args, options);
+        if (args.includes('status')) statusOutput = result.stdout;
+        return result;
+      },
+    };
+    for (const area of ['staged', 'unstaged', 'untracked', 'ignored'] as const) {
+      const change = full[area][0]!;
+      const target = { kind: 'working' as const, area, path: change.path, previousPath: change.previousPath };
+      const diff = await readRepositoryDiff(runner, { repositoryId, cwd, target, whitespace: 'normal' });
+      expect(diff.snapshot).toBe(await createWorkingSnapshot(cwd, target, change));
+      expect(diff.state).toBe('text');
+      expect(diff.content).toContain(
+        area === 'staged'
+          ? 'rename from old name.txt'
+          : area === 'unstaged'
+            ? '+changed'
+            : area === 'untracked'
+              ? '+new'
+              : '+cached',
+      );
+      if (area === 'staged' || area === 'unstaged') {
+        expect(change.previousPath).toBe('old name.txt');
+        expect(statusOutput).not.toContain('? untracked.txt');
+        expect(statusOutput).not.toContain('! ignored.cache');
+      }
+      if (area === 'untracked') {
+        expect(statusOutput).toContain('? untracked.txt');
+        expect(statusOutput).not.toContain('! ignored.cache');
+      }
+      if (area === 'ignored') expect(statusOutput).toContain('! ignored.cache');
+    }
+    expect((await git.run(['diff', '--cached', '--name-status'], { cwd })).stdout).toBe(
+      'R100\told name.txt\tnew name.txt\n',
+    );
+  });
+
+  it('cancels the status scan before reading a working-file diff', async () => {
+    const controller = new AbortController();
+    const runner = {
+      run: vi.fn((_args: readonly string[], options: GitRunOptions) => {
+        expect(options.signal).toBe(controller.signal);
+        return new Promise<never>((_resolve, reject) => {
+          options.signal!.addEventListener('abort', () => reject(new GitCancelledError()), { once: true });
+          controller.abort();
+        });
+      }),
+    };
+    await expect(
+      readRepositoryDiff(runner, {
+        repositoryId,
+        cwd: '/unused-disposable-target',
+        target: { kind: 'working', area: 'unstaged', path: 'file.txt', previousPath: null },
+        whitespace: 'normal',
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(GitCancelledError);
+    expect(runner.run).toHaveBeenCalledOnce();
+  });
+
+  it.each(['untracked', 'mixed', 'renamed', 'staged'] as const)(
+    'preserves unstaged submodule diffs and snapshots with %s child changes',
+    async (state) => {
+      const root = await fixtureDirectory();
+      const source = join(root, 'source');
+      const cwd = join(root, 'parent');
+      await mkdir(source);
+      await mkdir(cwd);
+      const git = new GitRunner();
+      await git.run(['init', '--quiet'], { cwd: source });
+      await writeFile(join(source, 'tracked.txt'), 'base\n');
+      await git.run(['add', '.'], { cwd: source });
+      await git.run([...author, 'commit', '--quiet', '-m', 'child'], { cwd: source });
+      await git.run(['init', '--quiet'], { cwd });
+      await git.run(
+        ['-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--', source, 'module'],
+        { cwd },
+      );
+      await git.run([...author, 'commit', '--quiet', '-m', 'parent'], { cwd });
+      if (state === 'staged') {
+        const child = join(cwd, 'module');
+        await writeFile(join(child, 'tracked.txt'), 'advanced\n');
+        await git.run(['add', 'tracked.txt'], { cwd: child });
+        await git.run([...author, 'commit', '--quiet', '-m', 'advance child'], { cwd: child });
+        await git.run(['add', 'module'], { cwd });
+      }
+      await writeFile(join(cwd, 'module', 'untracked.txt'), 'new\n');
+      if (state === 'mixed') await writeFile(join(cwd, 'module', 'tracked.txt'), 'changed\n');
+      if (state === 'renamed') await git.run(['mv', 'module', 'renamed-module'], { cwd });
+      const path = state === 'renamed' ? 'renamed-module' : 'module';
+      const full = await readWorkingChanges(git, {
+        repositoryId,
+        cwd,
+        includeUntracked: true,
+        includeIgnored: true,
+      });
+      const change = full.unstaged.find((candidate) => candidate.path === path)!;
+      expect(change).toMatchObject({ path, oldMode: '160000', newMode: '160000' });
+      const target = {
+        kind: 'working' as const,
+        area: 'unstaged' as const,
+        path,
+        previousPath: change.previousPath,
+      };
+      const expectedSnapshot = await createWorkingSnapshot(cwd, target, change);
+      const diff = await readRepositoryDiff(git, { repositoryId, cwd, target, whitespace: 'normal' });
+      expect(diff).toMatchObject({ state: 'text', snapshot: expectedSnapshot });
+      if (state === 'mixed') expect(diff.content).toContain('-dirty');
+      else expect(diff.content).toBe('');
+      if (state === 'renamed' || state === 'staged') {
+        const stagedChange = full.staged.find((candidate) => candidate.path === path)!;
+        const stagedTarget = { ...target, area: 'staged' as const };
+        const staged = await readRepositoryDiff(git, {
+          repositoryId,
+          cwd,
+          target: stagedTarget,
+          whitespace: 'normal',
+        });
+        expect(staged.snapshot).toBe(await createWorkingSnapshot(cwd, stagedTarget, stagedChange));
+      }
+      expect(await readFile(join(cwd, path, 'untracked.txt'), 'utf8')).toBe('new\n');
+    },
+  );
+
+  it('keeps missing unstaged targets rejected after a fresh untracked-aware status read', async () => {
+    const cwd = await fixtureDirectory();
+    const git = new GitRunner();
+    await git.run(['init', '--quiet'], { cwd });
+    await writeFile(join(cwd, 'untracked.txt'), 'new\n');
+    await expect(
+      readRepositoryDiff(git, {
+        repositoryId,
+        cwd,
+        target: { kind: 'working', area: 'unstaged', path: 'untracked.txt', previousPath: null },
+        whitespace: 'normal',
+      }),
+    ).rejects.toThrow(/no longer in the selected working-tree changes/u);
+  });
+
+  it('propagates cancellation to the untracked-aware submodule fallback', async () => {
+    const controller = new AbortController();
+    const runner = {
+      run: vi
+        .fn()
+        .mockResolvedValueOnce({ stdout: '', stderr: '', exitCode: 0, signal: null })
+        .mockImplementationOnce((_args: readonly string[], options: GitRunOptions) => {
+          expect(options.signal).toBe(controller.signal);
+          return new Promise<never>((_resolve, reject) => {
+            options.signal!.addEventListener('abort', () => reject(new GitCancelledError()), { once: true });
+            controller.abort();
+          });
+        }),
+    };
+    await expect(
+      readRepositoryDiff(runner, {
+        repositoryId,
+        cwd: '/unused-disposable-target',
+        target: { kind: 'working', area: 'unstaged', path: 'module', previousPath: null },
+        whitespace: 'normal',
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(GitCancelledError);
+    expect(runner.run).toHaveBeenCalledTimes(2);
+  });
+
   it('cancels the bounded Git read when its owner cancels a large diff', async () => {
     const controller = new AbortController();
     const runner = {

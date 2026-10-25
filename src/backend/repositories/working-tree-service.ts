@@ -22,6 +22,7 @@ export interface ReadWorkingChangesInput {
   readonly cwd: string;
   readonly includeUntracked: boolean;
   readonly includeIgnored: boolean;
+  readonly signal?: AbortSignal | undefined;
 }
 
 interface RawWorkingChange {
@@ -65,6 +66,7 @@ export async function readWorkingChanges(
     cwd: input.cwd,
     timeoutMs: workingTreeReadTimeoutMs,
     maxOutputBytes: workingTreeReadOutputLimit,
+    ...(input.signal ? { signal: input.signal } : {}),
   });
   const records = parseWorkingTreeStatus(result.stdout);
   const staged: RepositoryWorkingChange[] = [];

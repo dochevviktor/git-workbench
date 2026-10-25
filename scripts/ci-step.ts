@@ -7,8 +7,10 @@ const commands: Record<string, string[]> = {
   install: ['ci'],
   capabilities: ['run', 'test:capabilities'],
   check: ['run', 'check'],
-  build: ['run', 'build'],
-  package: ['run', 'package'],
+  // CI checks types in `check` and bundles once before packaging. Local build/package retain
+  // their prerequisite checks; the workflow still requires every validation step for uploads.
+  build: ['run', 'build:bundle'],
+  package: ['run', 'package:bundle'],
   sandbox: ['scripts/ci-sandbox.ts'],
   desktop: ['node_modules/playwright/cli.js', 'test'],
   'native-smoke': [

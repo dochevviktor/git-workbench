@@ -5,6 +5,11 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      performance:
+        description: Run the Linux large-repository performance budgets
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -23,6 +28,12 @@ jobs:
     timeout-minutes: 60
     env:
       CI_REPORT_DIR: test-results/ci
+      # Scale fixtures join the existing suites only for an explicitly requested Linux run.
+      DIFF_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
+      HISTORY_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
+      P03_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
+      P14_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
+      RENDERER_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
       # There are no signing credentials in validation, including fork PRs. macOS uses only
       # the configured ad-hoc identity to repair signatures after universal-bundle merging.
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -47,6 +58,8 @@ jobs:
       - name: Build application
         id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        # `check` owns type validation. Keep collecting build/desktop diagnostics after a failed
+        # check, but the default success condition below prevents any installer upload or release.
         run: npm run ci:step -- build
       - name: Build native installer
         id: package
@@ -93,6 +106,7 @@ jobs:
           path: |
             test-results/ci/
             test-results/desktop/
+            release/p14/*-scale.json
             release/p14/package-verified/
           retention-days: 14
           if-no-files-found: warn
