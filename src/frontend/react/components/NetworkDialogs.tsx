@@ -10,6 +10,7 @@ import type {
 } from '../../../common/ipc/contracts';
 import { unwrapResult } from '../../../common/ipc/result';
 import { useProductivityPreferences } from '../hooks/use-productivity-preferences';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { referenceNameProblem } from '../lib/references';
 import type { Platform } from '../lib/platform';
 import { DialogShell } from './DialogShell';
@@ -88,9 +89,9 @@ function PullDialog({
       : (remotes[0]?.name ?? ''),
   );
   const [source, setSource] = useState(branch.upstreamBranch ?? branch.name);
-  const [rebase, setRebase] = useState(false);
-  const [ffOnly, setFfOnly] = useState(false);
-  const [autostash, setAutostash] = useState(false);
+  const [rebase, setRebase] = useRequestPreference('pull.rebase');
+  const [ffOnly, setFfOnly] = useRequestPreference('pull.ffOnly');
+  const [autostash, setAutostash] = useRequestPreference('pull.autostash');
   const listId = useId();
   return (
     <DialogShell
@@ -219,9 +220,9 @@ function RemoteSelect({
 function FetchDialog({ remotes, failure, onStart, ...rest }: NetworkDialogProps) {
   const preferences = useProductivityPreferences();
   const [remote, setRemote] = useState(remotes[0]?.name ?? '');
-  const [all, setAll] = useState(false);
-  const [prune, setPrune] = useState(true);
-  const [tagChoice, setTags] = useState<boolean>();
+  const [all, setAll] = useRequestPreference('fetch.all');
+  const [prune, setPrune] = useRequestPreference('fetch.prune');
+  const [tagChoice, setTags] = useRequestPreference('fetch.tags');
   const tags = tagChoice ?? preferences.value?.fetchAllTags ?? true;
 
   return (
@@ -284,10 +285,11 @@ function PushDialog({
   const [selected, setSelected] = useState<ReadonlySet<string>>(
     () => new Set(current ? [current.fullName] : []),
   );
-  const [withLease, setWithLease] = useState(force);
-  const [tags, setTags] = useState(false);
-  const [track, setTrack] = useState(true);
-  const [multiple, setMultiple] = useState(false);
+  const [leaseChoice, setWithLease] = useRequestPreference('push.withLease');
+  const withLease = leaseChoice ?? force;
+  const [tags, setTags] = useRequestPreference('push.tags');
+  const [track, setTrack] = useRequestPreference('push.track');
+  const [multiple, setMultiple] = useRequestPreference('push.multiple');
   const [review, setReview] = useState<{ key: string; value: RepositoryPushPreview }>();
   const [reviewError, setReviewError] = useState<string>();
   const [reviewing, setReviewing] = useState(false);
@@ -302,7 +304,9 @@ function PushDialog({
   const destination = (candidate: RepositoryBranch) =>
     destinations[`${remote}:${candidate.fullName}`] ??
     (candidate.upstreamRemote === remote ? (candidate.upstreamBranch ?? candidate.name) : candidate.name);
-  const chosen = branches.filter((candidate) => selected.has(candidate.fullName));
+  const selectedBranches = branches.filter((candidate) => selected.has(candidate.fullName));
+  // Another window can change this preference while this review is open.
+  const chosen = multiple ? selectedBranches : selectedBranches.slice(0, 1);
   const missingUpstream = chosen.some((candidate) => candidate.upstream === null);
   const targets = chosen.map((candidate) => ({
     fullName: candidate.fullName,

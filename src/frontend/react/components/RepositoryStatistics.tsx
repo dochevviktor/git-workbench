@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileIcon, FolderIcon } from './Icons';
-import type { Statistics, StatisticsLimitScale } from '../../../common/ipc/statistics';
+import type { Statistics } from '../../../common/ipc/statistics';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { statisticsLimits, statisticsLimitScaleSchema } from '../../../common/ipc/statistics';
 import { unwrapResult } from '../../../common/ipc/result';
 import './statistics.css';
@@ -23,7 +24,7 @@ export function RepositoryStatistics({
   const [view, setView] = useState(initialView);
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
-  const [limitScale, setLimitScale] = useState<StatisticsLimitScale>(1);
+  const [limitScale, setLimitScale] = useRequestPreference('statistics.limitScale');
   const limits = statisticsLimits(limitScale);
   const [query, setQuery] = useState({ from: '', to: '', refresh: false, revision: 0, limitScale });
   const [data, setData] = useState<Statistics>();

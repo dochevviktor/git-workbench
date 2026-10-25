@@ -6,6 +6,7 @@ import type {
   RepositoryGitFlowType,
 } from '../../../common/ipc/contracts';
 import type { Platform } from '../lib/platform';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { BranchIcon, TagIcon } from './Icons';
 import { DialogShell } from './DialogShell';
 
@@ -267,10 +268,10 @@ function FinishGitFlowDialog({
   onSubmit,
   onClose,
 }: GitFlowDialogProps & { readonly branch: RepositoryGitFlowBranch }) {
-  const [noFastForward, setNoFastForward] = useState(true);
-  const [mergeIntoDevelop, setMergeIntoDevelop] = useState(true);
+  const [noFastForward, setNoFastForward] = useRequestPreference('gitFlow.noFastForward');
+  const [mergeIntoDevelop, setMergeIntoDevelop] = useRequestPreference('gitFlow.mergeIntoDevelop');
   const [tagMessage, setTagMessage] = useState('');
-  const [keepBranch, setKeepBranch] = useState(false);
+  const [keepBranch, setKeepBranch] = useRequestPreference('gitFlow.keepBranch');
   const isFeature = branch.type === 'feature';
   const target = isFeature ? context?.config?.developBranch : context?.config?.productionBranch;
 

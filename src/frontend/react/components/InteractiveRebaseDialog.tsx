@@ -6,6 +6,7 @@ import type {
   RepositoryHistoryCommit,
 } from '../../../common/ipc/contracts';
 import { unwrapResult } from '../../../common/ipc/result';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import type { Platform } from '../lib/platform';
 import { isTextInputEvent } from '../lib/platform';
 import { formatListDate } from '../lib/format';
@@ -84,9 +85,9 @@ export function InteractiveRebaseDialog({
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
-  const [autostash, setAutostash] = useState(false);
-  const [updateRefs, setUpdateRefs] = useState(false);
-  const [backupBranch, setBackupBranch] = useState(false);
+  const [autostashPreference, setAutostash] = useRequestPreference('interactiveRebase.autostash');
+  const [updateRefsPreference, setUpdateRefs] = useRequestPreference('interactiveRebase.updateRefs');
+  const [backupBranch, setBackupBranch] = useRequestPreference('interactiveRebase.backupBranch');
   const [acknowledgePublished, setAcknowledgePublished] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   const [editor, setEditor] = useState<Editor>();
@@ -162,6 +163,7 @@ export function InteractiveRebaseDialog({
   const changedCount = plan
     ? plan.workingChanges.paths.length + plan.workingChanges.untrackedPaths.length
     : 0;
+  const autostash = changedCount > 0 && autostashPreference;
   const locked = busy || loading;
   const submitDisabled =
     locked ||
@@ -175,6 +177,7 @@ export function InteractiveRebaseDialog({
       (branch) =>
         !branch.checkedOut && rows.find((row) => row.commitId === branch.commitId)?.action !== 'drop',
     ) ?? [];
+  const updateRefs = eligibleBranches.length > 0 && updateRefsPreference;
 
   const focusRow = (id: string) => {
     requestedRowFocus.current = id;

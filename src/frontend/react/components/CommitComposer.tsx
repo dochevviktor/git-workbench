@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SigningControls } from './SigningControls';
 import { AiRequestDialog } from './AiIntegration';
-import type { RepositorySigningMode } from '../../../common/ipc/contracts';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import type { KeyboardEvent } from 'react';
 import type {
   RepositoryCommitContext,
@@ -152,7 +152,7 @@ export function CommitComposer({
     id: string;
     amend: boolean;
   }>();
-  const [signing, setSigning] = useState<RepositorySigningMode>('inherit');
+  const [signing, setSigning] = useRequestPreference('commit.signing');
   const [signingOpen, setSigningOpen] = useState(false);
   const mounted = useRef(true);
   const currentDraft = useRef({ subject, body });

@@ -3652,6 +3652,7 @@ function Workbench({
       )}
       {mergeRebaseDialog && active && (
         <MergeRebaseDialog
+          key={`${active.id}:${mergeRebaseDialog.kind}`}
           repositoryId={active.id}
           request={mergeRebaseDialog}
           referenceSnapshot={dialogSnapshot}

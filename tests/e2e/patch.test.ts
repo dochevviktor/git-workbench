@@ -141,6 +141,8 @@ test('F36 file and clipboard patch preview, Cancel, staged apply, invalid input 
     }, destination);
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Save as Patch…', exact: true }).click();
+    await expect(exporting.getByLabel('Patch destination')).toHaveValue('clipboard');
+    await exporting.getByLabel('Patch destination').selectOption('file');
     await exporting.getByRole('button', { name: 'Save…', exact: true }).click();
     await expect(exporting).toHaveCount(0);
     expect(await readFile(destination, 'utf8')).toBe(copied);

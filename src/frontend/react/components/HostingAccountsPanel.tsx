@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import type {
   HostedRepositories,
   HostingAccounts,
@@ -38,7 +39,7 @@ export function HostingAccountsPanel({
   const [error, setError] = useState('');
   const [page, setPage] = useState<HostedRepositories>();
   const [filter, setFilter] = useState('');
-  const [protocol, setProtocol] = useState<'https' | 'ssh'>('https');
+  const [protocol, setProtocol] = useRequestPreference('clone.protocol');
   const account = accounts.accounts.find((item) => item.id === selected);
   const defaultForServer =
     account &&

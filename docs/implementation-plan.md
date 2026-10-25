@@ -1,5 +1,11 @@
 # Git Workbench implementation plan
 
+Request-option persistence (2026-10-25): reusable workflow options now retain the last explicit
+choice globally across repositories, workspaces, windows and restart, including Cancel. Reset Branch
+always starts at Mixed. The [alignment record](research/fork-catalogue-alignment.md#request-option-persistence--2026-10-25)
+distinguishes observed merge retention from the broader user-requested policy. Verification is
+recorded in the progress ledger; native-platform and broader P14 gates remain unchanged.
+
 Performance optimization (2026-10-25): the [application/CI review](reviews/performance-optimization.md)
 records bounded F05/F09/P14 improvements: reused collapse ancestry, early syntax-size checks, reduced
 working-diff status visibility with submodule snapshot preservation, and one typecheck/bundle pass
@@ -311,6 +317,23 @@ automatic stash/reapply, specialized conflict continuation, and worktree-owned t
 outside this slice; F38 Lean Branching remains separate.
 
 ## Progress ledger
+
+Request-option persistence, 2026-10-25 (F34 and operation forms): `npm run check` passes
+**767 tests with 13 capability/benchmark skips**, and production build passes. All **55 selected
+headless Electron scenarios** pass across the verification runs, including four new preference
+regressions, desktop/preload smoke, signing, network, stash, merge/rebase, history, patch, worktree,
+submodule, Git-flow, hosting forms, statistics and workspace workflows. The new cases cover Cancel
+and Escape, repository changes, live cross-workspace propagation, full restart, actual staged/untracked
+stash-and-checkout restoration, malformed storage, fresh Mixed Reset and its hard confirmation, and
+the single-branch Push target after another window changes the saved multiple-branch choice.
+
+The initial new checkout scenario reached a sidebar action before the post-operation reference read
+completed; it now waits for the existing Branch action readiness. The initial patch scenario assumed
+the destination reset to File; it now asserts retained Clipboard and explicitly selects File. Network
+tests likewise select their intended tracking/fast-forward options after verifying retention. Original
+Git assertions remain. Final preference/patch runs pass without automatic retries. This is a bounded
+user-requested retention correction, not a new whole-phase completion. Native Windows/macOS and live
+provider/LFS variants remain unverified for this change; P14 remains partial.
 
 Toolbar/Activity correction, 2026-10-25 (F03/F14): removed automatic Activity openings and centered
 the repository control against the window using equal side groups. `npm run check` passes

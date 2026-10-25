@@ -6,6 +6,7 @@ import type {
 } from '../../../common/ipc/contracts';
 import { unwrapResult } from '../../../common/ipc/result';
 import type { Platform } from '../lib/platform';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { formatListDate } from '../lib/format';
 import { StashIcon, StashItemIcon, WarningIcon } from './Icons';
 
@@ -42,10 +43,9 @@ function StashDialog({ repositoryId, request, platform, busy, onSubmit, onClose 
   const [message, setMessage] = useState(
     request.kind === 'action' && request.action === 'rename' ? request.entry.message : '',
   );
-  const [stageNewFiles, setStageNewFiles] = useState(false);
-  const [deleteAfterApply, setDeleteAfterApply] = useState(
-    request.kind === 'action' && request.action === 'pop',
-  );
+  const [stageNewFiles, setStageNewFiles] = useRequestPreference('stash.stageNewFiles');
+  const [deleteChoice, setDeleteAfterApply] = useRequestPreference('stash.deleteAfterApply');
+  const deleteAfterApply = deleteChoice ?? (request.kind === 'action' && request.action === 'pop');
 
   const save = request.kind === 'save';
   const action = request.kind === 'action' ? request.action : undefined;
@@ -206,7 +206,7 @@ function StashDialog({ repositoryId, request, platform, busy, onSubmit, onClose 
             <p>
               {action === 'drop'
                 ? 'The stash will be removed from Git and cannot be restored by Git Workbench.'
-                : action === 'pop'
+                : deleteAfterApply
                   ? 'The stash will be applied with its staged/unstaged distinction, then deleted only if the apply succeeds.'
                   : 'The stash will be applied with its staged/unstaged distinction and retained in the stash list.'}
             </p>

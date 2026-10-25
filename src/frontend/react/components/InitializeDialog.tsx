@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { unwrapResult } from '../../../common/ipc/result';
 import type { RepositorySummary } from '../../../common/ipc/contracts';
 import type { Platform } from '../lib/platform';
@@ -15,7 +16,7 @@ export function InitializeDialog({
   readonly onCreated: (repository: RepositorySummary) => void;
 }) {
   const [path, setPath] = useState('');
-  const [bare, setBare] = useState(false);
+  const [bare, setBare] = useRequestPreference('initialize.bare');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const closed = useRef(false);

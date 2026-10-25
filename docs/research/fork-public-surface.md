@@ -1,5 +1,28 @@
 # Fork: captured and public feature surface
 
+Request-option persistence — **2026-10-25**: the user requests application-profile defaults that
+remember the last explicit workflow choice across repositories, workspaces, windows and restart,
+including choices made before Cancel. Reset Branch must always reopen at Mixed. The relevant private
+Windows 2.22.0.0 captures are dated 2026-09-19; their catalogue was prepared 2026-09-20.
+`P1-006-squash-subcase:F1` records No Fast-Forward retained from a preceding repository, and
+`P1-006-no-commit-subcase:F1` records Squash retained from an earlier repository. Original cases,
+screens 0252/0241 and linked before/after Git manifests, status and graphs were inspected; confidence
+is high for those sampled merge-option transitions. `P1-001-create-rename-delete-subcase:F1` shows
+unchecked checkout-after-create, `P1-003-clean-reapply-subcase:F1` shows Stash and reapply selected
+in that session, and `P1-027-hard-reset-subcase:F1` records Mixed after a prior Soft reset. These
+bounded observations do not establish universal Cancel/restart retention or pristine defaults.
+
+The broader retention rule is a user-requested product adaptation. The
+[option registry](../../src/frontend/react/hooks/use-request-preference.ts) covers branch/tag and
+checkout choices, fetch/pull/push, merge/rebase and history editing, stashes, patch export, repository
+initialization/hosted-clone protocol, worktrees/submodules/Git-flow, signing, LFS, recovery, AI review comparison and statistics
+limits. Names, paths, refs, commit parents, draft content and transaction acknowledgements are inputs
+to the current operation rather than reusable defaults. Linux follows the existing Windows-oriented
+dialog composition; this change adds no layout/style or private asset changes. Native Windows/macOS
+verification and uncaptured retention variants remain open. See the
+[alignment record](fork-catalogue-alignment.md#request-option-persistence--2026-10-25); existing
+feature/phase completion claims and case-level unknowns are unchanged.
+
 Toolbar/Activity correction — **2026-10-25** (F03/F14): the user's clarification requires
 the repository control to be centered in the whole toolbar and Activity to open only on request.
 Rechecked `P0-003-baseline-subcase:F1–F2` (screen-0013, original case and unchanged Git manifests)
@@ -1357,6 +1380,12 @@ complete search scope list; the eye toggle’s meaning; whether colored tab dots
 indicators; current dark and light palettes; and all Linux behavior.
 
 ## Feature coverage
+
+The [2026-10-25 request-option correction](fork-catalogue-alignment.md#request-option-persistence--2026-10-25)
+extends F34 retention across the implemented operation forms, including F12–F19. Global option
+defaults and the Mixed Reset exception are verified by four new Electron regressions plus existing
+workflow coverage; 55 selected desktop scenarios, the 767-test check and production build pass.
+Native-platform/live-service limits and whole-feature statuses below remain unchanged.
 
 Current cross-feature audit: [P14 ledger, 2026-10-01](../reviews/p14-release-audit.md#feature-ledger).
 It supplements the scopes below with explicit unsupported/native/live-provider gates. F04/F09/F35 have

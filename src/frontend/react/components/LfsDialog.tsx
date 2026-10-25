@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LfsAction, LfsContext, LfsLocks } from '../../../common/ipc/lfs';
 import type { RepositoryOperation } from '../../../common/ipc/contracts';
 import { unwrapResult } from '../../../common/ipc/result';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import './lfs.css';
 
 export function LfsDialog({
@@ -18,9 +19,9 @@ export function LfsDialog({
   const [tab, setTab] = useState<'Transfers' | 'Tracking' | 'Locks'>(initialPath ? 'Locks' : 'Transfers');
   const [context, setContext] = useState<LfsContext>();
   const [remote, setRemote] = useState('');
-  const [refetch, setRefetch] = useState(false);
+  const [refetch, setRefetch] = useRequestPreference('lfs.refetch');
   const [pattern, setPattern] = useState('');
-  const [lockable, setLockable] = useState(false);
+  const [lockable, setLockable] = useRequestPreference('lfs.lockable');
   const [path, setPath] = useState(initialPath ?? '');
   const [locks, setLocks] = useState<LfsLocks>();
   const [operation, setOperation] = useState<RepositoryOperation>();

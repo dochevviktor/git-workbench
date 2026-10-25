@@ -5,6 +5,7 @@ import type {
   RepositoryPatchTarget,
 } from '../../../common/ipc/contracts';
 import { unwrapResult } from '../../../common/ipc/result';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import type { Platform } from '../lib/platform';
 import { DialogShell } from './DialogShell';
 import { CheckIcon } from './Icons';
@@ -147,7 +148,7 @@ export function PatchExportDialog({
   readonly onClose: () => void;
   readonly onSaved: (message: string) => void;
 }) {
-  const [destination, setDestination] = useState<'file' | 'clipboard'>('file');
+  const [destination, setDestination] = useRequestPreference('patch.destination');
   const [parents, setParents] = useState<readonly string[]>();
   const [parent, setParent] = useState(1);
   const [busy, setBusy] = useState(false);

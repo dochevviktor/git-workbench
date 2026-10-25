@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { RepositorySubmodule, RepositorySubmoduleAction } from '../../../common/ipc/contracts';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import type { Platform } from '../lib/platform';
 import { SubmoduleIcon } from './Icons';
 import { DialogShell } from './DialogShell';
@@ -17,7 +18,7 @@ export function SubmoduleDialog({ platform, busy, failure, onSubmit, onClose }: 
   const [url, setUrl] = useState('');
   const [path, setPath] = useState('');
   const [branch, setBranch] = useState('');
-  const [recursive, setRecursive] = useState(false);
+  const [recursive, setRecursive] = useRequestPreference('submodule.addRecursive');
   const validPath =
     path.trim().length > 0 &&
     !path.startsWith('/') &&
@@ -131,10 +132,11 @@ export function SubmoduleActionDialog({
   readonly onSubmit: (action: RepositorySubmoduleAction) => void;
   readonly onClose: () => void;
 }) {
-  const [recursive, setRecursive] = useState(false);
-  const [force, setForce] = useState(false);
+  const [recursive, setRecursive] = useRequestPreference('submodule.recursive');
+  const [forcePreference, setForce] = useRequestPreference('submodule.force');
   const { kind, submodule } = request;
   const remove = kind === 'remove';
+  const force = remove && forcePreference;
   const dirty = descendants.some(
     (item) =>
       (item.dirtyFileCount ?? 0) > 0 ||

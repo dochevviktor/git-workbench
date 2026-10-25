@@ -9,6 +9,7 @@ import {
   aiTargetSchema,
 } from '../../../common/ipc/ai';
 import { unwrapResult } from '../../../common/ipc/result';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import './ai.css';
 
 function errorText(reason: unknown) {
@@ -306,7 +307,7 @@ export function AiRequestDialog({
   const [configuring, setConfiguring] = useState(false);
   const [base, setBase] = useState('');
   const [head, setHead] = useState('');
-  const [mergeBase, setMergeBase] = useState(true);
+  const [mergeBase, setMergeBase] = useRequestPreference('ai.mergeBase');
   const [branches, setBranches] = useState<string[]>([]);
   const [preview, setPreview] = useState<AiPreview>();
   const [result, setResult] = useState('');

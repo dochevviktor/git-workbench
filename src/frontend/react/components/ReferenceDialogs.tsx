@@ -1,7 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { isOneOf, usePersistentState } from '../hooks/use-persistent-state';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { SignatureCheck, SigningControls } from './SigningControls';
-import type { RepositorySigningMode } from '../../../common/ipc/contracts';
 import type { ReactNode } from 'react';
 import type {
   RepositoryBranch,
@@ -9,7 +9,6 @@ import type {
   RepositoryReferenceContext,
   RepositoryReferenceStartPoint,
   RepositoryTag,
-  RepositoryLocalChangesPolicy,
   RepositoryLocalChangesPreview,
 } from '../../../common/ipc/contracts';
 import { localBranchNameFor, referenceNameProblem } from '../lib/references';
@@ -133,7 +132,7 @@ type DialogPropsWithTarget = ReferenceDialogProps & { readonly target: Reference
 type DialogPropsWithBranch = ReferenceDialogProps & { readonly branch: RepositoryBranch };
 
 function CheckoutBranchDialog({ branch, preview, failure, onSubmit, ...rest }: DialogPropsWithBranch) {
-  const [policy, setPolicy] = useState<RepositoryLocalChangesPolicy>('keep');
+  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
   return (
     <DialogShell
       {...rest}
@@ -248,9 +247,9 @@ function tagNames(context: RepositoryReferenceContext | undefined): ReadonlySet<
 
 function NewBranchDialog({ target, context, failure, preview, ...rest }: DialogPropsWithTarget) {
   const [name, setName] = useState('');
-  const [checkout, setCheckout] = useState(false);
-  const [policy, setPolicy] = useState<RepositoryLocalChangesPolicy>('keep');
-  const [track, setTrack] = useState(true);
+  const [checkout, setCheckout] = useRequestPreference('branch.checkout');
+  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
+  const [track, setTrack] = useRequestPreference('branch.track');
   const taken = useMemo(() => branchNames(context), [context]);
   const warning = useNameWarning(name, 'branch', taken, failure);
   const trimmed = name.trim();
@@ -268,7 +267,10 @@ function NewBranchDialog({ target, context, failure, preview, ...rest }: DialogP
       warning={warning}
       submitLabel={checkout ? 'Create and Checkout' : 'Create Branch'}
       submitDisabled={
-        trimmed.length === 0 || taken.has(trimmed) || referenceNameProblem(trimmed, 'branch') !== null
+        trimmed.length === 0 ||
+        taken.has(trimmed) ||
+        referenceNameProblem(trimmed, 'branch') !== null ||
+        (checkout && policy !== 'keep' && !preview)
       }
       onClose={rest.onClose}
       onSubmit={() =>
@@ -337,8 +339,9 @@ function NewBranchDialog({ target, context, failure, preview, ...rest }: DialogP
 function NewTagDialog({ target, context, failure, ...rest }: DialogPropsWithTarget) {
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
-  const [signing, setSigning] = useState<RepositorySigningMode>('inherit');
-  const [push, setPush] = useState(false);
+  const [signing, setSigning] = useRequestPreference('tag.signing');
+  const [pushChoice, setPush] = useRequestPreference('tag.push');
+  const push = pushChoice && Boolean(context?.remotes.length);
   const [remote, setRemote] = useState(context?.remotes[0] ?? '');
   const taken = useMemo(() => tagNames(context), [context]);
   const warning = useNameWarning(name, 'tag', taken, failure);
@@ -432,7 +435,7 @@ function NewTagDialog({ target, context, failure, ...rest }: DialogPropsWithTarg
 }
 
 function CheckoutRemoteDialog({ target, context, failure, preview, ...rest }: DialogPropsWithTarget) {
-  const [policy, setPolicy] = useState<RepositoryLocalChangesPolicy>('keep');
+  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
   const remotes = context?.remotes ?? [];
   const [name, setName] = useState(() => localBranchNameFor(target.label, remotes));
   const taken = useMemo(() => branchNames(context), [context]);
@@ -450,7 +453,10 @@ function CheckoutRemoteDialog({ target, context, failure, preview, ...rest }: Di
       warning={warning}
       submitLabel="Checkout"
       submitDisabled={
-        trimmed.length === 0 || taken.has(trimmed) || referenceNameProblem(trimmed, 'branch') !== null
+        trimmed.length === 0 ||
+        taken.has(trimmed) ||
+        referenceNameProblem(trimmed, 'branch') !== null ||
+        (policy !== 'keep' && !preview)
       }
       onClose={rest.onClose}
       onSubmit={() =>
@@ -579,8 +585,8 @@ function UpstreamDialog({ branch, context, failure, ...rest }: DialogPropsWithBr
 }
 
 function DeleteBranchDialog({ branch, failure, context, ...rest }: DialogPropsWithBranch) {
-  const [force, setForce] = useState(false);
-  const [deleteUpstream, setDeleteUpstream] = useState(false);
+  const [forceChoice, setForce] = useRequestPreference('branch.deleteForce');
+  const [deleteUpstreamChoice, setDeleteUpstream] = useRequestPreference('branch.deleteUpstream');
   const canDeleteUpstream = Boolean(
     branch.upstreamRemote &&
     branch.upstreamBranch &&
@@ -588,6 +594,8 @@ function DeleteBranchDialog({ branch, failure, context, ...rest }: DialogPropsWi
     context?.remotes.includes(branch.upstreamRemote),
   );
   const unmerged = !branch.merged;
+  const force = forceChoice && (unmerged || Boolean(failure?.canForce));
+  const deleteUpstream = deleteUpstreamChoice && canDeleteUpstream;
 
   return (
     <DialogShell
@@ -688,10 +696,11 @@ function DeleteReferencesDialog({
             : []),
       ),
   );
-  const [force, setForce] = useState(false);
+  const [forceChoice, setForce] = useRequestPreference('branch.deleteForce');
   const unmerged = candidates.some(
     (candidate) => selected.has(candidate.fullName) && 'merged' in candidate && !candidate.merged,
   );
+  const force = forceChoice && unmerged;
   const invalidSelection =
     selected.size > 100 ||
     [...selected].some((name) => {
@@ -777,7 +786,8 @@ function DeleteTagDialog({
   context,
   ...rest
 }: ReferenceDialogProps & { readonly tag: RepositoryTag }) {
-  const [deleteRemotes, setDeleteRemotes] = useState(false);
+  const [deleteRemotesChoice, setDeleteRemotes] = useRequestPreference('tag.deleteRemotes');
+  const deleteRemotes = deleteRemotesChoice && Boolean(context?.remotes.length);
   const [remoteNames, setRemoteNames] = useState<string[]>(context?.remotes ?? []);
   return (
     <DialogShell
@@ -947,7 +957,7 @@ function PushTagDialog({
 }
 
 function CheckoutDetachedDialog({ target, failure, preview, ...rest }: DialogPropsWithTarget) {
-  const [policy, setPolicy] = useState<RepositoryLocalChangesPolicy>('keep');
+  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
   const commitId = target.startPoint.kind === 'commit' ? target.startPoint.commitId : '';
 
   return (
@@ -963,7 +973,7 @@ function CheckoutDetachedDialog({ target, failure, preview, ...rest }: DialogPro
         'HEAD will be detached. Commits made here belong to no branch until you create one.'
       }
       submitLabel="Checkout"
-      submitDisabled={commitId.length === 0}
+      submitDisabled={commitId.length === 0 || (policy !== 'keep' && !preview)}
       onClose={rest.onClose}
       onSubmit={() =>
         rest.onSubmit({

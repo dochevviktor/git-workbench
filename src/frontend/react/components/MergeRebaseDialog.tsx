@@ -6,12 +6,12 @@ import type {
   RepositoryMergeRebasePreview,
 } from '../../../common/ipc/contracts';
 import type { Platform } from '../lib/platform';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import { BranchIcon } from './Icons';
 import { DialogShell } from './DialogShell';
 import { IntegrationStatus } from './IntegrationStatus';
 
 type MergeMode = 'default' | 'no-ff' | 'squash' | 'no-commit';
-let lastMergeMode: MergeMode = 'default';
 
 export type MergeRebaseDialogRequest =
   | {
@@ -47,8 +47,8 @@ export function MergeRebaseDialog({
   readonly onClose: () => void;
 }) {
   const hasChanges = preview ? preview.paths.length + preview.untrackedPaths.length > 0 : undefined;
-  const [autostash, setAutostash] = useState(false);
-  const [mode, setMode] = useState<MergeMode>(lastMergeMode);
+  const [autostash, setAutostash] = useRequestPreference(`${request.kind}.autostash`);
+  const [mode, setMode] = useRequestPreference('merge.mode');
   const [prediction, setPrediction] = useState<RepositoryMergeRebasePreview>();
   const [predictionError, setPredictionError] = useState<string>();
   useEffect(() => {
@@ -116,7 +116,6 @@ export function MergeRebaseDialog({
           changesSnapshot: autostash ? preview?.snapshot : undefined,
         };
         if (request.kind === 'merge') {
-          lastMergeMode = mode;
           onSubmit({ kind: 'merge', mode, ...common });
         } else onSubmit({ kind: 'rebase', ...common });
       }}

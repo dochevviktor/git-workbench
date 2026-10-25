@@ -5,6 +5,7 @@ import { waitForOperation } from '../lib/operations';
 import { WarningIcon } from './Icons';
 import { DialogShell } from './DialogShell';
 import type { Platform } from '../lib/platform';
+import { useRequestPreference } from '../hooks/use-request-preference';
 
 export function RecoveryPanel({
   repositoryId,
@@ -27,7 +28,7 @@ export function RecoveryPanel({
   const [error, setError] = useState<string>();
   const [running, setRunning] = useState(false);
   const [confirmAbort, setConfirmAbort] = useState<string>();
-  const [returnToBranch, setReturnToBranch] = useState(true);
+  const [returnToBranch, setReturnToBranch] = useRequestPreference('recovery.returnToBranch');
   useEffect(() => {
     let active = true;
     const read = async () => {

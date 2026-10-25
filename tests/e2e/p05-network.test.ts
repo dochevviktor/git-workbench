@@ -90,6 +90,11 @@ test('P05 compact Fetch/Push, optional tracking, all tags, combined remote edit 
     expect(await f.git(['config', '--get', 'branch.main.remote']).catch(() => '')).toBe('');
     await expect(page.getByTestId('toolbar-push')).toBeEnabled();
     await page.getByTestId('toolbar-push').click();
+    await expect(
+      dialog.getByRole('checkbox', { name: 'Create tracking reference', exact: true }),
+    ).not.toBeChecked();
+    await expect(dialog.getByRole('checkbox', { name: 'Push all tags', exact: true })).toBeChecked();
+    await dialog.getByRole('checkbox', { name: 'Create tracking reference', exact: true }).check();
     await dialog.getByTestId('reference-dialog-submit').click();
     await expect.poll(() => f.git(['config', '--get', 'branch.main.remote']).catch(() => '')).toBe('origin');
     await page.keyboard.press('Escape');
@@ -201,6 +206,9 @@ test('P05 fast-forward-only refusal and dirty rebase Pull keep recoverable work 
     await page.keyboard.press('F5');
     await expect(page.getByRole('button', { name: 'Local Changes (1)', exact: true })).toBeVisible();
     await page.getByTestId('toolbar-pull').click();
+    await dialog.locator('summary', { hasText: 'Options' }).click();
+    await expect(dialog.getByRole('checkbox', { name: 'Fast-forward only', exact: true })).toBeChecked();
+    await dialog.getByRole('checkbox', { name: 'Fast-forward only', exact: true }).uncheck();
     await dialog.getByRole('checkbox', { name: 'Rebase instead of merge' }).check();
     await dialog.getByRole('checkbox', { name: 'Stash and reapply local changes' }).check();
     await page.screenshot({ path: test.info().outputPath('p05-pull-rebase.png') });

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { useRequestPreference } from '../hooks/use-request-preference';
 import type {
   RepositoryHistoryCommit,
   RepositoryHistoryOperationAction,
@@ -35,20 +36,19 @@ export function HistoryOperationDialog({
   const [preview, setPreview] = useState<RepositoryHistoryOperationPreview>();
   const [previewError, setPreviewError] = useState<string>();
   const [mode, setMode] = useState<RepositoryHistoryResetMode>('mixed');
-  const [commitChanges, setCommitChanges] = useState(true);
-  const [appendOrigin, setAppendOrigin] = useState(false);
+  const preferenceKind = request.kind === 'revert' ? 'revert' : 'cherry-pick';
+  const [commitChanges, setCommitChanges] = useRequestPreference(`${preferenceKind}.commitChanges`);
+  const [appendOrigin, setAppendOrigin] = useRequestPreference('cherry-pick.appendOrigin');
   const [mainlineParent, setMainlineParent] = useState(1);
-  const [autostash, setAutostash] = useState(false);
+  const [autostash, setAutostash] = useRequestPreference(`${preferenceKind}.autostash`);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const modeId = useId();
 
   useEffect(() => {
     setPreview(undefined);
     setPreviewError(undefined);
-    setCommitChanges(true);
-    setAppendOrigin(false);
+    setMode('mixed');
     setMainlineParent(1);
-    setAutostash(false);
     setConfirmDiscard(false);
   }, [request.commit.id, request.kind]);
 
@@ -172,7 +172,10 @@ export function HistoryOperationDialog({
               id={modeId}
               className="reference-input"
               value={mode}
-              onChange={(event) => setMode(event.target.value as RepositoryHistoryResetMode)}
+              onChange={(event) => {
+                setMode(event.target.value as RepositoryHistoryResetMode);
+                setConfirmDiscard(false);
+              }}
             >
               <option value="soft">Soft — keep index and worktree changes</option>
               <option value="mixed">Mixed — unstage differences, keep worktree</option>

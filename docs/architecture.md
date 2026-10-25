@@ -1,5 +1,25 @@
 # Architecture and implementation decisions
 
+Request-option persistence (2026-10-25): the
+[typed registry](../src/frontend/react/hooks/use-request-preference.ts) reuses versioned renderer
+`localStorage` for application-profile workflow defaults. Primitive values are validated against
+boolean, enum or bounded numeric domains; the existing recovery path retains invalid originals.
+The `request.*` keys are shared across repositories and named workspaces, with existing preference
+events synchronizing consumers/windows and exact subscription cleanup. Explicit choices save when
+changed, including before Cancel, and survive restart. Missing choices keep their existing defaults.
+
+Covered forms include branch/tag/checkout, network, merge/rebase/history editing, stash/patch,
+initialization/hosted-clone protocol, worktrees/submodules/Git-flow, signing/LFS, recovery, AI comparison and statistics
+limits. Reset mode always starts at Mixed and has no stored preference. Targets, paths, names, draft
+content and transaction acknowledgements stay operation-specific. Remembered force options retain
+the existing visible review and backend guards; unavailable options cannot silently affect a request.
+These are form defaults, not Git configuration or authorization to execute. Main-owned Git services,
+IPC input/result validation, explicit preload capabilities, sender/frame checks, sandbox, context
+isolation and CSP are unchanged. The [research alignment](research/fork-catalogue-alignment.md#request-option-persistence--2026-10-25)
+records observed merge retention separately from the broader user-requested policy and retains parity gaps.
+Push derives its submitted branch targets from the visible single/multiple mode even when another
+window changes that preference during review; a hidden selected branch cannot be pushed.
+
 Performance follow-up (2026-10-25): [measured optimizations](reviews/performance-optimization.md)
 reduce redundant working-diff status visibility and reuse bounded ancestry traversal within each
 merge projection. Missing unstaged targets and selected gitlinks retain the full untracked-status

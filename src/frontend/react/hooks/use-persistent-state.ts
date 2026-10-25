@@ -35,8 +35,8 @@ function readStored<Value>(key: string, fallback: Value, accept: (value: unknown
 }
 
 /**
- * Renderer-only presentation preferences such as pane sizes and appearance. Storage can be missing
- * or blocked, so every read and write falls back to the in-memory value.
+ * Renderer preferences such as pane sizes, appearance and request-form defaults. Storage can be
+ * missing or blocked, so every read and write falls back to the in-memory value.
  */
 export function usePersistentState<Value>(
   key: string,

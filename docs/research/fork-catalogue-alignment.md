@@ -1,5 +1,40 @@
 # Fork catalogue alignment — 2026-09-20
 
+## Request-option persistence — 2026-10-25
+
+The [source record](fork-public-surface.md) separates the user's global retention policy from the
+Windows 2.22.0.0 observations captured on 2026-09-19 and catalogued on 2026-09-20. The original
+`P1-006-squash-subcase:F1` and `P1-006-no-commit-subcase:F1` cases, screens 0252/0241 and linked
+before/after Git manifests, status and graphs establish the sampled cross-repository merge choices
+with high confidence. `P1-001-create-rename-delete-subcase:F1`,
+`P1-003-clean-reapply-subcase:F1` and `P1-027-hard-reset-subcase:F1` supply branch/checkout/Reset
+context. Their capture limits remain; no universal Fork retention behavior is inferred.
+
+The [typed registry](../../src/frontend/react/hooks/use-request-preference.ts) gives reusable
+workflow options application-profile scope, including after Cancel and restart. Branch/tag/checkout,
+network, merge/rebase/history editing, stash/patch, initialization/hosted-clone protocol, worktree/submodule/Git-flow,
+signing/LFS, recovery, AI comparison and statistics controls use the last explicit choice. The
+checkout local-changes policy is shared across create-and-checkout, local/remote branch checkout
+and detached checkout. Context-dependent initial defaults remain until a user explicitly chooses.
+Reset mode has no persisted key and starts at Mixed. Target identities, text and transaction
+acknowledgements remain tied to the current operation; remembered defaults grant no operation approval.
+
+Existing versioned renderer storage supplies validation and same-window/cross-window preference
+events. No Git settings, generic capabilities or security boundaries change. Inapplicable stored
+options are masked by the existing capability/target checks, and force push still requires its fresh
+lease review. No layout/style changes require a new visual correction; existing Linux adaptations,
+native Windows/macOS verification gaps and phase/parity status remain. The private bundle is unchanged.
+
+Verification: `npm run check` passes 767 tests (13 capability/benchmark skips), production build
+passes, and all 55 selected headless Electron scenarios pass across the verification runs. Four new
+cases cover global retention, restart, Reset safety, invalid saved values and cross-window Push
+target visibility. Initial test-readiness and old-default assumptions and their corrections are
+retained in the [progress ledger](../implementation-plan.md#progress-ledger). Independently captured
+[remembered Create Branch](../../test-results/request-preferences/request-preferences-reques-092d7--windows-and-a-full-restart/remembered-create-branch.png)
+and [Mixed Reset](../../test-results/request-preferences/request-preferences-networ-46821--Reset-always-reopens-Mixed/reset-default-mixed.png)
+were checked against the original branch/checkout/Reset screenshots. Existing composition and
+independent artwork are retained; selected options reflect the requested policy.
+
 ## Toolbar and Activity correction — 2026-10-25
 
 The [source record](fork-public-surface.md) distinguishes the user's correction from the bounded
