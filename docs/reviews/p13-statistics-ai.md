@@ -49,8 +49,9 @@ Generate Message supports staged changes and Amend. Amend compares the current i
 first parent, or the empty tree for a root commit, and never restages or writes a tree. Unstaged and
 untracked bytes remain excluded. Merge amendments retain first-parent comparison. Branch/commit-range
 review keeps its explicit merge-base/endpoint choice. A local preview freezes exact instructions, diff,
-provider and model in an owner/repository-bound one-use token. Send is separate; setup, opening a repo,
-or viewing a diff makes no request. Results are plain inert text. A generated message can replace the
+provider and model in an owner/repository-bound one-use token. Send is separate; opening a repo or
+viewing a diff makes no request. Explicit Ollama connection now reads model metadata only, as recorded
+in the follow-up below; generation and repository content still require Send. Results are plain inert text. A generated message can replace the
 editable draft only while the draft, changes and amend mode still match; committing stays explicit.
 
 Previews expire after ten minutes; at most sixteen previews and four pending operations are retained.
@@ -123,3 +124,40 @@ model compatibility and quality, Windows/macOS execution, native Wayland frame/p
 screen-reader/keyboard-layout matrix and P14's 100k-history performance budgets. Exact undocumented
 Fork prompts, aggregation algorithms and AI defaults remain unknown. Keyring persistence, selective
 secret redaction, streaming, model installation and automatic Git mutation are not part of this phase.
+
+## Ollama model discovery — 2026-10-25
+
+The user-requested follow-up replaces Ollama's free-text model setting with an installed-model
+selector. Connect to Ollama explicitly reads `GET http://127.0.0.1:11434/api/tags`; a successful,
+validated response populates the selector without enabling AI or selecting a model automatically.
+Refresh preserves a selection only while it remains available. Empty catalogues, connection failures,
+and cancellation are visible; a remembered model must be verified again when opening setup.
+Only the chosen model follows the existing Remember policy. Connection status and catalogues remain
+in memory, and restarting still leaves AI disabled. Other providers retain their existing setup.
+
+Main owns the fixed loopback request, response limits, timeout and lifecycle cancellation. The new
+`ai:list-models` capability validates inputs/results in main and preload and is unavailable to
+inspectors. Discovery sends no diff or credentials, performs no inference, and downloads nothing.
+Known cloud names/remote metadata are excluded; the existing `/show` check remains authoritative
+before each generation, including for aliases or models changed after discovery.
+
+Source: official [Ollama list-models API](https://docs.ollama.com/api/tags), accessed 2026-10-25,
+high confidence for the documented HTTP contract, not a live daemon compatibility result. F37 has
+no private AI case. The original `P0-013-general-git-subcase:F1–F4` settings screenshot, case and
+unchanged-Git evidence (Windows 2.22.0.0, 2026-09-19) and existing public
+[TrackerWin 2808 image](https://github.com/fork-dev/TrackerWin/issues/2808) (Windows/light,
+2026-06-22, version unstated) guide compact tabs and select controls only. Model discovery is an
+independently specified extension. Linux retains the existing modal width and scrolling actions.
+No reference image, private bundle or capture-coverage claim changes.
+
+Verification: `npm run check` passes type/lint/format and **789 tests**, with **13 capability/benchmark
+skips**; `npm run build` passes. All **four focused headless Electron scenarios** pass: model discovery,
+F37 API workflow, P13 providers/persistence/amend, and desktop/preload smoke. The initial typecheck
+identified an optional-id construction mismatch; that was corrected before the final checks.
+Tests cover response bounds, cloud filtering, invalid IPC/results, owner/frame restrictions,
+timeout/cancellation/shutdown draining, late replies, selection retention/removal, empty/unavailable
+servers and metadata-only traffic before Send. P13 retains its unchanged Git-state assertions.
+New `ai-models-*/ollama-models-{light,dark,narrow-dark}.png` captures under git-ignored `test-results/`
+were compared with the original settings image and restored public Commit preferences image; the
+selector and action controls fit the existing modal at 720×680. No live daemon was required by tests.
+Live Ollama, native Windows/macOS and wider P14 release criteria remain unverified for this change.

@@ -1,7 +1,16 @@
 import type { Statistics, StatisticsRequest } from './statistics';
 import type { Workspaces, WorkspaceEdit } from './workspaces';
 import type { LfsContext, LfsOperationRequest } from './lfs';
-import type { AiConfigure, AiSettings, AiPreviewRequest, AiPreview, AiSend, AiResult } from './ai';
+import type {
+  AiConfigure,
+  AiSettings,
+  AiPreviewRequest,
+  AiPreview,
+  AiSend,
+  AiResult,
+  AiListModelsRequest,
+  AiModels,
+} from './ai';
 import type {
   RepositorySubmoduleComparisonRequest,
   RepositorySubmoduleComparison,
@@ -168,6 +177,7 @@ export interface DesktopApi {
   };
   readonly ai: {
     getSettings(): Promise<IpcResult<AiSettings>>;
+    listModels(request: AiListModelsRequest): Promise<IpcResult<AiModels>>;
     configure(request: AiConfigure): Promise<IpcResult<AiSettings>>;
     disable(): Promise<IpcResult<AiSettings>>;
     preview(request: AiPreviewRequest): Promise<IpcResult<AiPreview>>;

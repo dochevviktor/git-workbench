@@ -1,6 +1,9 @@
 import { z } from 'zod';
 
 export const aiModelSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u);
+export const aiModelsLimit = 1000;
+export const aiListModelsRequestSchema = z.strictObject({ provider: z.literal('ollama') });
+export const aiModelsSchema = z.strictObject({ models: z.array(aiModelSchema).max(aiModelsLimit) });
 export const aiProviderSchema = z.enum(['openai', 'claude', 'codex', 'cursor', 'ollama']);
 export const aiProviderNames = {
   openai: 'OpenAI',
@@ -70,6 +73,8 @@ export const aiSendSchema = z.strictObject({ id, token: z.uuid() });
 export const aiCancelSchema = z.strictObject({ id: id.optional() });
 export const aiResultSchema = z.strictObject({ text: z.string().min(1).max(32768) });
 export type AiTarget = z.infer<typeof aiTargetSchema>;
+export type AiListModelsRequest = z.infer<typeof aiListModelsRequestSchema>;
+export type AiModels = z.infer<typeof aiModelsSchema>;
 export type AiProviderId = z.infer<typeof aiProviderSchema>;
 export type AiConfiguration = z.infer<typeof aiConfigurationSchema>;
 export type AiConfigure = z.input<typeof aiConfigureSchema>;

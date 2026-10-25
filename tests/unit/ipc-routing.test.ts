@@ -242,9 +242,11 @@ describe('IPC sender and window lifecycle', () => {
     ipc.dispose();
   });
 
-  it('authorizes AI settings only in main windows and releases its exact reload listener', async () => {
+  it('authorizes AI settings and model discovery only in main windows and releases its exact reload listener', async () => {
+    const listModels = vi.fn(async () => ({ models: ['local:latest'] }));
     const service = {
       ai: {
+        listModels,
         getSettings: vi.fn(async () => ({
           enabled: false,
           model: null,
@@ -275,6 +277,28 @@ describe('IPC sender and window lifecycle', () => {
     expect(
       await handler({ ...window.event(), senderFrame: { url: window.webContents.getURL() } } as never),
     ).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    const discover = handlers.get(requests.listAiModels.channel)!;
+    const request = { provider: 'ollama' };
+    expect(await discover(window.event(), request)).toEqual({
+      ok: true,
+      value: { models: ['local:latest'] },
+    });
+    expect(listModels).toHaveBeenCalledExactlyOnceWith(50, request);
+    expect(await discover(inspector.event(), request)).toMatchObject({
+      ok: false,
+      error: { code: 'FORBIDDEN' },
+    });
+    expect(
+      await discover(
+        { ...window.event(), senderFrame: { url: window.webContents.getURL() } } as never,
+        request,
+      ),
+    ).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    expect(await discover(window.event(), { ...request, url: 'https://remote.example' })).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_REQUEST' },
+    });
+    expect(listModels).toHaveBeenCalledOnce();
     window.webContents.emit('did-start-loading');
     expect(service.ai.cancel).toHaveBeenCalledWith(50);
     expect(window.webContents.listenerCount('did-start-loading')).toBe(1);

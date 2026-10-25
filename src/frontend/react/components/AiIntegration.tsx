@@ -49,6 +49,8 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
   const { dialog, generation, close } = useAiDialog(onClose);
   const [settings, setSettings] = useState<AiSettings>();
   const [model, setModel] = useState('');
+  const [models, setModels] = useState<string[]>();
+  const [connecting, setConnecting] = useState(false);
   const [provider, setProvider] = useState<AiProviderId>('openai');
   const [commitPrompt, setCommitPrompt] = useState(defaultAiPrompts.commit);
   const [reviewPrompt, setReviewPrompt] = useState(defaultAiPrompts.review);
@@ -83,10 +85,36 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
   const usesKey = provider === 'openai' || provider === 'cursor';
   const sameProvider = provider === settings?.provider;
   const configured = sameProvider && settings.enabled;
+  const validModel = provider !== 'ollama' || models?.includes(model) === true;
   const claimed = useRef(false);
+  const connect = async () => {
+    const api = window.desktop;
+    if (!api || claimed.current || provider !== 'ollama') return;
+    claimed.current = true;
+    const current = ++generation.current.value;
+    setBusy(true);
+    setConnecting(true);
+    setModels(undefined);
+    setError('');
+    try {
+      const value = unwrapResult(await api.ai.listModels({ provider }));
+      if (current === generation.current.value) {
+        setModels(value.models);
+        setModel((selected) => (value.models.includes(selected) ? selected : ''));
+      }
+    } catch (reason) {
+      if (current === generation.current.value) setError(errorText(reason));
+    } finally {
+      claimed.current = false;
+      if (current === generation.current.value) {
+        setBusy(false);
+        setConnecting(false);
+      }
+    }
+  };
   const update = async (disable: boolean, selectExecutable = false, replaceKey = false) => {
     const api = window.desktop;
-    if (!api || claimed.current) return;
+    if (!api || claimed.current || (!disable && !validModel)) return;
     claimed.current = true;
     const current = ++generation.current.value;
     setBusy(true);
@@ -95,7 +123,10 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
       const value = unwrapResult(
         await (disable ? api.ai.disable() : api.ai.configure({ ...request, selectExecutable, replaceKey })),
       );
-      if (current === generation.current.value) setSettings(value);
+      if (current === generation.current.value) {
+        setSettings(value);
+        if (disable) setModels(undefined);
+      }
     } catch (reason) {
       if (current === generation.current.value) setError(errorText(reason));
     } finally {
@@ -134,8 +165,14 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
               <select
                 aria-label="AI provider"
                 value={provider}
-                disabled={busy}
-                onChange={(event) => setProvider(aiProviderSchema.parse(event.target.value))}
+                disabled={busy || !settings}
+                onChange={(event) => {
+                  const selected = aiProviderSchema.parse(event.target.value);
+                  setProvider(selected);
+                  setModel(selected === settings?.provider ? (settings.model ?? '') : '');
+                  setModels(undefined);
+                  setError('');
+                }}
               >
                 {aiProviderSchema.options.map((value) => (
                   <option value={value} key={value}>
@@ -146,19 +183,69 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
             </label>
             <label>
               Model
-              <input
-                aria-label="AI model"
-                value={model}
-                placeholder={
-                  provider === 'ollama'
-                    ? 'Name of an installed local model'
-                    : 'Model name available to your account'
-                }
-                maxLength={128}
-                disabled={busy}
-                onChange={(event) => setModel(event.target.value)}
-              />
+              {provider === 'ollama' ? (
+                <select
+                  aria-label="AI model"
+                  value={model}
+                  disabled={busy || !models?.length}
+                  onChange={(event) => setModel(event.target.value)}
+                >
+                  <option value="" disabled>
+                    {models === undefined
+                      ? 'Connect to load models'
+                      : models.length === 0
+                        ? 'No local models found'
+                        : 'Select a model'}
+                  </option>
+                  {model && !models?.includes(model) && (
+                    <option value={model} disabled>
+                      {model} (connect to verify)
+                    </option>
+                  )}
+                  {models?.map((name) => (
+                    <option value={name} key={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  aria-label="AI model"
+                  value={model}
+                  placeholder="Model name available to your account"
+                  maxLength={128}
+                  disabled={busy || !settings}
+                  onChange={(event) => setModel(event.target.value)}
+                />
+              )}
             </label>
+            {provider === 'ollama' && (
+              <>
+                <div>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy || !settings}
+                    onClick={() => void connect()}
+                  >
+                    {connecting
+                      ? 'Connecting…'
+                      : models === undefined
+                        ? 'Connect to Ollama'
+                        : 'Refresh models'}
+                  </button>
+                </div>
+                {connecting ? (
+                  <p role="status">Connecting to Ollama…</p>
+                ) : models !== undefined ? (
+                  <p role="status">
+                    {models.length === 0
+                      ? 'No local models found. Install a model in Ollama, then refresh.'
+                      : 'Connected to Ollama. Select an installed model to use.'}
+                  </p>
+                ) : null}
+              </>
+            )}
             {agent && (
               <div className="ai-executable">
                 <span title={sameProvider ? (settings.executable ?? undefined) : undefined}>
@@ -249,7 +336,7 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
           <button
             type="button"
             className="button primary"
-            disabled={busy || !settings || !aiConfigureSchema.safeParse(request).success}
+            disabled={busy || !settings || !validModel || !aiConfigureSchema.safeParse(request).success}
             onClick={() => void update(false)}
           >
             {configured

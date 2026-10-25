@@ -1,12 +1,62 @@
 import { z } from 'zod';
-import { aiResultSchema } from '../../common/ipc/ai';
+import { aiModelSchema, aiModelsLimit, aiResultSchema } from '../../common/ipc/ai';
 import { ExpectedBackendError } from '../errors';
 import type { AiProvider } from './openai-provider';
 import { readAiResponse } from './openai-provider';
 
+const cloudModel = /(?:-cloud|:cloud)(?:$|:)/iu;
+const modelsSchema = z.object({
+  models: z
+    .array(
+      z.object({
+        name: aiModelSchema,
+        model: aiModelSchema.optional(),
+        remote_model: z.string().max(4096).optional(),
+        remote_host: z.string().max(4096).optional(),
+      }),
+    )
+    .max(aiModelsLimit),
+});
+
 /** An explicitly configured local daemon; never downloads models or follows redirects. */
 export class OllamaProvider implements AiProvider {
   constructor(private readonly transport: typeof fetch = (url, init) => fetch(url, init)) {}
+
+  async listModels(signal: AbortSignal): Promise<string[]> {
+    try {
+      const response = await this.transport('http://127.0.0.1:11434/api/tags', {
+        method: 'GET',
+        redirect: 'error',
+        signal,
+      });
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error('Local models unavailable');
+      }
+      const { models } = modelsSchema.parse(await readAiResponse(response));
+      return [
+        ...new Set(
+          models
+            .filter(
+              (model) =>
+                !model.remote_model &&
+                !model.remote_host &&
+                !cloudModel.test(model.name) &&
+                !cloudModel.test(model.model ?? ''),
+            )
+            .map((model) => model.name),
+        ),
+      ].sort();
+    } catch {
+      throw new ExpectedBackendError(
+        'UNAVAILABLE',
+        signal.aborted
+          ? 'Ollama model discovery was cancelled or timed out.'
+          : 'Ollama models could not be loaded. Start the local server on port 11434 and try again.',
+      );
+    }
+  }
+
   async generate(_key: string, model: string, instructions: string, material: string, signal: AbortSignal) {
     try {
       const post = async (path: string, body: unknown) => {
@@ -26,7 +76,7 @@ export class OllamaProvider implements AiProvider {
       const metadata = z
         .object({ remote_model: z.string().optional(), remote_host: z.string().optional() })
         .parse(await post('show', { model }));
-      if (metadata.remote_model || metadata.remote_host || /(?:-cloud|:cloud)(?:$|:)/iu.test(model))
+      if (metadata.remote_model || metadata.remote_host || cloudModel.test(model))
         throw new ExpectedBackendError(
           'UNAVAILABLE',
           'Choose a locally installed Ollama model. Cloud models are not supported by the local adapter.',

@@ -74,6 +74,7 @@ export function createDesktopApi(transport: IpcTransport, timeoutMs = 15_000): D
     },
     ai: {
       getSettings: () => invoke(requests.getAiSettings, undefined),
+      listModels: (request) => invoke(requests.listAiModels, request, 15000),
       configure: (request) => {
         const parsed = requests.configureAi.input.safeParse(request);
         return parsed.success

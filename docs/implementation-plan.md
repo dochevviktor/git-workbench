@@ -318,6 +318,17 @@ outside this slice; F38 Lean Branching remains separate.
 
 ## Progress ledger
 
+Ollama model discovery, 2026-10-25 (F37/P13 follow-up): `npm run check` passes
+**789 tests with 13 capability/benchmark skips**, production build passes, and all **four focused
+headless Electron scenarios** pass (model discovery, F37 API workflow, P13 providers/persistence/amend,
+and desktop/preload smoke). Explicit connection populates an installed-model selector; refresh,
+empty/failure states, timeout, cancellation, late replies, disabled restart and remembered-model
+verification are covered. Light/dark/narrow captures were compared with the original settings
+reference and existing public Commit preferences image. The initial typecheck caught an optional-id
+construction mismatch, corrected before these final gates. This is a bounded independent extension;
+live Ollama and native-platform compatibility remain unverified, and P14 stays partial. See the
+[follow-up record](reviews/p13-statistics-ai.md#ollama-model-discovery--2026-10-25).
+
 Request-option persistence, 2026-10-25 (F34 and operation forms): `npm run check` passes
 **767 tests with 13 capability/benchmark skips**, and production build passes. All **55 selected
 headless Electron scenarios** pass across the verification runs, including four new preference

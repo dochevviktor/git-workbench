@@ -214,6 +214,9 @@ export function registerAppIpc(
       }),
     );
     register(requests.getAiSettings, () => repositoryService.ai.getSettings());
+    register(requests.listAiModels, (window, request) =>
+      repositoryService.ai.listModels(window.webContents.id, request),
+    );
     register(requests.configureAi, (window, request) =>
       repositoryService.ai.configure(window.webContents.id, request, async (kind) => {
         const selected = await dialog.showOpenDialog(window, {

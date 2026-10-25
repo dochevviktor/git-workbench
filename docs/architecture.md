@@ -157,7 +157,10 @@ configuration changes, Disable and lifecycle cancellation invalidate them. Main 
 material against the first parent/empty tree without staging or writing objects.
 
 OpenAI retains fixed-origin HTTP. Ollama uses a fixed loopback endpoint and rejects remote-model
-metadata before sending the diff. Named Claude/Codex/Cursor adapters select an executable natively,
+metadata before sending the diff. Explicit `desktop.ai.listModels` connection reads bounded installed
+model metadata through validated `ai:list-models` IPC, with owner cancellation, timeout and shutdown
+draining. The renderer populates a selector only after success; discovery does not activate AI or
+send repository content. Catalogues are not persisted. Named Claude/Codex/Cursor adapters select an executable natively,
 use fixed argv with prompt data on stdin, and run outside the checkout with constrained tool settings.
 Main supervises POSIX process groups, bounds output/time, suppresses raw diagnostics and removes
 temporary request directories. AI cleanup joins the existing application shutdown drain. Cursor keys

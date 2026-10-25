@@ -134,6 +134,17 @@ custom commands (F32) and agent adapters (F37) refused Windows; the correction a
 The private bundle's linked catalogue is absent on this host;
 no screenshot parity comparison or new capture claim is made, and no private asset was changed.
 
+Ollama model selection — **2026-10-25**: the
+[discovery follow-up](../reviews/p13-statistics-ai.md#ollama-model-discovery--2026-10-25)
+adds the user-requested installed-model dropdown after explicit successful connection. Official
+[Ollama list-models documentation](https://docs.ollama.com/api/tags), accessed 2026-10-25, documents
+`GET /api/tags` (high confidence for the contract; live compatibility unverified). No private Fork
+AI observation is inferred. `P0-013-general-git-subcase:F1–F4` (Windows 2.22.0.0, 2026-09-19)
+and existing [TrackerWin 2808 imagery](https://github.com/fork-dev/TrackerWin/issues/2808)
+(Windows/light, 2026-06-22, version unstated) guide surrounding settings only. The independent Linux
+flow preserves the compact modal and explicit activation; connection reads metadata without sending
+repository content. Native platform and broader P14 gates remain. No reference assets were added.
+
 P13 reference/implementation audit — **2026-10-01**: the
 [statistics/AI handoff](../reviews/p13-statistics-ai.md) completes the independently specified Linux
 F35/F37 workflow. `P2-010:F1` (Windows 2.22.0.0, 2026-09-19; high-confidence sampled UI) guides compact
@@ -1448,7 +1459,7 @@ F38's dated handoff records an independently specified local workflow; Fork exec
 | F34 | Chrome, menus, themes, preferences, focus, splitters and state retention              | D/O: [releases][win], [history][history-image]; B: P0-003–013, P2-012–016                                                            | P12 complete for supported Linux scope (2026-10-01): Preferences, scoped Git identity/signing/template/issue settings, layouts, shortcuts, local avatars and retention verified; Updates and native parity remain P14                                                                                                                               | P03, P04, P12, P14 / C01, C06 |
 | F35 | Statistics/date chart/contributors and file activity treemap                          | D: [product][home], [releases][win]; B: P2-010                                                                                       | P13 Linux scope complete (2026-10-01): verified UTC/raw-author metrics, cancellable cached activity, nested folder/file tiles and paged Commits/Authors details; exact Fork algorithms and P14 performance remain unclaimed. [Handoff](../reviews/p13-statistics-ai.md)                                                                             | P13 / C05                     |
 | F36 | Patch export/import, applicability preflight and clipboard routes                     | D: [releases][win], [releases][mac]; B: P2-005                                                                                       | P08 Linux scope complete (2026-09-26): byte-preserving import/export, staged conflicts, mailboxes, merge-parent export and unusual Linux paths verified; safety refusals/platform limits in [P08 handoff](../reviews/p08-investigation.md)                                                                                                          | P08 / C05                     |
-| F37 | Optional external AI commit-message/review integrations                               | D: [releases][mac], [releases][win]; public-only; O: TrackerWin 2808                                                                 | P13 independent Linux workflow complete (2026-10-01): OpenAI, Claude/Codex/Cursor CLI and local Ollama, saved choices/prompts, amend/range previews and inert output verified with stand-ins; live vendor/native compatibility remains unverified. [Handoff](../reviews/p13-statistics-ai.md)                                                       | P13                           |
+| F37 | Optional external AI commit-message/review integrations                               | D: [releases][mac], [releases][win]; public-only; O: TrackerWin 2808                                                                 | P13 independent Linux workflow complete (2026-10-01); Ollama model discovery verified (2026-10-25): connection, selector, refresh and cancellation join existing providers/prompts/previews. Live vendor/native compatibility remains unverified. [Handoff](../reviews/p13-statistics-ai.md)                                                        | P13                           |
 | F38 | Lean Branching Start/Sync/Finish                                                      | B-UI: P0-008-toolbar-dropdown-subcase:F1; effects U; public proposal TrackerWin 1432                                                 | P12 complete for the independently specified local workflow (2026-10-01): reviewed Start/Sync/Finish, P06 recovery and persisted base; exact Fork execution and remote-ref restoration remain unclaimed                                                                                                                                             | P06 prerequisites, P12        |
 
 Recent release notes also describe conflict previews, rebase-dependent-reference updates, richer worktree

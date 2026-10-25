@@ -7,6 +7,8 @@ import type {
   AiSend,
   AiConfiguration,
   AiConfigure,
+  AiListModelsRequest,
+  AiModels,
 } from '../../common/ipc/ai';
 import {
   aiConfigurationSchema,
@@ -14,6 +16,8 @@ import {
   aiPreviewRequestSchema,
   aiPreviewSchema,
   aiResultSchema,
+  aiListModelsRequestSchema,
+  aiModelsSchema,
 } from '../../common/ipc/ai';
 import { ExpectedBackendError } from '../errors';
 import type { GitRunner } from '../git/runner';
@@ -52,7 +56,7 @@ export class AiService {
     private readonly options: {
       storagePath?: string;
       agents?: Pick<AgentProvider, 'generate'>;
-      local?: AiProvider;
+      local?: AiProvider & Partial<Pick<OllamaProvider, 'listModels'>>;
     } = {},
   ) {
     if (options.storagePath)
@@ -92,6 +96,28 @@ export class AiService {
       storage: 'session',
       executable: this.executable,
     };
+  }
+
+  async listModels(owner: number, input: AiListModelsRequest): Promise<AiModels> {
+    aiListModelsRequestSchema.parse(input);
+    return this.run(owner, undefined, 10000, async (signal) => {
+      const local = this.options.local ?? new OllamaProvider();
+      if (!local.listModels)
+        throw new ExpectedBackendError('UNAVAILABLE', 'This Ollama adapter cannot list models.');
+      try {
+        const models = await local.listModels(signal);
+        this.check(signal);
+        return aiModelsSchema.parse({ models });
+      } catch (error) {
+        if (error instanceof ExpectedBackendError) throw error;
+        throw new ExpectedBackendError(
+          'UNAVAILABLE',
+          signal.aborted
+            ? 'Ollama model discovery was cancelled or timed out.'
+            : 'Ollama models could not be loaded. Start the local server on port 11434 and try again.',
+        );
+      }
+    });
   }
 
   async configure(
@@ -335,13 +361,13 @@ export class AiService {
   }
   private async run<T>(
     owner: number,
-    id: string,
+    id: string | undefined,
     timeout: number,
     work: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     if (this.pending.size >= 4)
       throw new ExpectedBackendError('UNAVAILABLE', 'Too many AI requests. Cancel a request first.');
-    const entry: Pending = { owner, id, controller: new AbortController() };
+    const entry: Pending = { owner, ...(id === undefined ? {} : { id }), controller: new AbortController() };
     this.pending.add(entry);
     let finish!: () => void;
     const done = new Promise<void>((resolve) => {

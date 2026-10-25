@@ -34,10 +34,18 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
             canceled: false,
             filePaths: [options?.title?.includes('executable') ? paths.executable : paths.key],
           });
-          const state = globalThis as unknown as { requests: string[] };
+          const state = globalThis as unknown as {
+            requests: { url: string; method: string; body: string | null }[];
+          };
           state.requests = [];
           globalThis.fetch = async (url, init) => {
-            state.requests.push(String(init?.body));
+            state.requests.push({
+              url: String(url),
+              method: init?.method ?? 'GET',
+              body: init?.body ? String(init.body) : null,
+            });
+            if (String(url) === 'http://127.0.0.1:11434/api/tags')
+              return Response.json({ models: [{ name: 'local-test' }] });
             if (String(url) === 'http://127.0.0.1:11434/api/show')
               return Response.json({ details: { family: 'local' } });
             if (String(url) !== 'http://127.0.0.1:11434/api/chat')
@@ -61,7 +69,10 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
     await menu('AI Integration…');
     let settings = page.getByRole('dialog', { name: 'AI Integration', exact: true });
     await settings.getByLabel('AI provider').selectOption('ollama');
-    await settings.getByLabel('AI model').fill('local-test');
+    await expect(settings.getByRole('combobox', { name: 'AI model', exact: true })).toBeDisabled();
+    await settings.getByRole('button', { name: 'Connect to Ollama', exact: true }).click();
+    await expect(settings.getByRole('combobox', { name: 'AI model', exact: true })).toBeEnabled();
+    await settings.getByLabel('AI model').selectOption('local-test');
     await settings.getByRole('checkbox', { name: 'Remember model, executable and requests' }).check();
     await settings.getByRole('button', { name: 'Default requests', exact: true }).click();
     await settings.getByLabel('Commit message request').fill('Use a short imperative subject.');
@@ -82,9 +93,16 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
     await generated.getByRole('button', { name: 'Preview material' }).click();
     await expect(generated.getByLabel('Material to send')).toContainText('+initial committed content');
     await expect(generated).toContainText('index against empty tree');
-    expect(await app.evaluate(() => (globalThis as unknown as { requests: string[] }).requests.length)).toBe(
-      0,
-    );
+    expect(
+      await app.evaluate(
+        () =>
+          (
+            globalThis as unknown as {
+              requests: { url: string; method: string; body: string | null }[];
+            }
+          ).requests,
+      ),
+    ).toEqual([{ url: 'http://127.0.0.1:11434/api/tags', method: 'GET', body: null }]);
     await generated.getByText('Instructions sent to Ollama').click();
     await expect(generated).toContainText('Use a short imperative subject.');
     await generated.getByRole('checkbox', { name: /I reviewed this material/u }).check();
@@ -102,6 +120,9 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
     settings = page.getByRole('dialog', { name: 'AI Integration', exact: true });
     await expect(settings.getByLabel('AI provider')).toHaveValue('ollama');
     await expect(settings.getByLabel('AI model')).toHaveValue('local-test');
+    await expect(settings.getByRole('combobox', { name: 'AI model', exact: true })).toBeDisabled();
+    await expect(settings.getByRole('button', { name: 'Enable for this session' })).toBeDisabled();
+    await expect(settings.getByRole('button', { name: 'Connect to Ollama' })).toBeEnabled();
     await expect(settings).toContainText('Disabled');
     await settings.getByRole('button', { name: 'Default requests', exact: true }).click();
     await expect(settings.getByLabel('Commit message request')).toHaveValue(

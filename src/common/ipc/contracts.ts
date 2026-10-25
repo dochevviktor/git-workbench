@@ -9,6 +9,8 @@ import {
   aiSendSchema,
   aiCancelSchema,
   aiResultSchema,
+  aiListModelsRequestSchema,
+  aiModelsSchema,
 } from './ai';
 import { statisticsRequestSchema, statisticsCancelSchema, statisticsSchema } from './statistics';
 import {
@@ -2672,6 +2674,7 @@ export const requests = {
   editWorkspace: request('workspace:edit', workspaceEditSchema, workspacesSchema),
   openWorkspace: request('workspace:open', workspaceOpenSchema, z.null()),
   getAiSettings: request('ai:get-settings', z.undefined(), aiSettingsSchema),
+  listAiModels: request('ai:list-models', aiListModelsRequestSchema, aiModelsSchema),
   configureAi: request('ai:configure', aiConfigureSchema, aiSettingsSchema),
   disableAi: request('ai:disable', z.undefined(), aiSettingsSchema),
   previewAi: request('ai:preview', aiPreviewRequestSchema, aiPreviewSchema),

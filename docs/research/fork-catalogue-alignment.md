@@ -180,6 +180,20 @@ remain the composer reference. P14 also fixes an independently reproduced watche
 left Amend disabled after a successful commit. A held Git process verifies restoration without extra
 commits or index/worktree changes; this adds Linux timing evidence, not a new Fork observation.
 
+Ollama model selection — **2026-10-25**: the user-requested
+[discovery follow-up](../reviews/p13-statistics-ai.md#ollama-model-discovery--2026-10-25)
+uses explicit connection to populate installed-model choices. Official
+[Ollama list-models documentation](https://docs.ollama.com/api/tags), accessed 2026-10-25, supplies
+the HTTP contract (high confidence for documented behavior). F37 still has no private AI case.
+`P0-013-general-git-subcase:F1–F4` (Windows 2.22.0.0, 2026-09-19) and the existing
+[TrackerWin 2808 screenshot](https://github.com/fork-dev/TrackerWin/issues/2808) (Windows/light,
+2026-06-22, version unstated) establish surrounding preferences only. Original case/screenshot and
+linked unchanged-Git evidence were reviewed. The selector, connection/refresh actions, error/empty
+states and verification of remembered choices are deliberate independent behavior. Linux retains
+the compact tabbed modal. Post-change light/dark/720×680 captures were compared with those original
+settings references; selector and actions remain visible. Check/build and four focused Electron
+scenarios pass; live/native compatibility and unobserved Fork AI variants remain unknown.
+
 P13 alignment — **2026-10-01**: [implementation and verification record](../reviews/p13-statistics-ai.md).
 `P2-010:F1` (2026-09-19, Windows 2.22.0.0, 96 DPI, high confidence for the sampled state) now maps to
 compact range/options controls, nested neutral treemap groups with independent file icons, selected
