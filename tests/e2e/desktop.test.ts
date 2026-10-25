@@ -786,7 +786,9 @@ test('production build loads its isolated preload and renderer', async () => {
       )
       .toBe(`origin/${mainBranch}`);
 
-    // The activity panel records the command that ran and its output.
+    // Activity stays hidden until requested, then shows the command that ran and its output.
+    await expect(page.getByTestId('activity')).toHaveCount(0);
+    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toBeVisible();
     await expect(page.getByTestId('activity-tab-all')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('activity-row').first()).toContainText(/Push/u);

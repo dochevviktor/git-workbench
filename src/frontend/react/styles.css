@@ -281,11 +281,20 @@ p {
   gap: 1px;
 }
 
-.toolbar-end {
-  margin-left: auto;
+.toolbar-side {
+  display: flex;
+  flex: 1 0 440px;
+  min-width: 0;
+  gap: 2px;
 }
 
-[data-testid='toolbar-workspace'] {
+.toolbar-end {
+  margin-left: auto;
+  min-width: 0;
+}
+
+.toolbar-end > [data-testid='toolbar-workspace'] {
+  flex-shrink: 1;
   max-width: 110px;
 }
 [data-testid='toolbar-workspace'] .toolbar-button-label {
@@ -296,6 +305,7 @@ p {
 
 .toolbar-button {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -382,7 +392,7 @@ p {
   flex: 0 1 380px;
   grid-template-columns: 26px minmax(0, 1fr) 26px;
   align-items: center;
-  min-width: 190px;
+  min-width: 136px;
   margin: 0 16px;
   padding: 0 4px;
   border-radius: 5px;
@@ -391,12 +401,16 @@ p {
 
 @media (max-width: 1000px) {
   .toolbar-repository {
-    min-width: 136px;
+    min-width: 116px;
     margin-inline: 4px;
   }
 }
 
 @media (max-width: 1080px) {
+  .toolbar-side {
+    flex-basis: 288px;
+  }
+
   .toolbar-group > .toolbar-button .toolbar-button-label,
   .toolbar-split-button .toolbar-button-label {
     display: none;

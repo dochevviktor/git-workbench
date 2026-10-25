@@ -189,6 +189,11 @@ test('P05 fast-forward-only refusal and dirty rebase Pull keep recoverable work 
     await expect(dialog.getByRole('checkbox', { name: 'Rebase instead of merge' })).toBeDisabled();
     await page.screenshot({ path: test.info().outputPath('p05-pull-ff.png') });
     await dialog.getByTestId('reference-dialog-submit').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId('activity')).toHaveCount(0);
+    await expect(page.getByTestId('reference-status')).toContainText('fast-forward pull is not possible');
+    await expect(page.getByTestId('activity')).toHaveCount(0);
+    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toContainText('fast-forward pull is not possible');
     expect(await f.git(['rev-parse', 'HEAD'])).toBe(local);
     await page.keyboard.press('Escape');
@@ -200,6 +205,11 @@ test('P05 fast-forward-only refusal and dirty rebase Pull keep recoverable work 
     await dialog.getByRole('checkbox', { name: 'Stash and reapply local changes' }).check();
     await page.screenshot({ path: test.info().outputPath('p05-pull-rebase.png') });
     await dialog.getByTestId('reference-dialog-submit').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId('activity')).toHaveCount(0);
+    await expect(page.getByTestId('reference-status')).toContainText('Pulled changes with rebase');
+    await expect(page.getByTestId('activity')).toHaveCount(0);
+    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toContainText('Pulled changes with rebase');
     expect(await f.git(['rev-parse', 'HEAD^'])).toBe(remote);
     expect(await f.git(['diff'])).toContain('+saved local edit');
@@ -235,6 +245,9 @@ test('P05 force preview refuses a moved remote after fetch, and stale-branch bat
     await f.git(['fetch', 'origin']);
     await dialog.getByRole('button', { name: 'Force Push with Lease', exact: true }).click();
     await expect(dialog).toHaveCount(0);
+    await expect(page.getByTestId('reference-status')).toContainText('lease check refused');
+    await expect(page.getByTestId('activity')).toHaveCount(0);
+    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toContainText('lease check refused');
     expect(await f.git(['rev-parse', 'main'], f.bare)).toBe(remote);
     await page.keyboard.press('Escape');

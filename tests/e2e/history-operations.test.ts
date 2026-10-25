@@ -67,7 +67,6 @@ test('F19 reaches cherry-pick, revert, and reset through the history menu', asyn
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => run('show', '-s', '--format=%s', 'HEAD')).toBe('Feature change');
     expect(await readFile(join(cwd, 'feature.txt'), 'utf8')).toBe('feature\n');
-    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toHaveCount(0);
 
     const picked = await run('rev-parse', 'HEAD');
@@ -79,7 +78,6 @@ test('F19 reaches cherry-pick, revert, and reset through the history menu', asyn
     await expect.poll(() => run('show', '-s', '--format=%s', 'HEAD')).toContain('Revert');
     await expect.poll(() => run('status', '--porcelain')).toBe('');
     await expect(readFile(join(cwd, 'feature.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toHaveCount(0);
 
     await row(base).click({ button: 'right' });
@@ -88,6 +86,7 @@ test('F19 reaches cherry-pick, revert, and reset through the history menu', asyn
     await dialog.getByTestId('reference-dialog-submit').click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => run('rev-parse', 'HEAD')).toBe(base);
+    await expect(page.getByTestId('activity')).toHaveCount(0);
   } finally {
     await application?.close();
     await rm(root, { recursive: true, force: true });
@@ -139,7 +138,6 @@ test('F20 shows lost commits in reflog mode and recovers one through Mixed Reset
     await expect.poll(() => run('rev-parse', 'HEAD')).toBe(lost);
 
     await expect(lostRow).toBeVisible();
-    await page.getByTestId('toolbar-activity').click();
     await expect(page.getByTestId('activity')).toHaveCount(0);
     await page.getByRole('button', { name: 'Exit', exact: true }).click();
     await expect(page.getByTestId('reflog-banner')).toHaveCount(0);

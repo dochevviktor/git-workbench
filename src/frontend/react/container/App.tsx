@@ -1058,7 +1058,6 @@ function Workbench({
         .then(() => {
           if (activeRepositoryId.current !== active.id) return;
           setStashDialog(undefined);
-          setActivityOpen(true);
         })
         .catch((reason: unknown) => {
           if (activeRepositoryId.current !== active.id) return;
@@ -1074,17 +1073,13 @@ function Workbench({
   const initializeLfs = useCallback(() => {
     const owner = active?.id;
     if (!owner || active?.bare) return;
-    void startLfsInitialization(owner)
-      .then(() => {
-        if (activeRepositoryId.current === owner) setActivityOpen(true);
-      })
-      .catch((reason: unknown) => {
-        if (activeRepositoryId.current === owner)
-          setReferenceStatus({
-            message: reason instanceof Error ? reason.message : 'Git LFS could not be initialized.',
-            blocked: true,
-          });
-      });
+    void startLfsInitialization(owner).catch((reason: unknown) => {
+      if (activeRepositoryId.current === owner)
+        setReferenceStatus({
+          message: reason instanceof Error ? reason.message : 'Git LFS could not be initialized.',
+          blocked: true,
+        });
+    });
   }, [active?.bare, active?.id, startLfsInitialization]);
 
   const openNetworkDialog = useCallback(
@@ -1228,7 +1223,6 @@ function Workbench({
         .then(() => {
           if (activeRepositoryId.current !== active.id) return;
           setNetworkDialog(undefined);
-          setActivityOpen(true);
         })
         .catch((reason: unknown) => {
           if (activeRepositoryId.current !== active.id) return;
@@ -1248,7 +1242,6 @@ function Workbench({
         .then(() => {
           if (activeRepositoryId.current !== active.id) return;
           setMergeRebaseDialog(undefined);
-          setActivityOpen(true);
         })
         .catch((reason: unknown) => {
           if (activeRepositoryId.current !== active.id) return;
@@ -1269,7 +1262,6 @@ function Workbench({
         .then(() => {
           if (activeRepositoryId.current !== owner) return;
           setInteractiveRebaseDialog(undefined);
-          setActivityOpen(true);
         })
         .catch((reason: unknown) => {
           if (activeRepositoryId.current !== owner) return;
@@ -1290,7 +1282,6 @@ function Workbench({
         .then(() => {
           if (activeRepositoryId.current !== owner) return;
           setHistoryOperationDialog(undefined);
-          setActivityOpen(true);
         })
         .catch((reason: unknown) => {
           if (activeRepositoryId.current !== owner) return;

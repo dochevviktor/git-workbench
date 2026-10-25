@@ -1,5 +1,24 @@
 # Fork catalogue alignment — 2026-09-20
 
+## Toolbar and Activity correction — 2026-10-25
+
+The [source record](fork-public-surface.md) distinguishes the user's correction from the bounded
+`P0-003-baseline-subcase`, `P0-009-toolbar-hover-subcase` and `P1-011-delayed-local-cancel-subcase`
+observations. `Toolbar.tsx` now gives both sides equal space so the repository control is centered
+against the window; Branch/Git-flow remain beside it and the trailing controls remain right aligned.
+The center shrinks and long workspace names truncate at compact widths. `App.tsx` no longer opens
+Activity when starting stash, LFS, network, merge/rebase, interactive rebase or history operations.
+The Activity button still opens details; operation progress and errors retain their existing surfaces.
+
+Compared original screen-0013 with Linux before/after captures in `test-results/toolbar-before/`
+and `test-results/toolbar-after/`; workflow captures are in `test-results/toolbar-activity/`
+and final toolbar captures in `test-results/toolbar-final/`.
+The toolbar regression checks centering, command bounds, accessible names and settings entry at
+720, 780, 1024, 1080, 1081, 1280 and 1920 pixels with a long workspace name. Existing operation tests
+now explicitly open Activity to inspect details and assert that success/refusal leaves it hidden.
+Responsive dimensions and extra commands remain independent adaptations; no private assets changed
+or case-level unknowns were promoted. Native Windows/macOS verification remains outstanding.
+
 ## Performance follow-up — 2026-10-25
 
 The [optimization record](../reviews/performance-optimization.md) retains F05 graph projection and

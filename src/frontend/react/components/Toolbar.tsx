@@ -226,7 +226,7 @@ export function Toolbar({
 
   return (
     <div className="toolbar" role="toolbar" aria-label="Repository commands">
-      <div className="toolbar-group">
+      <div className="toolbar-group toolbar-side">
         <button
           type="button"
           className="toolbar-repository-list"
@@ -331,49 +331,51 @@ export function Toolbar({
         )}
       </div>
 
-      <div className="toolbar-group">
-        <ToolbarButton
-          icon={<NewBranchIcon size={18} />}
-          label="Branch"
-          disabledReason={noRepository ?? branchDisabledReason}
-          primaryDisabledReason={branchPrimaryDisabledReason}
-          menuItems={branchItems}
-          onClick={onNewBranch}
-        />
-        <ToolbarButton
-          icon={<BranchIcon size={18} />}
-          label="Git-flow"
-          disabledReason={gitFlowDisabledReason}
-          primaryDisabledReason={gitFlowPrimaryDisabledReason}
-          menuItems={gitFlowItems}
-          onClick={onGitFlow}
-        />
-      </div>
+      <div className="toolbar-side">
+        <div className="toolbar-group">
+          <ToolbarButton
+            icon={<NewBranchIcon size={18} />}
+            label="Branch"
+            disabledReason={noRepository ?? branchDisabledReason}
+            primaryDisabledReason={branchPrimaryDisabledReason}
+            menuItems={branchItems}
+            onClick={onNewBranch}
+          />
+          <ToolbarButton
+            icon={<BranchIcon size={18} />}
+            label="Git-flow"
+            disabledReason={gitFlowDisabledReason}
+            primaryDisabledReason={gitFlowPrimaryDisabledReason}
+            menuItems={gitFlowItems}
+            onClick={onGitFlow}
+          />
+        </div>
 
-      <div className="toolbar-group toolbar-end">
-        <HostingNotifications />
-        <ToolbarButton
-          icon={<OpenInIcon size={18} />}
-          label="Open in"
-          disabledReason={noRepository}
-          menuItems={openInItems}
-        />
-        <ToolbarButton
-          icon={<TerminalIcon size={18} />}
-          label="Console"
-          disabledReason={
-            noRepository ??
-            (consoleItems.length ? undefined : 'Configure a terminal in Preferences → Integration.')
-          }
-          menuItems={consoleItems}
-        />
-        <ToolbarButton icon={<AppearanceIcon size={18} />} label="Appearance" menuItems={appearanceItems} />
-        <ToolbarButton
-          testId="toolbar-workspace"
-          icon={<RepositoryIcon size={18} />}
-          label={workspaceName}
-          menuItems={workspaceItems}
-        />
+        <div className="toolbar-group toolbar-end">
+          <HostingNotifications />
+          <ToolbarButton
+            icon={<OpenInIcon size={18} />}
+            label="Open in"
+            disabledReason={noRepository}
+            menuItems={openInItems}
+          />
+          <ToolbarButton
+            icon={<TerminalIcon size={18} />}
+            label="Console"
+            disabledReason={
+              noRepository ??
+              (consoleItems.length ? undefined : 'Configure a terminal in Preferences → Integration.')
+            }
+            menuItems={consoleItems}
+          />
+          <ToolbarButton icon={<AppearanceIcon size={18} />} label="Appearance" menuItems={appearanceItems} />
+          <ToolbarButton
+            testId="toolbar-workspace"
+            icon={<RepositoryIcon size={18} />}
+            label={workspaceName}
+            menuItems={workspaceItems}
+          />
+        </div>
       </div>
     </div>
   );

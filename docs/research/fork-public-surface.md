@@ -1,5 +1,17 @@
 # Fork: captured and public feature surface
 
+Toolbar/Activity correction — **2026-10-25** (F03/F14): the user's clarification requires
+the repository control to be centered in the whole toolbar and Activity to open only on request.
+Rechecked `P0-003-baseline-subcase:F1–F2` (screen-0013, original case and unchanged Git manifests)
+and `P0-009-toolbar-hover-subcase:F2` for shell/control context. The
+`P1-011-delayed-local-cancel-subcase` action route explicitly opens Activity after cancellation
+(screen-0287 hidden, screen-0288 open). These Windows 2.22.0.0 captures from 2026-09-19/20 provide
+high-confidence evidence for their sampled states; the universal manual-opening rule comes from
+the user, not an extrapolated capture result. Linux follows this layout with independently sized,
+responsive controls. See [alignment](fork-catalogue-alignment.md#toolbar-and-activity-correction--2026-10-25)
+for implementation and visual checks. Native Windows/macOS remain unverified for this correction;
+existing feature/phase status and case-level unknowns are unchanged.
+
 Performance follow-up — **2026-10-25**: [independent measurements and verification](../reviews/performance-optimization.md)
 cover F05 collapse, F09 diff work and P14/CI efficiency. Re-read `P0-026:F1` and `P2-017:F1`,
 their original cases and linked rename/graph screenshots and Git manifests. Confidence is high for

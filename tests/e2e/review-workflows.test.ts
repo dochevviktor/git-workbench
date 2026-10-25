@@ -158,6 +158,8 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
 
     await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(880, 600));
     const activity = page.getByTestId('activity');
+    await expect(activity).toHaveCount(0);
+    await page.getByTestId('toolbar-activity').click();
     await expect(activity).toBeVisible();
     const bounds = await activity.evaluate((element) => ({
       left: element.getBoundingClientRect().left,

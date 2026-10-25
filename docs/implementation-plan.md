@@ -312,6 +312,16 @@ outside this slice; F38 Lean Branching remains separate.
 
 ## Progress ledger
 
+Toolbar/Activity correction, 2026-10-25 (F03/F14): removed automatic Activity openings and centered
+the repository control against the window using equal side groups. `npm run check` passes
+**767 tests with 13 capability/benchmark skips**, the production build passes, and all **32 targeted
+headless Electron scenarios pass**, including preload smoke, network refusal/success, stash,
+merge/rebase, history and workspace workflows. The toolbar regression covers responsive centering,
+long workspace names and accessible commands; a final sizing follow-up also preserves the existing
+720px CSS minimum. [Reference alignment](research/fork-catalogue-alignment.md#toolbar-and-activity-correction--2026-10-25)
+records the user's clarification, sampled Windows evidence and Linux visual comparisons.
+Native Windows/macOS remain unverified for this correction; no phase status is promoted.
+
 Performance run, 2026-10-25: `npm run check` passes **767 tests with 13 capability/benchmark skips**,
 production build passes, and the final full headless desktop run passes **102 scenarios with six
 explicit skips**, without automatic retries. All five backend/projection scale tests and both browser
