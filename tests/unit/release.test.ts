@@ -65,7 +65,7 @@ it.each([
   const root = await directory();
   await writeFile(join(root, 'package.json'), '{"version":"1.2.3"}');
   if (lock !== undefined) await writeFile(join(root, 'package-lock.json'), lock);
-  await writeFile(join(root, 'git-workbench-1.2.3-linux-x86_64.AppImage'), 'test-only installer');
+  await writeFile(join(root, 'git-workbench-1.2.3-linux-amd64.deb'), 'test-only installer');
   await writeFile(join(root, 'LICENSE'), 'test-only license');
   await promisify(execFile)(process.execPath, [resolve('scripts/package-aur.ts'), root], { cwd: root });
   expect(await readFile(join(root, 'PKGBUILD'), 'utf8')).toContain('pkgver=1.2.3\n');
@@ -87,15 +87,18 @@ it.each([{}, { version: '1.2.3-rc.1' }])(
   },
 );
 
-it('pins AUR sources to the versioned AppImage and license and preserves the sandbox', () => {
+it('pins AUR sources to the versioned Debian package and license and keeps the sandbox helpers', () => {
   const { pkgbuild, srcinfo } = aurSources('1.2.3', 'owner/repo', 'a'.repeat(64), 'b'.repeat(64));
   expect(pkgbuild).toContain(
-    'https://github.com/owner/repo/releases/download/v1.2.3/git-workbench-1.2.3-linux-x86_64.AppImage',
+    'https://github.com/owner/repo/releases/download/v1.2.3/git-workbench-1.2.3-linux-amd64.deb',
   );
   expect(pkgbuild).toContain('https://raw.githubusercontent.com/owner/repo/v1.2.3/LICENSE');
-  expect(pkgbuild).toContain('chmod 4755 "$pkgdir/opt/git-workbench/chrome-sandbox"');
-  expect(pkgbuild).toContain('ln -s /opt/git-workbench/git-workbench');
-  expect(pkgbuild).not.toContain('--no-sandbox');
+  expect(pkgbuild).toContain("bsdtar -xOf 'git-workbench-1.2.3-linux-amd64.deb' 'data.tar*'");
+  // WebKitGTK's web-process sandbox runs these two.
+  for (const helper of ['bubblewrap', 'xdg-dbus-proxy']) {
+    expect(pkgbuild).toContain(`'${helper}'`);
+    expect(srcinfo).toContain(`\tdepends = ${helper}\n`);
+  }
   expect(pkgbuild).not.toContain('SKIP');
   expect(srcinfo).toContain('\tarch = x86_64');
   expect(srcinfo).toContain('\tdepends = git>=2.43');
@@ -231,7 +234,7 @@ it('creates a draft and publishes only after checking every upload, then creates
   expect(state.releases[0]?.draft).toBe(false);
   expect(calls.filter((call) => call.method !== 'GET').map((call) => [call.method, call.path])).toEqual([
     ['POST', '/releases'],
-    ['POST', '/releases/1/assets?name=git-workbench-1.2.3-linux-x86_64.AppImage'],
+    ['POST', '/releases/1/assets?name=git-workbench-1.2.3-linux-amd64.deb'],
     ['POST', '/git/refs'],
     ['PATCH', '/releases/1'],
   ]);

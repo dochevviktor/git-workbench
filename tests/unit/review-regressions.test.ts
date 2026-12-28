@@ -7,7 +7,7 @@ import { GitCommandError, GitRunner } from '../../src/backend/git/runner';
 import { ReadCoordinator } from '../../src/backend/git/read-coordinator';
 import { RepositoryService } from '../../src/backend/repositories/repository-service';
 import type { GitRunnerLike } from '../../src/backend/repositories/repository-service';
-import { createDesktopApi } from '../../src/backend/preload/create-desktop-api';
+import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
 import { pullRequestUrl } from '../../src/backend/repositories/hosting-service';
 import { buildCollapsedHistory } from '../../src/common/history-collapse';
 import type {

@@ -1,5 +1,7 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { Plugin } from 'vite';
 
 /** Derive attribution from the modules actually shipped, not the development dependency tree. */
@@ -26,7 +28,7 @@ export function dependencyNotices(): Plugin {
           license: string;
         };
         const files = (await readdir(directory)).filter((file) =>
-          /^(licen[cs]e|copying|notice)(\.|$)/iu.test(file),
+          /^(licen[cs]e|copying|notice)(\.|-|$)/iu.test(file),
         );
         if (!files.length) throw new Error(`Missing license text for bundled package ${metadata.name}.`);
         dependencies.push({ name: metadata.name, version: metadata.version, license: metadata.license });
@@ -41,4 +43,58 @@ export function dependencyNotices(): Plugin {
       });
     },
   };
+}
+
+interface CargoMetadata {
+  packages: {
+    id: string;
+    name: string;
+    version: string;
+    license: string | null;
+    license_file: string | null;
+    repository: string | null;
+    source: string | null;
+  }[];
+  resolve: {
+    root: string;
+    nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[];
+  };
+}
+
+/** The crates linked into the application for this machine's target; build and test tools are left out. */
+async function crateNotices(): Promise<string> {
+  const execute = promisify(execFile);
+  const options = { cwd: 'src-tauri', maxBuffer: 256 * 1024 * 1024 };
+  const host = /^host: (\S+)$/mu.exec((await execute('rustc', ['-vV'], options)).stdout)?.[1];
+  if (!host) throw new Error('rustc did not name its host target.');
+  const { stdout } = await execute(
+    'cargo',
+    ['metadata', '--format-version', '1', '--locked', '--filter-platform', host],
+    options,
+  );
+  const { packages, resolve } = JSON.parse(stdout) as CargoMetadata;
+  const nodes = new Map(resolve.nodes.map((node) => [node.id, node]));
+  const shipped = new Set([resolve.root]);
+  // A set visits what is added to it while it is walked.
+  for (const id of shipped)
+    for (const dependency of nodes.get(id)?.deps ?? [])
+      if (dependency.dep_kinds.some(({ kind }) => kind === null)) shipped.add(dependency.pkg);
+  const lines = packages
+    // The workspace's own crates have no source.
+    .filter((entry) => shipped.has(entry.id) && entry.source !== null)
+    .map((entry) => {
+      const license = entry.license ?? (entry.license_file && `see ${entry.license_file}`);
+      if (!license) throw new Error(`Missing license for the crate ${entry.name}.`);
+      return `${entry.name} ${entry.version} (${license})${entry.repository ? ` ${entry.repository}` : ''}`;
+    })
+    .sort();
+  return ['Git Workbench — bundled Rust crates', '', ...lines, ''].join('\n');
+}
+
+// The notices file the packages install: the renderer's, written by its build, and the crates'.
+if (import.meta.main) {
+  const renderer = await readFile('out/tauri/THIRD_PARTY_NOTICES.txt', 'utf8');
+  const crates = await crateNotices();
+  await mkdir('out/notices', { recursive: true });
+  await writeFile('out/notices/THIRD_PARTY_NOTICES.txt', `${renderer}\n\n${crates}`);
 }

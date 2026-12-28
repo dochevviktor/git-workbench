@@ -183,8 +183,6 @@ p {
   height: 28px;
   background: var(--titlebar-bg);
   color: var(--text);
-  -webkit-app-region: drag;
-  app-region: drag;
 }
 
 .titlebar.mac {
@@ -213,8 +211,6 @@ p {
   display: flex;
   align-items: stretch;
   padding-left: 2px;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
 }
 
 .menubar-item {
@@ -241,8 +237,6 @@ p {
   z-index: 1;
   display: flex;
   margin-left: auto;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
 }
 
 .window-control {
@@ -3762,8 +3756,6 @@ p {
   color: var(--text);
   font-size: 12.5px;
   outline: none;
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
 }
 
 .menu-item {

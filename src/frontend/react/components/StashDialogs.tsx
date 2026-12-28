@@ -44,8 +44,10 @@ function StashDialog({ repositoryId, request, platform, busy, onSubmit, onClose 
     request.kind === 'action' && request.action === 'rename' ? request.entry.message : '',
   );
   const [stageNewFiles, setStageNewFiles] = useRequestPreference('stash.stageNewFiles');
-  const [deleteChoice, setDeleteAfterApply] = useRequestPreference('stash.deleteAfterApply');
-  const deleteAfterApply = deleteChoice ?? (request.kind === 'action' && request.action === 'pop');
+  // Apply keeps the stash and Pop deletes it: the chosen action decides, not an earlier dialog.
+  const [deleteAfterApply, setDeleteAfterApply] = useState(
+    request.kind === 'action' && request.action === 'pop',
+  );
 
   const save = request.kind === 'save';
   const action = request.kind === 'action' ? request.action : undefined;

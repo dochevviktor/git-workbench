@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiService } from '../../src/backend/ai/ai-service';
 import { OllamaProvider } from '../../src/backend/ai/ollama-provider';
 import { canInvokeInspector } from '../../src/backend/electron/commit-inspector-policy';
-import { createDesktopApi } from '../../src/backend/preload/create-desktop-api';
+import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
 import { aiModelsLimit } from '../../src/common/ipc/ai';
 import { requests } from '../../src/common/ipc/contracts';
 

@@ -5,7 +5,6 @@ import type {
   RepositoryWorktreeAction,
 } from '../../../common/ipc/contracts';
 import { localBranchNameFor, referenceNameProblem } from '../lib/references';
-import { useRequestPreference } from '../hooks/use-request-preference';
 import type { Platform } from '../lib/platform';
 import { BranchIcon, FolderIcon } from './Icons';
 import { DialogShell } from './DialogShell';
@@ -191,7 +190,8 @@ function RemoveWorktreeDialog({
   onClose,
 }: WorktreeDialogProps & { readonly worktree: RepositoryWorktree }) {
   const destructive = worktree.workingTree.state === 'dirty' || worktree.locked;
-  const [forcePreference, setForce] = useRequestPreference('worktree.force');
+  // Forcing discards uncommitted work or a lock, so it is chosen for each removal, never remembered.
+  const [forcePreference, setForce] = useState(false);
   const force = destructive && forcePreference;
   const status = [
     worktree.workingTree.state === 'dirty' ? 'uncommitted changes' : null,

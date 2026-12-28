@@ -10,7 +10,7 @@ import {
 import { StatisticsService, parseStatisticsLog } from '../../src/backend/repositories/statistics-service';
 import { statisticsRequestSchema } from '../../src/common/ipc/statistics';
 import { GitCancelledError } from '../../src/backend/git/runner';
-import { createDesktopApi } from '../../src/backend/preload/create-desktop-api';
+import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
 import { canInvokeInspector } from '../../src/backend/electron/commit-inspector-policy';
 import { RepositoryService } from '../../src/backend/repositories/repository-service';
 

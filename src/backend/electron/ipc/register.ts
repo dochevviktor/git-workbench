@@ -182,9 +182,8 @@ export function registerAppIpc(
     platform: process.platform as AppInfo['platform'],
     mode: app.isPackaged ? 'production' : 'development',
     versions: {
-      electron: process.versions.electron,
-      chrome: process.versions.chrome,
-      node: process.versions.node,
+      shell: { name: 'Electron', version: process.versions.electron },
+      webview: { name: 'Chromium', version: process.versions.chrome },
     },
   }));
 

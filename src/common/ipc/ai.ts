@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-export const aiModelSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u);
+/** Ollama and OpenAI-compatible model identifiers, such as `qwen2.5-coder:7b` or `hf.co/org/model_Q4_K_M`. */
+export const aiModelSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/u);
 export const aiModelsLimit = 1000;
 export const aiListModelsRequestSchema = z.strictObject({ provider: z.literal('ollama') });
 export const aiModelsSchema = z.strictObject({ models: z.array(aiModelSchema).max(aiModelsLimit) });

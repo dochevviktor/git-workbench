@@ -6,3 +6,6 @@ package-lock.json
 test-results
 playwright-report
 docs/research/fork-reference-new
+src-tauri/target
+src-tauri/gen
+src-tauri/linux/*.hbs

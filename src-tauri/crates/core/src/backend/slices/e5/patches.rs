@@ -1,0 +1,342 @@
+//! The patch channels: a patch of a commit, a stash or the working changes on the clipboard or in
+//! a file, and a patch from the clipboard or a file that is reviewed and then applied.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::operations::local_changes;
+use super::{closed_meanwhile, patches};
+use crate::backend::{map_git_failure, Backend, MutationTrust};
+use crate::dto::{OperationKind, OperationSource, RepositoryOperation};
+use crate::error::{Error, Result};
+use crate::git::RunOptions;
+use crate::git_args;
+use crate::ipc::{Caller, OwnerId};
+use crate::operations::{OperationDescriptor, OperationOutcome};
+use crate::repositories::patch::{
+    checked_patch, read_patch_file, validate_patch, PatchExportStatus, PatchSource, RepositoryPatchApplyRequest,
+    RepositoryPatchExportRequest, RepositoryPatchExportResult, RepositoryPatchImportRequest, RepositoryPatchPreview,
+    RepositoryPatchTarget,
+};
+use crate::repositories::recovery::{preview_local_changes, RecoveryContext};
+use crate::repositories::stash::{read_patch, ReadPatchInput};
+use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChanges};
+use crate::shell::{FileFilter, OpenDialog, SaveDialog};
+use crate::text::utf16_len;
+
+/// The longest destination a patch is saved to, in UTF-16 units.
+const DESTINATION_LIMIT: usize = 32_768;
+const APPLY_TIMEOUT_MS: u64 = 120_000;
+const APPLY_OUTPUT_LIMIT: usize = 64 * 1024;
+
+/// The working changes of the tab, read as `repository:get-working-changes` reads them.
+async fn working_changes(
+    backend: &Backend,
+    owner_id: OwnerId,
+    id: &str,
+    include_untracked: bool,
+) -> Result<RepositoryWorkingChanges> {
+    let session = backend.session_without_head(owner_id, id).await?;
+    let input = ReadWorkingChangesInput::new(id, session.require_worktree()?).untracked(include_untracked);
+    read_working_changes(backend.runner().as_ref(), input)
+        .await
+        .map_err(|error| map_git_failure(error, "Git could not read the working tree changes."))
+}
+
+/// The patch of the request as text. The service's failures are passed on as they are.
+async fn patch_export_content(
+    backend: &Backend,
+    owner_id: OwnerId,
+    request: RepositoryPatchExportRequest,
+) -> Result<String> {
+    let session = backend.session_without_head(owner_id, &request.id).await?;
+    if let RepositoryPatchTarget::Working {
+        changes_snapshot: Some(reviewed),
+        ..
+    } = &request.target
+    {
+        if local_changes(backend, owner_id, &request.id).await?.snapshot != *reviewed {
+            return Err(Error::stale_snapshot(
+                "Working changes changed before export. Review them again.",
+            ));
+        }
+    }
+    let input = ReadPatchInput {
+        cwd: session.cwd().to_path_buf(),
+        repository_id: request.id,
+        target: request.target,
+    };
+    let bytes = read_patch(backend.runner().as_ref(), input).await?;
+    String::from_utf8(bytes)
+        .map_err(|_| Error::unavailable("This patch is not UTF-8 text. Save it to a file to preserve its bytes."))
+}
+
+/// Puts the patch on the clipboard.
+pub(super) async fn copy_patch(
+    backend: &Arc<Backend>,
+    owner_id: OwnerId,
+    request: RepositoryPatchExportRequest,
+) -> Result<()> {
+    let content = patch_export_content(backend, owner_id, request).await?;
+    backend.shell().write_clipboard_text(&content).await
+}
+
+/// Reads a patch from the clipboard or from a file the user chooses, and checks it against the
+/// repository. `None` when the user chose no file.
+pub(super) async fn preview_patch(
+    backend: &Arc<Backend>,
+    owner_id: OwnerId,
+    request: RepositoryPatchImportRequest,
+) -> Result<Option<RepositoryPatchPreview>> {
+    let generation = backend.session_generation(owner_id, &request.id);
+    // The repository is authorized before a picker opens or the clipboard is read.
+    working_changes(backend, owner_id, &request.id, false).await?;
+    let (bytes, location) = match request.source {
+        PatchSource::Clipboard => {
+            let text = backend.shell().read_clipboard_text().await?;
+            (checked_patch(text.into_bytes())?, "Clipboard".to_owned())
+        }
+        PatchSource::File => {
+            let dialog = OpenDialog {
+                title: Some("Apply Patch".to_owned()),
+                filters: vec![
+                    FileFilter::new("Git patches", &["patch", "diff"]),
+                    FileFilter::new("All files", &["*"]),
+                ],
+                ..OpenDialog::default()
+            };
+            let chosen = backend.shell().pick_paths(owner_id, dialog).await?;
+            let Some(path) = chosen.into_iter().next().filter(|path| !path.as_os_str().is_empty()) else {
+                return Ok(None);
+            };
+            (read_patch_file(&path).await?, path.to_string_lossy().into_owned())
+        }
+    };
+
+    let session = backend.worktree_session(owner_id, &request.id).await?;
+    let preview = local_changes(backend, owner_id, &request.id).await?;
+    let changes = working_changes(backend, owner_id, &request.id, true).await?;
+    if preview.pending_operation.is_some() || changes.counts.conflicted > 0 {
+        return Err(Error::unavailable(
+            "Resolve the current conflicts or finish the pending operation before applying a patch.",
+        ));
+    }
+    let previews = patches(backend);
+    let preview = previews
+        .previews
+        .prepare(
+            backend.runner().as_ref(),
+            owner_id,
+            &request.id,
+            session.require_worktree()?,
+            bytes,
+            &location,
+            &preview.snapshot,
+        )
+        .await?;
+    // A tab that was closed meanwhile has no use for the preview, also when it is open again.
+    if backend.session_generation(owner_id, &request.id) != generation {
+        previews
+            .previews
+            .release(owner_id, Some(&request.id), Some(&preview.token));
+        return Err(closed_meanwhile());
+    }
+    Ok(Some(preview))
+}
+
+/// Forgets a preview the window no longer wants.
+pub(super) fn release_patch(backend: &Arc<Backend>, owner_id: OwnerId, request: &RepositoryPatchApplyRequest) {
+    patches(backend)
+        .previews
+        .release(owner_id, Some(&request.id), Some(&request.token));
+}
+
+/// Applies a reviewed patch to the index and the working tree. The preview is used up whether or
+/// not the patch is applied.
+pub(super) fn start_apply_patch(
+    backend: &Arc<Backend>,
+    caller: Caller,
+    request: RepositoryPatchApplyRequest,
+) -> Result<RepositoryOperation> {
+    let cached = backend.operation_session(caller, &request.id)?;
+    let descriptor = OperationDescriptor {
+        owner_id: caller.owner_id,
+        repository_id: request.id.clone(),
+        kind: OperationKind::Patch,
+        source: OperationSource::User,
+        title: "Apply Patch".to_owned(),
+        command: "git apply --3way --whitespace=nowarn".to_owned(),
+    };
+    let work = Arc::clone(backend);
+    backend.start_operation(descriptor, move |handle| async move {
+        work.with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
+            let entry = patches(&work)
+                .previews
+                .take(caller.owner_id, &request.id, &request.token)?;
+            let session = work.worktree_session(caller.owner_id, &request.id).await?;
+            let current = local_changes(&work, caller.owner_id, &request.id).await?;
+            if current.snapshot != entry.snapshot {
+                return Err(Error::stale_snapshot(
+                    "The repository changed after patch preflight. Select the patch again.",
+                ));
+            }
+            let cwd = session.require_worktree()?;
+            let runner = work.runner();
+            validate_patch(runner.as_ref(), cwd, &entry.bytes).await?;
+            let options = RunOptions::new(cwd)
+                .stdin(entry.bytes)
+                .cancel(Some(handle.cancel.clone()))
+                .timeout_ms(APPLY_TIMEOUT_MS)
+                .max_output_bytes(APPLY_OUTPUT_LIMIT);
+            let applied = runner
+                .run(&git_args!["apply", "--3way", "--whitespace=nowarn", "-"], options)
+                .await;
+            match applied {
+                Ok(applied) => Ok(OperationOutcome::succeeded(
+                    "Patch applied and staged. No commit was created.",
+                    applied.stderr,
+                )),
+                Err(error) => match error.git_command() {
+                    Some(command) => Ok(OperationOutcome::failed(
+                        "Patch application did not complete cleanly. Review Local Changes and resolve any conflicts \
+                         before committing.",
+                        command.stderr.clone(),
+                    )),
+                    None => Err(error),
+                },
+            }
+        })
+        .await
+    })
+}
+
+/// A count with thousands separators.
+fn grouped(value: usize) -> String {
+    let digits = value.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// The file name the save dialog suggests.
+fn suggested_name(target: &RepositoryPatchTarget) -> String {
+    let abbreviated = |id: &str| id.get(..12).unwrap_or(id).to_owned();
+    match target {
+        RepositoryPatchTarget::Commit { commit_id, .. } => format!("{}.patch", abbreviated(commit_id)),
+        RepositoryPatchTarget::Stash { stash_id } => format!("{}-stash.patch", abbreviated(stash_id)),
+        RepositoryPatchTarget::Working { .. } => "working-changes.patch".to_owned(),
+    }
+}
+
+/// Creates the file, or replaces its content, as the user's own. Off the runtime: the size of the
+/// patch and the speed of the destination are not known.
+async fn write_file(destination: PathBuf, content: Vec<u8>) -> Result<()> {
+    let written = tokio::task::spawn_blocking(move || {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&destination)?.write_all(&content)
+    });
+    Ok(written
+        .await
+        .map_err(|_| Error::internal("The patch could not be written."))??)
+}
+
+async fn is_directory(path: &Path) -> bool {
+    tokio::fs::metadata(path).await.is_ok_and(|details| details.is_dir())
+}
+
+/// The failure of a patch that was not saved. What is not Git's own failure is shown as it is
+/// worded: a stash or a commit that is gone, a patch that is too large, a file that cannot be
+/// written.
+fn save_failure(error: Error) -> Error {
+    if error.is_expected() {
+        return error;
+    }
+    if error.is_git_command() {
+        return map_git_failure(error, "Git could not create the selected patch.");
+    }
+    Error::operation_failed(error.to_string())
+}
+
+/// Asks where to save the patch and writes its exact bytes there.
+pub(super) async fn save_patch(
+    backend: &Arc<Backend>,
+    owner_id: OwnerId,
+    request: RepositoryPatchExportRequest,
+) -> Result<RepositoryPatchExportResult> {
+    let dialog = SaveDialog {
+        title: Some("Save Patch".to_owned()),
+        default_path: Some(PathBuf::from(suggested_name(&request.target))),
+        filters: vec![FileFilter::new("Git patches", &["patch", "diff"])],
+    };
+    let chosen = backend.shell().pick_save_path(owner_id, dialog).await?;
+    let Some(destination) = chosen.filter(|path| !path.as_os_str().is_empty()) else {
+        return Ok(RepositoryPatchExportResult {
+            status: PatchExportStatus::Cancelled,
+            path: None,
+            byte_length: 0,
+            message: "Patch export cancelled.".to_owned(),
+        });
+    };
+
+    let session = backend.session_without_head(owner_id, &request.id).await?;
+    let working = matches!(request.target, RepositoryPatchTarget::Working { .. });
+    if working && session.worktree_path().is_none() {
+        return Err(Error::unavailable("This repository has no working tree to export."));
+    }
+    let cwd = session.cwd().to_path_buf();
+    let path = destination.to_string_lossy().into_owned();
+    if !destination.is_absolute() || path.contains('\0') || utf16_len(&path) > DESTINATION_LIMIT {
+        return Err(Error::invalid_request("Choose a valid absolute patch destination."));
+    }
+
+    let saved = async {
+        if is_directory(&destination).await {
+            return Err(Error::operation_failed(
+                "The selected patch destination is a directory.",
+            ));
+        }
+        let runner = backend.runner();
+        if let RepositoryPatchTarget::Working {
+            changes_snapshot: Some(reviewed),
+            ..
+        } = &request.target
+        {
+            let context = RecoveryContext {
+                id: &request.id,
+                cwd: &cwd,
+                git_dir: session.git_dir(),
+                head: &session.summary.head,
+            };
+            if preview_local_changes(runner.as_ref(), context).await?.snapshot != *reviewed {
+                return Err(Error::stale_snapshot(
+                    "Working-tree changes changed before the patch could be saved. Review them again.",
+                ));
+            }
+        }
+        let input = ReadPatchInput {
+            repository_id: request.id.clone(),
+            cwd: cwd.clone(),
+            target: request.target.clone(),
+        };
+        let content = read_patch(runner.as_ref(), input).await?;
+        let byte_length = content.len();
+        write_file(destination.clone(), content).await?;
+        Ok(byte_length)
+    };
+    let byte_length = saved.await.map_err(save_failure)?;
+    Ok(RepositoryPatchExportResult {
+        status: PatchExportStatus::Saved,
+        path: Some(path),
+        byte_length: u32::try_from(byte_length).unwrap_or(u32::MAX),
+        message: format!("Saved {} bytes as a patch.", grouped(byte_length)),
+    })
+}

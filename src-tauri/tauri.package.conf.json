@@ -1,0 +1,12 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "build": {
+    "beforeBuildCommand": "npm run build:renderer && npm run build:notices"
+  },
+  "bundle": {
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../out/notices/THIRD_PARTY_NOTICES.txt": "THIRD_PARTY_NOTICES.txt"
+    }
+  }
+}

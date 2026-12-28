@@ -1,0 +1,127 @@
+{
+  "aiListModelsRequestSchema": {
+    "accepted": [{ "provider": "ollama" }],
+    "refused": [
+      {},
+      { "provider": "openai" },
+      { "provider": null },
+      { "provider": "ollama", "url": "https://remote.example" },
+      { "provider": "ollama", "apiKey": "secret" }
+    ]
+  },
+  "aiConfigureSchema": {
+    "accepted": [
+      { "model": "test" },
+      { "model": "hf.co/org/model_Q4_K_M", "provider": "ollama", "remember": true },
+      { "model": "test", "commitPrompt": "  \ufeffpadded\n", "reviewPrompt": "x" },
+      { "model": "test", "provider": "cursor", "selectExecutable": true, "replaceKey": false }
+    ],
+    "refused": [
+      {},
+      { "model": "" },
+      { "model": "_leading" },
+      { "model": "two words" },
+      { "model": "test", "apiKey": "secret" },
+      { "model": "test", "provider": "generic-shell" },
+      { "model": "test", "provider": null },
+      { "model": "test", "commitPrompt": "" },
+      { "model": "test", "commitPrompt": " \t\ufeff " },
+      { "model": "test", "reviewPrompt": "a\u0000b" },
+      { "model": "test", "reviewPrompt": null },
+      { "model": "test", "remember": null },
+      { "model": "test", "remember": "yes" },
+      { "model": "test", "replaceKey": null },
+      { "model": "test", "selectExecutable": 1 }
+    ]
+  },
+  "aiPreviewRequestSchema": {
+    "accepted": [
+      { "id": "x", "target": { "kind": "staged" } },
+      { "id": "x", "target": { "kind": "amend" } },
+      {
+        "id": "x",
+        "target": {
+          "kind": "range",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "head": "refs/heads/feature/é",
+          "mergeBase": true
+        }
+      },
+      {
+        "id": "x",
+        "target": {
+          "kind": "range",
+          "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "head": "refs/remotes/origin/main~1",
+          "mergeBase": false
+        }
+      }
+    ],
+    "refused": [
+      { "id": "", "target": { "kind": "staged" } },
+      { "target": { "kind": "staged" } },
+      { "id": "x" },
+      { "id": "x", "target": { "kind": "staged" }, "key": "secret" },
+      { "id": "x", "target": { "kind": "staged", "path": "/etc/passwd" } },
+      { "id": "x", "target": { "kind": "amend", "force": true } },
+      { "id": "x", "target": { "kind": "worktree" } },
+      { "id": "x", "target": { "kind": "range", "base": "--help", "head": "HEAD", "mergeBase": false } },
+      {
+        "id": "x",
+        "target": {
+          "kind": "range",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "head": "refs/heads/main"
+        }
+      },
+      {
+        "id": "x",
+        "target": {
+          "kind": "range",
+          "base": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "head": "refs/heads/main",
+          "mergeBase": false
+        }
+      },
+      {
+        "id": "x",
+        "target": { "kind": "range", "base": "refs/tags/v1", "head": "refs/heads/main", "mergeBase": false }
+      },
+      {
+        "id": "x",
+        "target": { "kind": "range", "base": "refs/heads/", "head": "refs/heads/main", "mergeBase": false }
+      },
+      {
+        "id": "x",
+        "target": {
+          "kind": "range",
+          "base": "refs/heads/a b",
+          "head": "refs/heads/main",
+          "mergeBase": false
+        }
+      },
+      {
+        "id": "x",
+        "target": {
+          "kind": "range",
+          "base": "refs/heads/a\u0000b",
+          "head": "refs/heads/main",
+          "mergeBase": false
+        }
+      }
+    ]
+  },
+  "aiSendSchema": {
+    "accepted": [{ "id": "x", "token": "123e4567-e89b-42d3-a456-426614174000" }],
+    "refused": [
+      { "id": "x", "token": "invalid" },
+      { "id": "", "token": "123e4567-e89b-42d3-a456-426614174000" },
+      { "id": "x", "token": "123e4567-e89b-42d3-a456-426614174000", "material": "replaced" },
+      { "id": "x" }
+    ]
+  },
+  "aiCancelSchema": {
+    "accepted": [{}, { "id": "x" }],
+    "refused": [{ "id": "" }, { "id": null }, { "id": "x", "owner": 2 }]
+  }
+}

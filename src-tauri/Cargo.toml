@@ -1,0 +1,73 @@
+[workspace]
+members = [".", "crates/core"]
+resolver = "2"
+
+[workspace.package]
+version = "1.0.0"
+authors = ["Viktor Dochev"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-util = "0.7"
+
+[package]
+name = "git-workbench"
+description = "A Linux-first Git desktop client built with Tauri, React and Rust"
+version.workspace = true
+# No `authors`: the bundler would prefer them to `bundle.publisher`, which a release sets to the
+# maintainer's public contact (`scripts/package-tauri.ts`).
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "git_workbench_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# The control channel of the end-to-end suite (`src/e2e/`). A test double of the desktop: it cannot
+# be built in release mode, and `tauri build` never enables it.
+e2e = ["git-workbench-core/testing"]
+
+[dependencies]
+git-workbench-core = { path = "crates/core" }
+async-trait = "0.1"
+# Hands `http:`/`https:` links and directories to the system. Called from Rust only.
+open = "5"
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tokio.workspace = true
+tokio-util.workspace = true
+uuid = { version = "1", features = ["v4"] }
+
+# The GTK and WebKitGTK handles Tauri already links: the clipboard, native editing commands and
+# web-process crash recovery. Versions and features follow Tauri's own.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", features = ["v3_24"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
+
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+arboard = { version = "3", default-features = false }
+
+[dev-dependencies]
+git-workbench-core = { path = "crates/core", features = ["testing"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

@@ -1,0 +1,520 @@
+//! The journal of a stash application, and the rollback it makes possible.
+//!
+//! `git stash apply` can stop half way: some paths applied, others conflicted. Git keeps no record
+//! of what the application touched, so before the application starts this module writes one into
+//! the Git directory: where `HEAD` was, which stash is being applied, which tracked paths it may
+//! change and which files it may create. With that record an interrupted application can be
+//! finished (the record is removed), aborted (exactly the recorded paths are put back) or, when
+//! the application followed a checkout, taken back to the branch it came from. The stash itself
+//! is never dropped here.
+
+pub(crate) mod journal_file;
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use self::journal_file::{read_regular_file, remove_if_present, temporary_sibling, write_new_private_file, LiteralOne};
+use super::working_tree::is_revision_path;
+use crate::error::{Error, Result};
+use crate::git::{GitRun, RunOptions};
+use crate::git_args;
+use crate::ipc::strict;
+use crate::ipc::validate::is_object_id;
+use crate::text::utf16_len;
+
+/// The journal's name inside the Git directory of the worktree the stash is applied in.
+pub const STASH_APPLICATION_FILE: &str = "git-workbench-stash-apply.json";
+
+const JOURNAL_SIZE_LIMIT: u64 = 1024 * 1024;
+const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+const BEGIN_TIMEOUT_MS: u64 = 15_000;
+const ROLLBACK_TIMEOUT_MS: u64 = 120_000;
+
+/// The most paths a journal lists in each of its two scopes.
+const PATH_LIMIT: usize = 10_000;
+
+/// The branch a checkout left before its saved changes were reapplied on the new branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StashCheckoutOrigin {
+    /// The short name of the branch that was checked out before (1 to 4,096 UTF-16 code units,
+    /// not starting with a dash).
+    pub branch: String,
+    /// The commit that branch pointed at. A return is refused once the branch has moved.
+    pub commit: String,
+}
+
+/// The record of one stash application in progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StashApplication {
+    /// `HEAD` when the application began. An abort is refused once `HEAD` has moved.
+    pub head: String,
+    /// The stash commit being applied.
+    pub source: String,
+    /// Paths the stash changes that exist in `HEAD`: an abort restores them from `HEAD`, in the
+    /// index and in the working tree.
+    pub paths: Vec<String>,
+    /// Paths the stash adds that existed neither in `HEAD` nor in the working tree: an abort
+    /// removes them. A file that was already there is in neither list and is never touched.
+    pub created_paths: Vec<String>,
+    /// Present when the application reapplies changes saved around a checkout.
+    pub checkout_from: Option<StashCheckoutOrigin>,
+    /// The branch checked out when the application began. `None` when the application did not
+    /// follow a checkout, `Some(None)` for a detached `HEAD`, otherwise the full reference name.
+    pub checkout_branch: Option<Option<String>>,
+    /// Set once a return to the original branch has rolled the application back, so that a
+    /// restarted return does not roll back or check out a second time.
+    pub returning: bool,
+}
+
+impl StashApplication {
+    /// Whether the record satisfies every bound of its format. One that does not is neither
+    /// written nor accepted when read.
+    pub fn is_valid(&self) -> bool {
+        is_object_id(&self.head)
+            && is_object_id(&self.source)
+            && self.paths.len() <= PATH_LIMIT
+            && self.created_paths.len() <= PATH_LIMIT
+            && self
+                .paths
+                .iter()
+                .chain(&self.created_paths)
+                .all(|path| is_stash_path(path))
+            && self.checkout_from.as_ref().is_none_or(|origin| {
+                (1..=4_096).contains(&utf16_len(&origin.branch))
+                    && !origin.branch.starts_with('-')
+                    && is_object_id(&origin.commit)
+            })
+            && self
+                .checkout_branch
+                .as_ref()
+                .and_then(Option::as_deref)
+                .is_none_or(|branch| branch.starts_with("refs/heads/"))
+    }
+}
+
+fn has_git_component(path: &str) -> bool {
+    path.split('/').any(|part| part.to_lowercase() == ".git")
+}
+
+/// A path a rollback may restore or delete: relative, normalized, not empty, and never inside a
+/// `.git` directory, whatever the case of its name.
+fn is_stash_path(path: &str) -> bool {
+    is_revision_path(path) && !path.is_empty() && !has_git_component(path)
+}
+
+/// The record as it is stored: format marker first, then the fields in their fixed order.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Document {
+    version: LiteralOne,
+    head: String,
+    source: String,
+    paths: Vec<String>,
+    created_paths: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
+    checkout_from: Option<StashCheckoutOrigin>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "journal_file::nullable_optional"
+    )]
+    checkout_branch: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
+    returning: Option<bool>,
+}
+
+impl From<Document> for StashApplication {
+    fn from(document: Document) -> Self {
+        Self {
+            head: document.head,
+            source: document.source,
+            paths: document.paths,
+            created_paths: document.created_paths,
+            checkout_from: document.checkout_from,
+            checkout_branch: document.checkout_branch,
+            returning: document.returning.unwrap_or(false),
+        }
+    }
+}
+
+impl From<&StashApplication> for Document {
+    fn from(journal: &StashApplication) -> Self {
+        Self {
+            version: LiteralOne,
+            head: journal.head.clone(),
+            source: journal.source.clone(),
+            paths: journal.paths.clone(),
+            created_paths: journal.created_paths.clone(),
+            checkout_from: journal.checkout_from.clone(),
+            checkout_branch: journal.checkout_branch.clone(),
+            returning: journal.returning.then_some(true),
+        }
+    }
+}
+
+/// Reads the record of the application in progress. `Ok(None)` means there is none.
+///
+/// A record that exists but cannot be trusted (not a regular file, larger than 1 MiB, not the
+/// expected document, or naming a path a rollback must never touch) is the expected failure
+/// `OPERATION_FAILED`: the caller must not treat it as "no application in progress".
+pub async fn read_stash_application(git_dir: &Path) -> Result<Option<StashApplication>> {
+    let unreadable = || {
+        Error::operation_failed("The saved stash-application state could not be read. Its Git stash has been retained.")
+    };
+    let text = match read_regular_file(&git_dir.join(STASH_APPLICATION_FILE), JOURNAL_SIZE_LIMIT).await {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(unreadable()),
+    };
+    serde_json::from_str::<Document>(&text)
+        .ok()
+        .map(StashApplication::from)
+        .filter(StashApplication::is_valid)
+        .map(Some)
+        .ok_or_else(unreadable)
+}
+
+fn options(cwd: &Path, timeout_ms: u64) -> RunOptions {
+    RunOptions::new(cwd)
+        .timeout_ms(timeout_ms)
+        .max_output_bytes(OUTPUT_LIMIT)
+}
+
+/// The non-empty fields of NUL-separated output.
+fn nul_separated(output: &[u8]) -> impl Iterator<Item = String> + '_ {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .map(|field| String::from_utf8_lossy(field).into_owned())
+}
+
+/// The branch `HEAD` names, or `None` when it is detached or cannot be read.
+async fn current_branch(runner: &dyn GitRun, options: RunOptions) -> Option<String> {
+    runner
+        .run(&git_args!["symbolic-ref", "--quiet", "HEAD"], options)
+        .await
+        .ok()
+        .map(|result| result.text().trim().to_owned())
+}
+
+/// Persist provenance and exact rollback scope before the application can change the index.
+///
+/// `source` is the stash commit about to be applied in `cwd`. `checkout_from` is given when the
+/// application reapplies changes that were saved around a checkout; it enables
+/// [`return_from_stash_checkout`].
+///
+/// Fails with `OPERATION_FAILED` while an earlier application is still recorded, with
+/// `INVALID_REQUEST` when the stash names a path inside a `.git` directory, and with an internal
+/// error when Git fails or the stash cannot be described within the record's bounds. Nothing is
+/// recorded in any of those cases.
+pub async fn begin_stash_application(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    git_dir: &Path,
+    source: &str,
+    checkout_from: Option<StashCheckoutOrigin>,
+) -> Result<()> {
+    if read_stash_application(git_dir).await?.is_some() {
+        return Err(Error::operation_failed(
+            "Finish or abort the previous stash application first.",
+        ));
+    }
+    let options = options(cwd, BEGIN_TIMEOUT_MS);
+    let head = runner
+        .run(&git_args!["rev-parse", "--verify", "HEAD"], options.clone())
+        .await?
+        .text()
+        .trim()
+        .to_owned();
+    let shown = runner
+        .run(&git_args!["show", "-s", "--format=%P", source], options.clone())
+        .await?
+        .text();
+    let third = shown.trim().split(' ').nth(2).filter(|parent| !parent.is_empty());
+    let diff = |other: String| {
+        git_args![
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "--no-renames",
+            "-r",
+            "-z",
+            format!("{source}^1"),
+            other,
+            "--",
+        ]
+    };
+    let mut changed: Vec<String> =
+        nul_separated(&runner.run(&diff(source.to_owned()), options.clone()).await?.stdout).collect();
+    // A staged edit can have been undone in the working file; it still belongs to rollback scope.
+    changed.extend(nul_separated(
+        &runner.run(&diff(format!("{source}^2")), options.clone()).await?.stdout,
+    ));
+    if let Some(third) = third {
+        changed.extend(nul_separated(
+            &runner
+                .run(&git_args!["ls-tree", "-r", "--name-only", "-z", third], options.clone())
+                .await?
+                .stdout,
+        ));
+    }
+    let head_tree = runner
+        .run(
+            &git_args!["ls-tree", "-r", "--name-only", "-z", head.as_str()],
+            options.clone(),
+        )
+        .await?;
+    let head_paths: HashSet<String> = nul_separated(&head_tree.stdout).collect();
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+    let mut created_paths = Vec::new();
+    for path in changed {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        if !is_revision_path(&path) {
+            return Err(Error::internal("The stash contains a path that is not normalized."));
+        }
+        if has_git_component(&path) {
+            return Err(Error::invalid_request("The stash contains an unsafe path."));
+        }
+        if head_paths.contains(&path) {
+            paths.push(path);
+        } else if tokio::fs::symlink_metadata(cwd.join(&path)).await.is_err() {
+            created_paths.push(path);
+        }
+    }
+    let checkout_branch = match checkout_from {
+        Some(_) => Some(current_branch(runner, options).await),
+        None => None,
+    };
+    let journal = StashApplication {
+        head,
+        source: source.to_owned(),
+        paths,
+        created_paths,
+        checkout_from,
+        checkout_branch,
+        returning: false,
+    };
+    save_journal(git_dir, &journal).await
+}
+
+async fn save_journal(git_dir: &Path, journal: &StashApplication) -> Result<()> {
+    if !journal.is_valid() {
+        return Err(Error::internal("The stash application could not be recorded."));
+    }
+    let temporary = temporary_sibling(git_dir, STASH_APPLICATION_FILE);
+    write_new_private_file(&temporary, &serde_json::to_vec(&Document::from(journal))?).await?;
+    tokio::fs::rename(&temporary, git_dir.join(STASH_APPLICATION_FILE)).await?;
+    Ok(())
+}
+
+/// Forgets the application: it completed, or the user resolved what it left behind. A record that
+/// is already gone is not an error.
+pub async fn finish_stash_application(git_dir: &Path) -> Result<()> {
+    Ok(remove_if_present(&git_dir.join(STASH_APPLICATION_FILE)).await?)
+}
+
+/// Undoes a recorded application: the recorded tracked paths are restored from `HEAD` in the index
+/// and the working tree, the files it created are removed, and everything else is left alone.
+/// Without a record this does nothing.
+///
+/// Every check happens before the first change. The rollback is refused with `STALE_SNAPSHOT`
+/// when `HEAD` (or, after a checkout, the checked-out branch) is no longer what was recorded, and
+/// with `OPERATION_FAILED` when a recorded path now leads through something that is not a real
+/// directory or is occupied by a directory. `retain_journal` keeps the record for a caller that
+/// continues with another step.
+pub async fn abort_stash_application(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    git_dir: &Path,
+    retain_journal: bool,
+) -> Result<()> {
+    let Some(journal) = read_stash_application(git_dir).await? else {
+        return Ok(());
+    };
+    let options = options(cwd, ROLLBACK_TIMEOUT_MS);
+    let head = runner
+        .run(&git_args!["rev-parse", "--verify", "HEAD"], options.clone())
+        .await?
+        .text()
+        .trim()
+        .to_owned();
+    if head != journal.head {
+        return Err(Error::stale_snapshot(
+            "HEAD moved since the stash was applied. Resolve the remaining files and finish the application.",
+        ));
+    }
+    if journal.checkout_from.is_some() {
+        let branch = current_branch(runner, options.clone()).await;
+        if journal.checkout_branch.as_ref() != Some(&branch) {
+            return Err(Error::stale_snapshot(
+                "The checked-out branch changed since the stash was applied.",
+            ));
+        }
+    }
+    // Preflight every affected path before restoring anything. Never traverse a replaced directory.
+    for path in journal.paths.iter().chain(&journal.created_paths) {
+        let mut parent = cwd.to_owned();
+        let mut parts: Vec<&str> = path.split('/').collect();
+        parts.pop();
+        for part in parts {
+            parent.push(part);
+            // `symlink_metadata` does not follow a link, so a link to a directory is not one.
+            if tokio::fs::symlink_metadata(&parent)
+                .await
+                .is_ok_and(|details| !details.is_dir())
+            {
+                return Err(Error::operation_failed(
+                    "A stash path now traverses a symlink. Resolve that path before aborting.",
+                ));
+            }
+        }
+        if tokio::fs::symlink_metadata(cwd.join(path))
+            .await
+            .is_ok_and(|details| details.is_dir())
+        {
+            return Err(Error::operation_failed(
+                "A directory now occupies an affected stash path. Move its contents before aborting.",
+            ));
+        }
+    }
+    if !journal.paths.is_empty() {
+        let mut args = git_args![
+            "--literal-pathspecs",
+            "restore",
+            format!("--source={}", journal.head),
+            "--staged",
+            "--worktree",
+            "--",
+        ];
+        args.extend(journal.paths.iter().cloned());
+        runner.run(&args, options.clone()).await?;
+    }
+    for path in &journal.created_paths {
+        runner
+            .run(
+                &git_args!["update-index", "--force-remove", "--", path.as_str()],
+                options.clone(),
+            )
+            .await?;
+        remove_if_present(&cwd.join(path)).await?;
+    }
+    if !retain_journal {
+        finish_stash_application(git_dir).await?;
+    }
+    Ok(())
+}
+
+/// Return only to the recorded, unchanged source branch; never force checkout or reset that branch.
+///
+/// Undoes the recorded application, checks the original branch out again and applies the stash
+/// there, index included, then forgets the application. The step that was reached is recorded, so
+/// a return interrupted after the checkout continues with the reapplication instead of rolling
+/// back twice.
+///
+/// Fails with `OPERATION_FAILED` when the record has no checkout to return to, or when the
+/// original branch turns out to have local changes of its own; with `STALE_SNAPSHOT` when that
+/// branch moved, was deleted, is checked out in another worktree, or changed during the checkout.
+/// The stash is retained in every case.
+pub async fn return_from_stash_checkout(runner: &dyn GitRun, cwd: &Path, git_dir: &Path) -> Result<()> {
+    let journal = read_stash_application(git_dir).await?;
+    let Some((journal, origin)) = journal.and_then(|journal| {
+        let origin = journal.checkout_from.clone()?;
+        Some((journal, origin))
+    }) else {
+        return Err(Error::operation_failed(
+            "This stash application has no checkout to return to.",
+        ));
+    };
+    let options = options(cwd, ROLLBACK_TIMEOUT_MS);
+    let origin_ref = format!("refs/heads/{}", origin.branch);
+    let branch = current_branch(runner, options.clone()).await;
+    let listed = runner
+        .run(
+            &git_args![
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(worktreepath)",
+                origin_ref.as_str(),
+            ],
+            options.clone(),
+        )
+        .await?
+        .text();
+    let original = listed
+        .split('\n')
+        .map(|line| line.split('\0').collect::<Vec<_>>())
+        .find(|row| row.first() == Some(&origin_ref.as_str()));
+    let on_origin = branch.as_deref() == Some(origin_ref.as_str());
+    let unchanged = original.as_ref().is_some_and(|row| {
+        row.get(1) == Some(&origin.commit.as_str())
+            && (row.get(2).is_none_or(|worktree| worktree.is_empty()) || on_origin)
+    });
+    if !unchanged {
+        return Err(Error::stale_snapshot(
+            "The original branch moved, was deleted, or is checked out in another worktree. The stash is retained.",
+        ));
+    }
+    if !journal.returning || !on_origin {
+        abort_stash_application(runner, cwd, git_dir, true).await?;
+        save_journal(
+            git_dir,
+            &StashApplication {
+                returning: true,
+                ..journal.clone()
+            },
+        )
+        .await?;
+        runner
+            .run(
+                &git_args!["checkout", "--no-recurse-submodules", origin.branch.as_str(), "--"],
+                options.clone(),
+            )
+            .await?;
+    }
+    let head_args = git_args!["rev-parse", "--verify", "HEAD"];
+    let branch_args = git_args!["symbolic-ref", "--quiet", "HEAD"];
+    let (returned_head, returned_branch) = tokio::try_join!(
+        runner.run(&head_args, options.clone()),
+        runner.run(&branch_args, options.clone()),
+    )?;
+    if returned_head.text().trim() != origin.commit || returned_branch.text().trim() != origin_ref {
+        return Err(Error::stale_snapshot(
+            "The original branch changed during checkout. Its saved changes have not been reapplied; the stash is retained.",
+        ));
+    }
+    // A failed/restarted return must not apply twice over an already restored or edited worktree.
+    let dirty = runner
+        .run(
+            &git_args!["status", "--porcelain", "--untracked-files=no"],
+            options.clone(),
+        )
+        .await?;
+    if !dirty.text().trim().is_empty() {
+        return Err(Error::operation_failed(
+            "The original branch has local changes. Review them and continue the stash application; the saved stash is retained.",
+        ));
+    }
+    runner
+        .run(
+            &git_args!["stash", "apply", "--index", journal.source.as_str()],
+            options,
+        )
+        .await?;
+    finish_stash_application(git_dir).await
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDesktopApi } from '../../src/backend/preload/create-desktop-api';
-import type { IpcTransport } from '../../src/backend/preload/create-desktop-api';
+import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
+import type { IpcTransport } from '../../src/frontend/react/bridge/create-desktop-api';
 import { events, requests } from '../../src/common/ipc/contracts';
 import type { WindowCommand } from '../../src/common/ipc/contracts';
 

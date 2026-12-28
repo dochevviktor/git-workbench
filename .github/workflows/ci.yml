@@ -19,6 +19,7 @@ permissions:
   contents: read
 
 jobs:
+  # The npm checks, and the end-to-end suite of the Electron application it was written for.
   validate:
     strategy:
       fail-fast: false
@@ -34,10 +35,6 @@ jobs:
       P03_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
       P14_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
       RENDERER_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
-      # There are no signing credentials in validation, including fork PRs. macOS uses only
-      # the configured ad-hoc identity to repair signatures after universal-bundle merging.
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      CSC_FOR_PULL_REQUEST: 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,16 +52,12 @@ jobs:
         id: check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run ci:step -- check
-      - name: Build application
+      - name: Build Electron application
         id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         # `check` owns type validation. Keep collecting build/desktop diagnostics after a failed
-        # check, but the default success condition below prevents any installer upload or release.
+        # check; a failed job here prevents a release.
         run: npm run ci:step -- build
-      - name: Build native installer
-        id: package
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: npm run ci:step -- package
       - name: Configure Linux sandbox helper
         id: sandbox
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.build.outcome == 'success' }}
@@ -77,22 +70,6 @@ jobs:
         id: native-smoke
         if: ${{ !cancelled() && runner.os != 'Linux' && steps.build.outcome == 'success' }}
         run: npm run ci:step -- native-smoke
-      - name: Check packaged application sandbox and workflows
-        id: package-smoke
-        if: ${{ !cancelled() && steps.package.outcome == 'success' && (runner.os != 'Linux' || steps.sandbox.outcome == 'success') }}
-        run: npm run ci:step -- package-smoke
-      - name: Upload verified installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: installers-${{ matrix.os }}
-          path: |
-            release/*.AppImage
-            release/*.exe
-            release/*.dmg
-          compression-level: 0
-          overwrite: true
-          retention-days: 14
-          if-no-files-found: error
       - name: Summarize validation results
         if: always()
         env:
@@ -107,13 +84,215 @@ jobs:
             test-results/ci/
             test-results/desktop/
             release/p14/*-scale.json
-            release/p14/package-verified/
+          retention-days: 14
+          if-no-files-found: warn
+
+  backend:
+    name: Rust backend (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI_REPORT_DIR: test-results/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libgtk-3-dev git-lfs gnupg
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - name: Cache Cargo downloads and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: cargo-debug-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-debug-${{ runner.os }}-
+      - name: Install dependencies
+        id: install
+        run: npm run ci:step -- install
+      - name: Lint Rust
+        id: rust-lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run ci:step -- rust-lint
+      - name: Test Rust
+        id: rust-test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run ci:step -- rust-test
+      - name: Summarize results
+        if: always()
+        env:
+          CI_STEP_OUTCOMES: ${{ toJSON(steps) }}
+        run: node scripts/ci-report.ts
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-${{ github.run_attempt }}
+          path: test-results/ci/
+          retention-days: 14
+          if-no-files-found: warn
+
+  package:
+    name: Linux packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CI_REPORT_DIR: test-results/ci
+      # Maintainer of the Debian and RPM packages, as "Public Name <public@example.org>". Optional.
+      GIT_WORKBENCH_MAINTAINER: ${{ vars.GIT_WORKBENCH_MAINTAINER }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # The second line is what the check of the packages needs: unpacking, a private headless
+      # desktop and WebKitGTK's WebDriver.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libgtk-3-dev \
+            binutils cpio rpm rpm2cpio desktop-file-utils dbus mutter webkit2gtk-driver
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cache Cargo downloads and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: cargo-release-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-release-${{ runner.os }}-
+      - name: Install dependencies
+        id: install
+        run: npm run ci:step -- install
+      - name: Build packages
+        id: package
+        run: npm run ci:step -- package
+      - name: Check package contents and start each packaged application
+        id: package-smoke
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        # Ubuntu denies unprivileged user namespaces to programs without an AppArmor profile, and
+        # WebKitGTK's sandbox needs them. This opens them on the disposable runner only.
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npm run ci:step -- package-smoke
+      - name: Upload verified packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-linux
+          path: |
+            release/*.deb
+            release/*.rpm
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+      - name: Summarize results
+        if: always()
+        env:
+          CI_STEP_OUTCOMES: ${{ toJSON(steps) }}
+        run: node scripts/ci-report.ts
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ github.run_attempt }}
+          path: |
+            test-results/ci/
+            test-results/package/
+          retention-days: 14
+          if-no-files-found: warn
+
+  # The Tauri application has never been built on Windows or macOS. Until it has, these jobs report
+  # what happens there and do not fail the workflow; a release waits for their installers.
+  other-platforms:
+    name: Rust backend and installer (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 90
+    env:
+      CI_REPORT_DIR: test-results/ci
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+      - name: Cache Cargo downloads and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: cargo-other-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-other-${{ runner.os }}-
+      - name: Install dependencies
+        id: install
+        run: npm run ci:step -- install
+      - name: Test Rust
+        id: rust-test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run ci:step -- rust-test
+      - name: Build installer
+        id: package
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run ci:step -- package
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: |
+            release/*.exe
+            release/*.dmg
+          compression-level: 0
+          overwrite: true
+          retention-days: 14
+          if-no-files-found: error
+      - name: Summarize results
+        if: always()
+        env:
+          CI_STEP_OUTCOMES: ${{ toJSON(steps) }}
+        run: node scripts/ci-report.ts
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: other-${{ matrix.os }}-${{ github.run_attempt }}
+          path: test-results/ci/
           retention-days: 14
           if-no-files-found: warn
 
   release-assets:
     name: Assemble installers and verify Arch recipe
-    needs: validate
+    needs: [validate, backend, package, other-platforms]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -128,17 +307,30 @@ jobs:
           pattern: installers-*
           path: release
           merge-multiple: true
+      - name: Look for the Windows and macOS installers
+        id: installers
+        env:
+          COMPLETE: ${{ hashFiles('release/*.exe') != '' && hashFiles('release/*.dmg') != '' }}
+        run: |
+          echo "complete=$COMPLETE" >> "$GITHUB_OUTPUT"
+          if [ "$COMPLETE" != true ]; then
+            echo '::warning::No release was assembled: the Windows or macOS installer is missing.'
+          fi
       - name: Generate AUR files and complete release checksums
         id: prepare
+        if: steps.installers.outputs.complete == 'true'
         run: node scripts/prepare-release.ts
       - name: Build the Arch package in an isolated container
+        if: steps.installers.outputs.complete == 'true'
         run: node scripts/verify-aur.ts
       - name: Upload complete release bundle
+        if: steps.installers.outputs.complete == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ steps.prepare.outputs.tag }}
           path: |
-            release/*.AppImage
+            release/*.deb
+            release/*.rpm
             release/*.exe
             release/*.dmg
             release/PKGBUILD
@@ -155,6 +347,7 @@ jobs:
     name: Publish new package.json version
     needs: release-assets
     if: >-
+      needs.release-assets.outputs.tag != '' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest

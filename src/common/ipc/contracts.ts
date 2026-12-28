@@ -75,7 +75,11 @@ export const appInfoSchema = z.strictObject({
   version: z.string(),
   platform: z.enum(['linux', 'darwin', 'win32']),
   mode: z.enum(['development', 'production']),
-  versions: z.strictObject({ electron: z.string(), chrome: z.string(), node: z.string() }),
+  /** The desktop runtime and the web engine that draws the window, as the running shell reports them. */
+  versions: z.strictObject({
+    shell: z.strictObject({ name: z.string().min(1).max(64), version: z.string().min(1).max(64) }),
+    webview: z.strictObject({ name: z.string().min(1).max(64), version: z.string().min(1).max(64) }),
+  }),
 });
 
 export const windowStateSchema = z.strictObject({

@@ -1,0 +1,410 @@
+//! `repository:list-stashes`, `repository:get-stash-details` and
+//! `repository:start-stash-operation`.
+
+use serde_json::json;
+
+use super::{refused, succeeded, Fixture};
+use crate::dto::{FailureReason, OperationKind, OperationStatus};
+use crate::error::ErrorCode;
+use crate::ipc::channels::*;
+
+// stash-service.test.ts
+
+#[tokio::test]
+async fn stages_new_files_into_a_two_parent_stash_and_preserves_the_existing_staged_distinction() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.write(".gitignore", "ignored.txt\n");
+    repository.git(&["add", ".gitignore"]).await;
+    repository.git(&["commit", "--quiet", "-m", "ignore"]).await;
+    let head = repository.head().await;
+    repository.write("a.txt", "staged\n");
+    repository.git(&["add", "a.txt"]).await;
+    repository.write("a.txt", "unstaged\n");
+    repository.write("new.txt", "new file\n");
+    repository.write("ignored.txt", "ignored\n");
+    let saved = f
+        .stash_action(json!({
+            "kind": "save",
+            "message": "",
+            "includeUntracked": false,
+            "stageNewFiles": true,
+            "paths": [],
+            "changesSnapshot": f.changes_snapshot().await,
+        }))
+        .await;
+    succeeded(&saved);
+    assert_eq!(
+        (saved.kind, saved.title.as_str()),
+        (OperationKind::Stash, "Save changes as stash")
+    );
+    let entry = f.stashes().await.remove(0);
+    let id = entry.commit_id.as_str();
+    let parents = repository.git(&["show", "-s", "--format=%P", id]).await;
+    assert_eq!(parents.split(' ').count(), 2);
+    assert_eq!(repository.git(&["show", &format!("{id}^2:new.txt")]).await, "new file");
+    assert_eq!(repository.git(&["show", &format!("{id}^2:a.txt")]).await, "staged");
+    assert_eq!(repository.git(&["show", &format!("{id}:a.txt")]).await, "unstaged");
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, "");
+    assert_eq!(repository.head().await, head);
+    assert_eq!(repository.read("ignored.txt"), "ignored\n");
+    let applied = f.stash_action(json!({ "kind": "apply", "stashId": id })).await;
+    succeeded(&applied);
+    assert_eq!(applied.message, "Applied stash@{0}; the stash was retained.");
+    assert_eq!(repository.git(&["show", ":a.txt"]).await, "staged");
+    assert_eq!(repository.git(&["show", ":new.txt"]).await, "new file");
+}
+
+#[tokio::test]
+async fn renames_a_non_top_stash_while_preserving_all_saved_objects_and_worktree_contents() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.write("a.txt", "first stash\n");
+    assert_eq!(f.save_all("first").await.message, "Saved stash 'first'.");
+    let first = f.stashes().await.remove(0);
+    repository.write("b.txt", "second stash\n");
+    succeeded(&f.save_all("second").await);
+    let renamed = f
+        .stash_action(json!({ "kind": "rename", "stashId": first.commit_id, "message": "renamed café" }))
+        .await;
+    succeeded(&renamed);
+    assert_eq!(
+        (renamed.title.as_str(), renamed.message.as_str()),
+        ("Rename stash", "Renamed the stash and moved it to the top of the list.")
+    );
+    let messages: Vec<String> = f.stashes().await.into_iter().map(|entry| entry.message).collect();
+    assert_eq!(messages, ["renamed café", "second"]);
+    let saved = repository.git(&["show", &format!("{}:a.txt", first.commit_id)]).await;
+    assert_eq!(saved, "first stash");
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, "");
+}
+
+#[tokio::test]
+async fn retains_a_conflicting_pop_and_accepts_external_resolution_without_moving_head() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.write("a.txt", "stash change\n");
+    succeeded(&f.save_all("conflict").await);
+    let entry = f.stashes().await.remove(0);
+    repository.write("a.txt", "branch change\n");
+    repository.git(&["add", "a.txt"]).await;
+    repository.git(&["commit", "--quiet", "-m", "branch"]).await;
+    let head = repository.head().await;
+    repository.write("note.txt", "untracked note\n");
+    let popped = f
+        .stash_action(json!({ "kind": "pop", "stashId": entry.commit_id }))
+        .await;
+    assert_eq!(
+        (popped.status, popped.failure_reason),
+        (OperationStatus::Failed, Some(FailureReason::Conflict))
+    );
+    assert!(
+        popped
+            .message
+            .starts_with("The stash could not be applied, so it was retained. "),
+        "{}",
+        popped.message
+    );
+    // The original counts the conflicts through Recovery, which is another slice's channel.
+    let conflicts = f.conflicts(None).await;
+    assert_eq!(
+        (&conflicts["conflictedCount"], &conflicts["operation"]),
+        (&json!(1), &json!("stash"))
+    );
+    assert_eq!(f.stashes().await.len(), 1);
+    assert_eq!(repository.read("note.txt"), "untracked note\n");
+    repository.write("a.txt", "stash change\n");
+    repository.git(&["add", "a.txt"]).await;
+    assert_eq!(f.conflicts(None).await["conflictedCount"], json!(0));
+    assert_eq!(repository.head().await, head);
+    assert_eq!(f.stashes().await.len(), 1);
+}
+
+#[tokio::test]
+async fn saves_only_selected_files_and_restores_staged_state_with_apply_index() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.write("a.txt", "a staged\n");
+    repository.git(&["add", "--", "a.txt"]).await;
+    repository.write("a.txt", "a staged and unstaged\n");
+    repository.write("b.txt", "b remains\n");
+    repository.write("untracked.txt", "untracked remains\n");
+
+    let saved = f
+        .stash_action(json!({
+            "kind": "save",
+            "message": "selected work",
+            "includeUntracked": false,
+            "paths": ["a.txt"],
+            "changesSnapshot": f.changes_snapshot().await,
+        }))
+        .await;
+    succeeded(&saved);
+    assert_eq!(
+        (saved.kind, saved.title.as_str(), saved.message.as_str()),
+        (
+            OperationKind::Stash,
+            "Save selected changes as stash",
+            "Saved stash 'selected work'."
+        )
+    );
+    assert_eq!(repository.read("a.txt"), "a base\n");
+    assert_eq!(repository.read("b.txt"), "b remains\n");
+    assert_eq!(repository.read("untracked.txt"), "untracked remains\n");
+
+    let entries = f.stashes().await;
+    assert_eq!(entries.len(), 1);
+    let selected = &entries[0];
+    assert_eq!(
+        (selected.message.as_str(), selected.includes_untracked),
+        ("selected work", false)
+    );
+
+    // Save the remaining files so the selected stash can be applied to a clean worktree.
+    let remaining = f
+        .stash_action(json!({ "kind": "save", "message": "remaining work", "includeUntracked": true, "paths": [] }))
+        .await;
+    succeeded(&remaining);
+    succeeded(
+        &f.stash_action(json!({ "kind": "apply", "stashId": selected.commit_id }))
+            .await,
+    );
+    let staged = repository.git(&["diff", "--cached", "--", "a.txt"]).await;
+    assert!(staged.contains("+a staged"), "{staged}");
+    let unstaged = repository.git(&["diff", "--", "a.txt"]).await;
+    assert!(unstaged.contains("+a staged and unstaged"), "{unstaged}");
+    let listed = f.stashes().await;
+    assert!(listed.iter().any(|entry| entry.commit_id == selected.commit_id));
+}
+
+#[tokio::test]
+async fn does_not_delete_a_stash_when_pop_cannot_apply_to_a_dirty_worktree() {
+    let f = Fixture::stash().await;
+    f.repository.write("a.txt", "saved\n");
+    succeeded(&f.save_all("conflicting pop").await);
+    let entry = f.stashes().await.remove(0);
+    f.repository.write("a.txt", "local\n");
+    let popped = f
+        .stash_action(json!({ "kind": "pop", "stashId": entry.commit_id }))
+        .await;
+    assert_eq!(
+        (popped.status, popped.failure_reason, popped.message.as_str()),
+        (
+            OperationStatus::Failed,
+            Some(FailureReason::LocalChanges),
+            "Tracked files have local changes. Save or commit them before applying a stash."
+        )
+    );
+    let listed = f.stashes().await;
+    assert!(listed.iter().any(|candidate| candidate.commit_id == entry.commit_id));
+}
+
+/// The stash half of "inspects and exports commit, stash, and selected working patches", then a
+/// pop and a drop of what was inspected.
+#[tokio::test]
+async fn inspects_pops_and_drops_a_stash() {
+    let f = Fixture::stash().await;
+    f.repository.write("a.txt", "working\n");
+    succeeded(&f.save_all("export me").await);
+    let entry = f.stashes().await.remove(0);
+    let request = json!({ "id": f.id, "stashId": entry.commit_id });
+    let details = f.call(REPOSITORY_GET_STASH_DETAILS, request).await.unwrap();
+    assert_eq!(
+        (&details["state"], &details["entry"]["message"]),
+        (&json!("text"), &json!("export me"))
+    );
+    assert!(details["content"].as_str().unwrap().contains("working"));
+
+    let popped = f
+        .stash_action(json!({ "kind": "pop", "stashId": entry.commit_id }))
+        .await;
+    succeeded(&popped);
+    assert_eq!(popped.message, "Applied and deleted stash@{0}.");
+    assert_eq!(f.repository.read("a.txt"), "working\n");
+    assert!(f.stashes().await.is_empty());
+
+    // What is gone can neither be inspected nor deleted.
+    let gone = json!({ "id": f.id, "stashId": entry.commit_id });
+    refused(
+        f.call(REPOSITORY_GET_STASH_DETAILS, gone).await,
+        ErrorCode::OperationFailed,
+        "That stash is no longer available. Refresh the stash list and try again.",
+    );
+    let dropped = f
+        .stash_action(json!({ "kind": "drop", "stashId": entry.commit_id }))
+        .await;
+    assert_eq!(
+        (dropped.status, dropped.failure_reason, dropped.message.as_str()),
+        (
+            OperationStatus::Failed,
+            Some(FailureReason::NotFound),
+            "That stash no longer exists. Refresh the stash list."
+        )
+    );
+
+    succeeded(&f.save_all("drop me").await);
+    let entry = f.stashes().await.remove(0);
+    let dropped = f
+        .stash_action(json!({ "kind": "drop", "stashId": entry.commit_id }))
+        .await;
+    succeeded(&dropped);
+    assert_eq!(
+        (dropped.command.as_str(), dropped.message.as_str()),
+        ("git stash drop \"stash@{0}\"", "Deleted stash@{0}.")
+    );
+    assert!(f.stashes().await.is_empty());
+    assert_eq!(f.repository.read("a.txt"), "a base\n");
+}
+
+// p06-workflows.test.ts
+
+#[tokio::test]
+async fn refuses_an_unborn_stash_before_stage_new_files_can_alter_the_index() {
+    let f = Fixture::workflow().await;
+    let repository = &f.repository;
+    repository.git(&["checkout", "--orphan", "unborn"]).await;
+    repository.git(&["rm", "--cached", "-r", "."]).await;
+    let status = repository.git(&["status", "--porcelain"]).await;
+    let result = f
+        .stash_action(json!({
+            "kind": "save",
+            "message": "",
+            "stageNewFiles": true,
+            "includeUntracked": false,
+            "paths": [],
+        }))
+        .await;
+    assert_eq!(
+        (result.status, result.message.as_str()),
+        (
+            OperationStatus::Failed,
+            "Create the first commit before saving a stash."
+        )
+    );
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, status);
+    assert_eq!(repository.git(&["ls-files"]).await, "");
+}
+
+#[tokio::test]
+async fn stashes_one_hunk_keeps_other_changes_and_restores_its_staging_distinction() {
+    for area in ["staged", "unstaged"] {
+        let f = Fixture::workflow().await;
+        let repository = &f.repository;
+        let base: String = (0..30).map(|line| format!("line {line}\n")).collect();
+        repository.write("value.txt", &base);
+        repository.git(&["commit", "--quiet", "-am", "Lines"]).await;
+        let changed = base
+            .replace("line 2\n", "selected\n")
+            .replace("line 22\n", "remaining\n");
+        repository.write("value.txt", &changed);
+        if area == "staged" {
+            repository.git(&["add", "value.txt"]).await;
+        }
+        repository.write("unrelated.txt", "staged separately\n");
+        repository.git(&["add", "unrelated.txt"]).await;
+        let diff = f.diff(area, "value.txt").await;
+        let result = f
+            .stash_action(json!({
+                "kind": "save-selection",
+                "target": Fixture::target(area, "value.txt"),
+                "selection": { "kind": "hunk", "hunk": 0 },
+                "snapshot": diff.snapshot,
+                "message": "Just the first hunk",
+            }))
+            .await;
+        succeeded(&result);
+        assert_eq!(
+            (result.title.as_str(), result.command.as_str(), result.message.as_str()),
+            (
+                "Save selected changes as stash",
+                "git stash store",
+                "Saved the selected changes as a stash."
+            )
+        );
+        assert_eq!(repository.read("value.txt"), base.replace("line 22\n", "remaining\n"));
+        assert_eq!(repository.git(&["show", ":unrelated.txt"]).await, "staged separately");
+        let stash = f.stashes().await.remove(0);
+        let saved = repository
+            .git(&["stash", "show", "--name-only", &stash.commit_id])
+            .await;
+        assert_eq!(saved, "value.txt");
+        // Commit the unselected work, then inspect the native stash's selected patch and index parent.
+        repository.git(&["add", "--all"]).await;
+        repository.git(&["commit", "--quiet", "-m", "Remaining work"]).await;
+        succeeded(
+            &f.stash_action(json!({ "kind": "apply", "stashId": stash.commit_id }))
+                .await,
+        );
+        assert_eq!(repository.read("value.txt"), changed);
+        let staged = repository.git(&["diff", "--cached", "--name-only"]).await;
+        assert_eq!(staged, if area == "staged" { "value.txt" } else { "" });
+    }
+}
+
+#[tokio::test]
+async fn stashes_only_selected_lines_and_rejects_a_stale_line_selection() {
+    let f = Fixture::workflow().await;
+    let repository = &f.repository;
+    repository.write("value.txt", "selected\n");
+    let diff = f.diff("unstaged", "value.txt").await;
+    let lines: Vec<&str> = diff.content.split('\n').collect();
+    let offset = lines.iter().position(|line| line.starts_with("@@")).unwrap() + 1;
+    let added = lines.iter().position(|line| *line == "+selected").unwrap() - offset;
+    let mut request = json!({
+        "kind": "save-selection",
+        "message": "Only the added line",
+        "target": Fixture::target("unstaged", "value.txt"),
+        "snapshot": diff.snapshot,
+        "selection": { "kind": "lines", "hunk": 0, "lineIndexes": [added] },
+    });
+    repository.write("value.txt", "different\n");
+    let stale = f.stash_action(request.clone()).await;
+    assert_eq!(
+        (stale.status, stale.message.as_str()),
+        (
+            OperationStatus::Failed,
+            "The file changed after its diff was read. Refresh the changes and try again."
+        )
+    );
+    assert!(f.stashes().await.is_empty());
+    repository.write("value.txt", "selected\n");
+    request["snapshot"] = json!(f.diff("unstaged", "value.txt").await.snapshot);
+    succeeded(&f.stash_action(request).await);
+    assert_eq!(
+        repository.git(&["show", "refs/stash:value.txt"]).await,
+        "base\nselected"
+    );
+    assert_eq!(repository.read("value.txt"), "");
+    assert_eq!(repository.git(&["show", ":value.txt"]).await, "base");
+}
+
+#[tokio::test]
+async fn uses_literal_file_selections_and_keeps_unrelated_staged_changes_outside_a_selected_stash() {
+    let f = Fixture::workflow().await;
+    let repository = &f.repository;
+    repository.write("a[1].txt", "literal base\n");
+    repository.write("a1.txt", "other base\n");
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["commit", "--quiet", "-m", "Paths"]).await;
+    repository.write("a[1].txt", "selected\n");
+    repository.git(&["add", "--", "a[1].txt"]).await;
+    repository.write("a1.txt", "keep unstaged\n");
+    repository.write("unrelated.txt", "keep staged\n");
+    repository.git(&["add", "unrelated.txt"]).await;
+    let result = f
+        .stash_action(json!({
+            "kind": "save",
+            "message": "Literal path",
+            "includeUntracked": false,
+            "paths": ["a[1].txt"],
+        }))
+        .await;
+    succeeded(&result);
+    assert_eq!(repository.git(&["stash", "show", "--name-only"]).await, "a[1].txt");
+    assert_eq!(
+        repository.git(&["show", "refs/stash^2:unrelated.txt"]).await,
+        "original"
+    );
+    assert_eq!(repository.git(&["show", ":unrelated.txt"]).await, "keep staged");
+    assert_eq!(repository.read("a1.txt"), "keep unstaged\n");
+}

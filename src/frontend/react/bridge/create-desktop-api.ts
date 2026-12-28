@@ -1,10 +1,10 @@
 import type { z } from 'zod';
-import { statisticsLimits } from '../../common/ipc/statistics';
-import type { DesktopApi, Unsubscribe } from '../../common/ipc/api';
-import { events, requests } from '../../common/ipc/contracts';
-import type { RequestContract } from '../../common/ipc/contracts';
-import { failure, resultSchema } from '../../common/ipc/result';
-import type { IpcResult } from '../../common/ipc/result';
+import { statisticsLimits } from '../../../common/ipc/statistics';
+import type { DesktopApi, Unsubscribe } from '../../../common/ipc/api';
+import { events, requests } from '../../../common/ipc/contracts';
+import type { RequestContract } from '../../../common/ipc/contracts';
+import { failure, resultSchema } from '../../../common/ipc/result';
+import type { IpcResult } from '../../../common/ipc/result';
 
 type TransportListener = (event: unknown, payload: unknown) => void;
 

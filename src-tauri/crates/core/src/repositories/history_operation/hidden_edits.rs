@@ -1,0 +1,224 @@
+//! Edits that `git status` does not show.
+//!
+//! `git update-index --assume-unchanged` and `--skip-worktree` make Git ignore the working content
+//! of a tracked file. Status, stash and add then pass over an edit in it, so no confirmation
+//! mentions it and no Recovery copy contains it, while a command that rewrites the working tree
+//! can still replace it. Whatever discards files asks here first.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result};
+use crate::git::{GitRun, RunOptions};
+use crate::git_args;
+use crate::ipc::validate::is_object_id;
+
+/// A tracked file Git is told to ignore, whose working content is not that of the index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::repositories) struct HiddenEdit {
+    /// The path as `git ls-files -z` prints it, relative to the working tree.
+    pub path: String,
+    /// The skip-worktree mark is set, alone or together with assume-unchanged. A hard reset leaves
+    /// such a file alone when the index entry does not change; with assume-unchanged alone it
+    /// replaces the file even then. Git refuses to change the entry of a file with either mark
+    /// when the file is not as it was last checked out.
+    pub skip_worktree: bool,
+}
+
+struct Marked {
+    path: Vec<u8>,
+    skip_worktree: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, PartialEq)]
+enum Kind {
+    File,
+    /// The target of a symbolic link, as Git stores it.
+    Link(Vec<u8>),
+    /// A directory or a special file.
+    Other,
+}
+
+/// Finds the edited files among those marked assume-unchanged or skip-worktree.
+///
+/// `cwd` is the root of the working tree. Reads only. One pass over the index finds the marked
+/// files, usually none, and only their content is compared. A missing file is not an edit: it has
+/// nothing to lose, and a sparse checkout marks every file it leaves out. A changed mode alone is
+/// not reported either.
+///
+/// Fails when a limit of `options` is hit or a file cannot be read. The caller must then not
+/// discard anything.
+pub(in crate::repositories) async fn read_hidden_edits(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    options: RunOptions,
+) -> Result<Vec<HiddenEdit>> {
+    let listing = runner.run(&git_args!["ls-files", "-v", "-z"], options.clone()).await?;
+    let mut marked: Vec<(Vec<u8>, bool)> = Vec::new();
+    for record in listing.stdout.split(|byte| *byte == 0) {
+        // A lower-case letter is the assume-unchanged mark, `S` in either case skip-worktree.
+        if let [tag, b' ', path @ ..] = record {
+            let skip_worktree = tag.eq_ignore_ascii_case(&b'S');
+            if skip_worktree || tag.is_ascii_lowercase() {
+                marked.push((path.to_vec(), skip_worktree));
+            }
+        }
+    }
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = cwd.to_owned();
+    let present = tokio::task::spawn_blocking(move || present_files(&root, marked))
+        .await
+        .map_err(|_| Error::internal("The marked files could not be inspected."))??;
+    if present.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut names = Vec::new();
+    for file in &present {
+        names.push(b':');
+        names.extend_from_slice(&file.path);
+        names.push(0);
+    }
+    let indexed = lines(
+        runner,
+        git_args!["cat-file", "--batch-check=%(objectname) %(objecttype)", "-z"],
+        options.clone().stdin(names),
+        present.len(),
+    )
+    .await?;
+
+    let mut edited = vec![false; present.len()];
+    let mut files = Vec::new();
+    for (index, (file, entry)) in present.iter().zip(&indexed).enumerate() {
+        // The index entry of a submodule is a commit, usually one this repository does not have.
+        let Some(blob) = entry.strip_suffix(" blob").filter(|id| is_object_id(id)) else {
+            continue;
+        };
+        match &file.kind {
+            Kind::File => files.push((index, blob)),
+            Kind::Link(target) => {
+                let hashed = runner
+                    .run(
+                        &git_args!["hash-object", "--stdin"],
+                        options.clone().stdin(target.clone()),
+                    )
+                    .await?;
+                edited[index] = hashed.line() != blob;
+            }
+            Kind::Other => edited[index] = true,
+        }
+    }
+    // Git's own view of the content first, with line endings and filters applied. A file that
+    // differs there may still hold the stored bytes themselves.
+    for filters in [true, false] {
+        if files.is_empty() {
+            break;
+        }
+        let mut args = git_args!["hash-object", "--stdin-paths"];
+        if !filters {
+            args.insert(1, "--no-filters".to_owned());
+        }
+        let paths: Vec<u8> = files
+            .iter()
+            .flat_map(|(index, _)| quoted(&present[*index].path))
+            .collect();
+        let hashes = lines(runner, args, options.clone().stdin(paths), files.len()).await?;
+        files = files
+            .into_iter()
+            .zip(hashes)
+            .filter(|((_, blob), hash)| hash != blob)
+            .map(|(file, _)| file)
+            .collect();
+    }
+    for (index, _) in files {
+        edited[index] = true;
+    }
+    Ok(present
+        .into_iter()
+        .zip(edited)
+        .filter(|(_, edited)| *edited)
+        .map(|(file, _)| HiddenEdit {
+            path: String::from_utf8_lossy(&file.path).into_owned(),
+            skip_worktree: file.skip_worktree,
+        })
+        .collect())
+}
+
+/// Runs a command that prints one line for each of `count` inputs.
+async fn lines(runner: &dyn GitRun, args: Vec<String>, options: RunOptions, count: usize) -> Result<Vec<String>> {
+    let output = runner.run(&args, options).await?.text();
+    let lines: Vec<String> = output.lines().map(str::to_owned).collect();
+    if lines.len() == count {
+        Ok(lines)
+    } else {
+        Err(Error::internal("Git answered for a different number of files."))
+    }
+}
+
+fn present_files(root: &Path, marked: Vec<(Vec<u8>, bool)>) -> Result<Vec<Marked>> {
+    let mut present = Vec::new();
+    for (path, skip_worktree) in marked {
+        let full = root.join(native(&path));
+        let details = match std::fs::symlink_metadata(&full) {
+            Ok(details) => details,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let kind = if details.is_file() {
+            Kind::File
+        } else if details.is_symlink() {
+            Kind::Link(link_bytes(&std::fs::read_link(&full)?))
+        } else {
+            Kind::Other
+        };
+        present.push(Marked {
+            path,
+            skip_worktree,
+            kind,
+        });
+    }
+    Ok(present)
+}
+
+#[cfg(unix)]
+fn native(path: &[u8]) -> PathBuf {
+    PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path))
+}
+
+#[cfg(unix)]
+fn link_bytes(target: &Path) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()).to_vec()
+}
+
+#[cfg(not(unix))]
+fn native(path: &[u8]) -> PathBuf {
+    PathBuf::from(String::from_utf8_lossy(path).into_owned())
+}
+
+#[cfg(not(unix))]
+fn link_bytes(target: &Path) -> Vec<u8> {
+    target.to_string_lossy().replace('\\', "/").into_bytes()
+}
+
+/// A path as one line for `--stdin-paths`, in Git's own quoting so that any name fits.
+fn quoted(path: &[u8]) -> Vec<u8> {
+    let mut line = vec![b'"'];
+    for &byte in path {
+        if matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\' {
+            line.push(byte);
+        } else {
+            line.extend_from_slice(format!("\\{byte:03o}").as_bytes());
+        }
+    }
+    line.extend_from_slice(b"\"\n");
+    line
+}

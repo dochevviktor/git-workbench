@@ -1,0 +1,61 @@
+//! Git semantics, one module per area. Every function takes the runner and paths it works on;
+//! none of them knows about windows, sessions or IPC.
+
+pub mod gitflow_journal;
+pub mod integration_preview;
+pub mod interactive_rebase_artifacts;
+pub mod rebase_sequence_editor;
+pub mod stash_application;
+pub mod topology_paths;
+pub mod working_snapshot;
+pub mod working_tree;
+
+pub mod network;
+pub mod push_preview;
+pub mod remote;
+
+pub mod file_history;
+pub mod patch;
+
+pub mod pending_operation;
+pub mod raw_changes;
+
+pub mod additional_image_formats;
+pub mod diff;
+pub mod image_diff;
+pub mod lfs;
+pub mod lfs_management;
+pub mod lfs_payload;
+pub mod revision;
+
+pub mod history;
+pub mod stash;
+
+pub mod submodule;
+
+pub mod worktree;
+
+pub mod settings;
+pub mod statistics;
+
+pub mod bisect;
+pub mod commit;
+pub mod signing;
+
+pub mod conflict;
+
+pub mod recovery;
+
+pub mod reference;
+
+pub mod partial_stash;
+pub mod staging;
+
+pub mod lean_branching;
+pub mod merge_rebase;
+
+pub mod history_operation;
+
+pub mod interactive_rebase;
+
+pub mod gitflow;

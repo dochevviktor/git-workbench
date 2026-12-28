@@ -7,9 +7,11 @@ const commands: Record<string, string[]> = {
   install: ['ci'],
   capabilities: ['run', 'test:capabilities'],
   check: ['run', 'check'],
-  // CI checks types in `check` and bundles once before packaging. Local build/package retain
-  // their prerequisite checks; the workflow still requires every validation step for uploads.
-  build: ['run', 'build:bundle'],
+  'rust-lint': ['run', 'lint:rust'],
+  'rust-test': ['run', 'test:rust'],
+  // CI checks types in `check`. Local build/package retain their prerequisite checks; the workflow
+  // still requires every validation job for a release. The Electron bundle is for the desktop steps.
+  build: ['run', 'build:electron'],
   package: ['run', 'package:bundle'],
   sandbox: ['scripts/ci-sandbox.ts'],
   desktop: ['node_modules/playwright/cli.js', 'test'],

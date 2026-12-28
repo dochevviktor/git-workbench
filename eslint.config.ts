@@ -14,6 +14,8 @@ export default tseslint.config(
       'coverage/**',
       'test-results/**',
       'playwright-report/**',
+      'src-tauri/target/**',
+      'src-tauri/gen/**',
     ],
   },
   js.configs.recommended,
@@ -43,6 +45,19 @@ export default tseslint.config(
   },
   {
     files: ['src/common/**/*.ts', 'src/frontend/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['electron', ...builtinModules.filter((name) => !name.startsWith('node:'))],
+          // The Tauri API is reached through the bridge alone; everything else uses `window.desktop`.
+          patterns: ['node:*', '**/backend/**', '@tauri-apps/**'],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/frontend/react/bridge/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',

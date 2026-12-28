@@ -133,7 +133,8 @@ export function SubmoduleActionDialog({
   readonly onClose: () => void;
 }) {
   const [recursive, setRecursive] = useRequestPreference('submodule.recursive');
-  const [forcePreference, setForce] = useRequestPreference('submodule.force');
+  // Forcing discards the submodule's local work, so it is chosen for each removal, never remembered.
+  const [forcePreference, setForce] = useState(false);
   const { kind, submodule } = request;
   const remove = kind === 'remove';
   const force = remove && forcePreference;

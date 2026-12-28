@@ -1,0 +1,655 @@
+//! Starts the user's editor, diff tool, merge tool or terminal on a repository, a file, the two
+//! sides of a change or a conflict.
+//!
+//! The tool never works on Git's own data. Versions that only exist in the object database, and
+//! the sides of a conflict, are written to a temporary directory of their own, which is removed
+//! when the run has ended, however it ended. An editor on a working file is the one exception: it
+//! is given the file itself. A merge tool works on a copy of the conflicted file; what it leaves
+//! there is returned as a draft for review, and nothing is written to the working tree or staged.
+//!
+//! The tool is a saved definition named by ID and revision, never a program taken from the
+//! request. It runs without a shell, in the repository, as the operation of the caller: its output
+//! reaches the operation, and cancelling the operation stops it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::commands::service::{run_custom_command, CustomPreview, CustomVariables};
+use crate::dto::{OperationResult, RepositorySummary};
+use crate::error::{Error, Result};
+use crate::git::{GitRun, RunOptions, SharedRunner};
+use crate::git_args;
+use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, Validate, Validation};
+use crate::operations::{OperationHandle, OperationOutcome};
+use crate::repositories::conflict::{
+    read_conflict_state, ConflictContext, RepositoryConflictContent, RepositoryConflictContentState,
+    RepositoryConflictKind,
+};
+use crate::repositories::raw_changes::{parse_raw_changes, RepositoryCommitChangeStatus};
+use crate::repositories::revision::{read_commit_changes, ReadRevisionInput};
+use crate::repositories::working_tree::{
+    read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeArea, RepositoryWorkingChangeStatus,
+};
+use crate::stores::custom_commands::CustomAction;
+use crate::stores::external_tools::{
+    expand_tool_arguments, ExternalTool, ExternalToolKind, ExternalToolSelection, ExternalToolStore,
+};
+use crate::stores::support::{basename, is_text};
+
+/// The largest blob or working file a tool is given, and the output limit of the Git reads.
+const LIMIT: u64 = 8 * 1024 * 1024;
+/// The largest merge result that is returned for review.
+const MERGE_OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
+const GIT_TIMEOUT_MS: u64 = 10_000;
+const LINE_LIMIT: u32 = 10_000_000;
+
+fn unavailable(message: &str) -> Error {
+    Error::unavailable(message)
+}
+
+/// The `path` of the external-tool schemas: 1 to 4,096 code points without NUL, relative, with
+/// `/` as the only separator and no empty, `.` or `..` segment.
+fn is_tool_path(value: &str) -> bool {
+    !value.is_empty()
+        && is_text(value, 4096)
+        && !value.starts_with('/')
+        && !value.contains('\\')
+        && !value
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+}
+
+fn default_line() -> u32 {
+    1
+}
+
+/// The side of the working tree a diff tool is shown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalWorkingArea {
+    Staged,
+    #[default]
+    Unstaged,
+    Untracked,
+}
+
+impl ExternalWorkingArea {
+    fn area(self) -> RepositoryWorkingChangeArea {
+        match self {
+            ExternalWorkingArea::Staged => RepositoryWorkingChangeArea::Staged,
+            ExternalWorkingArea::Unstaged => RepositoryWorkingChangeArea::Unstaged,
+            ExternalWorkingArea::Untracked => RepositoryWorkingChangeArea::Untracked,
+        }
+    }
+}
+
+/// `externalTargetSchema`: what a tool is started on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ExternalTarget {
+    /// The repository folder, for a terminal.
+    Repository {},
+    /// A file of the working tree, for an editor, or its change in one area, for a diff tool.
+    Working {
+        path: String,
+        #[serde(default)]
+        area: ExternalWorkingArea,
+        #[serde(default = "default_line")]
+        line: u32,
+    },
+    /// A file as a commit has it, for an editor, or as the commit changed it, for a diff tool.
+    Revision {
+        path: String,
+        commit_id: String,
+        #[serde(default = "default_line")]
+        line: u32,
+    },
+    /// A conflicted file in the state the caller last read, for a merge tool.
+    Conflict { path: String, snapshot: String },
+}
+
+impl ExternalTarget {
+    fn path(&self) -> Option<&str> {
+        match self {
+            ExternalTarget::Repository {} => None,
+            ExternalTarget::Working { path, .. }
+            | ExternalTarget::Revision { path, .. }
+            | ExternalTarget::Conflict { path, .. } => Some(path),
+        }
+    }
+
+    fn line(&self) -> u32 {
+        match self {
+            ExternalTarget::Working { line, .. } | ExternalTarget::Revision { line, .. } => *line,
+            ExternalTarget::Repository {} | ExternalTarget::Conflict { .. } => 1,
+        }
+    }
+}
+
+impl Validate for ExternalTarget {
+    fn validate(&self) -> Validation {
+        if let Some(path) = self.path() {
+            check(is_tool_path(path), "tool target path")?;
+        }
+        match self {
+            ExternalTarget::Repository {} => Ok(()),
+            ExternalTarget::Working { line, .. } => check((1..=LINE_LIMIT).contains(line), "tool target line"),
+            ExternalTarget::Revision { commit_id, line, .. } => {
+                check(is_object_id(commit_id), "tool target commit")?;
+                check((1..=LINE_LIMIT).contains(line), "tool target line")
+            }
+            ExternalTarget::Conflict { snapshot, .. } => check(is_snapshot(snapshot), "tool target snapshot"),
+        }
+    }
+}
+
+/// `externalToolRunSchema`: a saved tool, as the caller last saw it, and what to start it on. The
+/// request names the tool; it never carries a program or arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalToolRun {
+    pub repository_id: String,
+    pub tool: ExternalToolSelection,
+    pub target: ExternalTarget,
+}
+
+impl Validate for ExternalToolRun {
+    fn validate(&self) -> Validation {
+        check(is_repository_id(&self.repository_id), "repository id")?;
+        self.tool.validate()?;
+        self.target.validate()
+    }
+}
+
+/// `externalMergeDraftSchema`: what a merge tool left, for review in the conflict editor. It is
+/// the value of the operation result of kind `external-merge`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalMergeDraft {
+    pub path: String,
+    /// The conflict state the tool was started from.
+    pub snapshot: String,
+    pub content: String,
+}
+
+/// Opens what is at `path` itself for reading: a link is not followed and a pipe does not block.
+async fn open_in_place(path: &Path) -> std::io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32);
+    options.open(path).await
+}
+
+/// Reads a regular file of at most `max` bytes, without following a link at its place.
+async fn regular_bytes(path: &Path, max: u64) -> Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let file = open_in_place(path).await?;
+    let details = file.metadata().await?;
+    if !details.is_file() || details.len() > max {
+        return Err(unavailable("External tools support regular files up to 8 MiB."));
+    }
+    // The size is taken from what was read: the file may have grown since it was looked at.
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes).await?;
+    if bytes.len() as u64 > max {
+        return Err(unavailable("The tool file exceeds the supported size."));
+    }
+    Ok(bytes)
+}
+
+/// The place of a repository path in the working tree, provided no part of it is a symbolic link
+/// and it is a regular file a tool can be given.
+async fn working_path(root: &str, path: &str) -> Result<PathBuf> {
+    let mut current = PathBuf::from(root);
+    for part in path.split('/') {
+        current.push(part);
+        if tokio::fs::symlink_metadata(&current).await?.file_type().is_symlink() {
+            return Err(unavailable("External tools do not follow repository symlinks."));
+        }
+    }
+    regular_bytes(&current, LIMIT).await?;
+    Ok(current)
+}
+
+fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The single entry `git ls-tree -z` printed for a path, when it is a regular file: its mode, its
+/// object ID and its name.
+fn regular_tree_entry(listing: &str) -> Option<(&str, &str, &str)> {
+    let record = listing.strip_suffix('\0')?;
+    let (header, path) = record.split_once('\t')?;
+    let (mode, rest) = header.split_once(' ')?;
+    let object_id = rest.strip_prefix("blob ")?;
+    let is_hex = |value: &str| value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    ((mode == "100644" || mode == "100755")
+        && (40..=64).contains(&object_id.len())
+        && is_hex(object_id)
+        && !path.is_empty()
+        && !path.contains('\0'))
+    .then_some((mode, object_id, path))
+}
+
+/// The temporary directory of one run and the values its files give the tool's arguments.
+struct Materialized<'a> {
+    directory: &'a Path,
+    /// The name every copy gets inside the folder of its side.
+    name: &'a str,
+    values: Vec<(&'static str, String)>,
+}
+
+impl Materialized<'_> {
+    /// Writes one side as `<directory>/<key>/<name>`, readable and writable by the user only.
+    async fn write(&mut self, key: &'static str, bytes: &[u8]) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let folder = self.directory.join(key);
+        tokio::fs::create_dir(&folder).await?;
+        let file = folder.join(self.name);
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut output = options.open(&file).await?;
+        output.write_all(bytes).await?;
+        output.flush().await?;
+        self.set(key, path_text(&file));
+        Ok(())
+    }
+
+    fn set(&mut self, key: &'static str, value: String) {
+        match self.values.iter_mut().find(|(name, _)| *name == key) {
+            Some(entry) => entry.1 = value,
+            None => self.values.push((key, value)),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// Starts saved external tools.
+pub struct ExternalToolService {
+    store: Arc<ExternalToolStore>,
+    git: SharedRunner,
+}
+
+impl ExternalToolService {
+    pub fn new(store: Arc<ExternalToolStore>, git: SharedRunner) -> Self {
+        Self { store, git }
+    }
+
+    /// The saved tools, for the list, save and remove requests.
+    pub fn store(&self) -> &Arc<ExternalToolStore> {
+        &self.store
+    }
+
+    /// Runs the selected tool on the target, to its end, as the operation behind `handle`.
+    ///
+    /// Fails before anything is started when the tool's definition changed since the caller saw
+    /// it, when the tool does not fit the target, when its program is missing, and when the
+    /// target is not (or no longer) what a tool can be given. A tool that was started gives an
+    /// outcome that says how it ended. For a merge tool that exited with status 0, the outcome
+    /// carries its output as an `external-merge` result; nothing is written or staged here.
+    ///
+    /// The temporary directory is removed before this returns, in every case. A directory that
+    /// cannot be removed is an error, also after a tool that completed.
+    pub async fn run(
+        &self,
+        summary: &RepositorySummary,
+        request: &ExternalToolRun,
+        handle: &OperationHandle,
+    ) -> Result<OperationOutcome> {
+        let tools = self.store.list().await?;
+        let tool = self.store.matching(&tools, &request.tool)?;
+        let target = &request.target;
+        let supported = match tool.kind {
+            ExternalToolKind::Terminal => matches!(target, ExternalTarget::Repository {}),
+            ExternalToolKind::Merge => matches!(target, ExternalTarget::Conflict { .. }),
+            ExternalToolKind::Editor | ExternalToolKind::Diff => {
+                matches!(target, ExternalTarget::Revision { .. } | ExternalTarget::Working { .. })
+            }
+        };
+        if !supported {
+            return Err(unavailable("This tool does not support the selected target."));
+        }
+        if !is_executable_file(&tool.executable).await {
+            return Err(unavailable(
+                "The configured tool is missing or not executable. Update External Tools settings.",
+            ));
+        }
+        // Only the user may enter the directory; dropping it removes it, should this run be
+        // dropped before it has removed the directory itself.
+        let directory = tempfile::Builder::new()
+            .prefix("git-workbench-tool-")
+            .tempdir_in(std::env::temp_dir())?;
+        let outcome = self.run_in(directory.path(), summary, tool, target, handle).await;
+        match directory.close() {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => outcome,
+        }
+    }
+
+    /// The Git reads of a run: bounded, stopped with the operation, and never fetching an object
+    /// a partial clone does not have.
+    fn options(&self, summary: &RepositorySummary, handle: &OperationHandle) -> RunOptions {
+        RunOptions::new(&summary.path)
+            .timeout_ms(GIT_TIMEOUT_MS)
+            .max_output_bytes(LIMIT as usize)
+            .cancel(Some(handle.cancel.clone()))
+            .env("GIT_NO_LAZY_FETCH", "1")
+    }
+
+    /// The content of a blob of a regular file, or nothing for a side that does not exist.
+    async fn blob(&self, options: &RunOptions, id: Option<&str>, mode: Option<&str>) -> Result<Vec<u8>> {
+        let Some(id) = id else {
+            return Ok(Vec::new());
+        };
+        if !matches!(mode, Some("100644" | "100755")) {
+            return Err(unavailable(
+                "Symlinks and submodules are not external-tool file targets.",
+            ));
+        }
+        let git: &dyn GitRun = &*self.git;
+        let reported = git.run(&git_args!["cat-file", "-s", id], options.clone()).await?.text();
+        let reported = reported.trim();
+        // An empty answer counts as zero, as it does for the conversion this replaces.
+        let size = if reported.is_empty() {
+            Some(0)
+        } else {
+            reported.parse::<u64>().ok()
+        };
+        if !size.is_some_and(|size| size <= LIMIT) {
+            return Err(unavailable("External tools support blobs up to 8 MiB."));
+        }
+        Ok(git
+            .run(&git_args!["cat-file", "blob", id], options.clone())
+            .await?
+            .stdout)
+    }
+
+    async fn run_in(
+        &self,
+        directory: &Path,
+        summary: &RepositorySummary,
+        tool: &ExternalTool,
+        target: &ExternalTarget,
+        handle: &OperationHandle,
+    ) -> Result<OperationOutcome> {
+        let git: &dyn GitRun = &*self.git;
+        let options = self.options(summary, handle);
+        let mut files = Materialized {
+            directory,
+            name: target.path().map(basename).unwrap_or("content"),
+            values: vec![("REPO", summary.path.clone()), ("LINE", target.line().to_string())],
+        };
+        match target {
+            ExternalTarget::Repository {} => {}
+            ExternalTarget::Revision { path, commit_id, .. } => {
+                let changes = read_commit_changes(
+                    git,
+                    ReadRevisionInput {
+                        repository_id: summary.id.clone(),
+                        cwd: PathBuf::from(&summary.path),
+                        commit_id: commit_id.clone(),
+                    },
+                )
+                .await?;
+                let change = changes.changes.iter().find(|entry| entry.path == *path);
+                if tool.kind == ExternalToolKind::Diff {
+                    let Some(change) = change else {
+                        return Err(unavailable("Select a changed file for an external diff."));
+                    };
+                    let old = self
+                        .blob(&options, change.old_object_id.as_deref(), change.old_mode.as_deref())
+                        .await?;
+                    files.write("REMOTE", &old).await?;
+                    let new = self
+                        .blob(&options, change.new_object_id.as_deref(), change.new_mode.as_deref())
+                        .await?;
+                    files.write("LOCAL", &new).await?;
+                } else {
+                    let listing = git
+                        .run(
+                            &git_args![
+                                "--literal-pathspecs",
+                                "ls-tree",
+                                "-z",
+                                commit_id.as_str(),
+                                "--",
+                                path.as_str()
+                            ],
+                            options.clone(),
+                        )
+                        .await?
+                        .text();
+                    let Some((mode, object_id, _)) =
+                        regular_tree_entry(&listing).filter(|(_, _, listed)| *listed == path.as_str())
+                    else {
+                        return Err(unavailable(
+                            "That revision does not contain a regular file at this path.",
+                        ));
+                    };
+                    let content = self.blob(&options, Some(object_id), Some(mode)).await?;
+                    files.write("LOCAL", &content).await?;
+                }
+            }
+            ExternalTarget::Working { path, area, .. } => {
+                let Some(worktree) = summary.worktree_path.as_deref() else {
+                    return Err(unavailable("This tool requires a working tree."));
+                };
+                let listing = git
+                    .run(
+                        &git_args![
+                            "--literal-pathspecs",
+                            "ls-files",
+                            "--cached",
+                            "--others",
+                            "--exclude-standard",
+                            "-z",
+                            "--",
+                            path.as_str()
+                        ],
+                        options.clone(),
+                    )
+                    .await?
+                    .text();
+                if !listing.split('\0').any(|listed| listed == path.as_str()) {
+                    return Err(unavailable("The selected file is no longer available."));
+                }
+                if tool.kind == ExternalToolKind::Editor {
+                    // An editor is given the working file itself: what it saves is the user's edit.
+                    files.set("LOCAL", path_text(&working_path(worktree, path).await?));
+                } else {
+                    let state = read_working_changes(
+                        git,
+                        ReadWorkingChangesInput::new(summary.id.clone(), worktree).untracked(true),
+                    )
+                    .await?;
+                    let Some(selected) = state
+                        .area(area.area())
+                        .iter()
+                        .find(|entry| entry.path == *path && entry.status != RepositoryWorkingChangeStatus::Unmerged)
+                    else {
+                        return Err(unavailable(
+                            "This file changed or is conflicted. Refresh Local Changes or use the conflict editor.",
+                        ));
+                    };
+                    let mut args = git_args![
+                        "--literal-pathspecs",
+                        "diff",
+                        "--raw",
+                        "--no-abbrev",
+                        "-z",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "--find-renames",
+                    ];
+                    if *area == ExternalWorkingArea::Staged {
+                        args.push("--cached".to_owned());
+                    }
+                    args.push("--".to_owned());
+                    args.push(path.clone());
+                    if let Some(previous) = &selected.previous_path {
+                        args.push(previous.clone());
+                    }
+                    let changes = parse_raw_changes(&git.run(&args, options.clone()).await?.stdout)?;
+                    let change = changes.iter().find(|entry| entry.path == *path);
+                    if change.is_none() && *area != ExternalWorkingArea::Untracked {
+                        return Err(unavailable(
+                            "This file has no changes on the selected side. Refresh Local Changes.",
+                        ));
+                    }
+                    let old = self
+                        .blob(
+                            &options,
+                            change.and_then(|change| change.old_object_id.as_deref()),
+                            change.and_then(|change| change.old_mode.as_deref()),
+                        )
+                        .await?;
+                    files.write("REMOTE", &old).await?;
+                    let new = if *area == ExternalWorkingArea::Staged {
+                        self.blob(
+                            &options,
+                            change.and_then(|change| change.new_object_id.as_deref()),
+                            change.and_then(|change| change.new_mode.as_deref()),
+                        )
+                        .await?
+                    } else if change.is_some_and(|change| change.status == RepositoryCommitChangeStatus::Deleted) {
+                        Vec::new()
+                    } else {
+                        regular_bytes(&working_path(worktree, path).await?, LIMIT).await?
+                    };
+                    files.write("LOCAL", &new).await?;
+                }
+            }
+            ExternalTarget::Conflict { path, snapshot } => {
+                let state = read_conflict_state(
+                    git,
+                    &ConflictContext {
+                        repository_id: &summary.id,
+                        cwd: Path::new(&summary.path),
+                        git_dir: Path::new(&summary.git_dir),
+                    },
+                    Some(path),
+                )
+                .await?;
+                if state.snapshot != *snapshot {
+                    return Err(Error::stale_snapshot(
+                        "The conflict changed. Refresh the conflict editor.",
+                    ));
+                }
+                let readable =
+                    |content: &RepositoryConflictContent| content.state == RepositoryConflictContentState::Text;
+                let file = state.selected.as_ref().filter(|file| {
+                    file.kind == RepositoryConflictKind::Text
+                        && readable(&file.result)
+                        && [
+                            (&file.stages.base, &file.base),
+                            (&file.stages.ours, &file.ours),
+                            (&file.stages.theirs, &file.theirs),
+                        ]
+                        .iter()
+                        .all(|&(stage, content)| stage.object_id.is_none() || readable(content))
+                });
+                let Some(file) = file else {
+                    return Err(unavailable(
+                        "External merge review supports bounded text conflicts. Select a source version for binary or submodule entries.",
+                    ));
+                };
+                files.write("BASE", file.base.content.as_bytes()).await?;
+                files.write("LOCAL", file.ours.content.as_bytes()).await?;
+                files.write("REMOTE", file.theirs.content.as_bytes()).await?;
+                files.write("MERGED", file.result.content.as_bytes()).await?;
+            }
+        }
+        if handle.is_cancelled() {
+            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
+        }
+        let values: Vec<(&str, &str)> = files
+            .values
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
+        handle.set_command(&tool.name);
+        let outcome = run_custom_command(
+            &CustomPreview {
+                // The tool is waited for: its end is when its files go and its result is read.
+                wait_for_exit: None,
+                show_output: None,
+                token: uuid::Uuid::new_v4().to_string(),
+                name: tool.name.clone(),
+                cwd: summary.path.clone(),
+                action: CustomAction::Process {
+                    executable: tool.executable.clone(),
+                    args,
+                },
+                variables: CustomVariables::new(),
+            },
+            handle,
+            |_| async { Ok(()) },
+        )
+        .await?;
+        let ExternalTarget::Conflict { path, snapshot } = target else {
+            return Ok(outcome);
+        };
+        if !outcome.succeeded || handle.is_cancelled() {
+            return Ok(outcome);
+        }
+        let merged = files
+            .get("MERGED")
+            .ok_or_else(|| Error::internal("The merge result was not written for the tool."))?;
+        let bytes = regular_bytes(Path::new(merged), MERGE_OUTPUT_LIMIT).await?;
+        let content = String::from_utf8(bytes)
+            .ok()
+            .filter(|content| !content.contains('\0'))
+            .ok_or_else(|| unavailable("The merge tool returned unsupported non-UTF-8 or binary content."))?;
+        let draft = ExternalMergeDraft {
+            path: path.clone(),
+            snapshot: snapshot.clone(),
+            content,
+        };
+        Ok(OperationOutcome {
+            message: "Merge output is ready for review. Nothing has been written or staged.".to_owned(),
+            result: Some(OperationResult::new("external-merge", &draft)?),
+            ..outcome
+        })
+    }
+}
+
+/// Whether `executable` names a regular file the user may execute. Windows has no such
+/// permission: there every regular file counts.
+async fn is_executable_file(executable: &str) -> bool {
+    let path = PathBuf::from(executable);
+    tokio::task::spawn_blocking(move || {
+        if !std::fs::metadata(&path).is_ok_and(|details| details.is_file()) {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            rustix::fs::access(&path, rustix::fs::Access::EXEC_OK).is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests;

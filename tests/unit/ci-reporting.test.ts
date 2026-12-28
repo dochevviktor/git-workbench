@@ -36,7 +36,7 @@ it('preserves a failed child exit status and captures its diagnostics without in
 });
 
 it.each([
-  ['build', 'build:bundle', 0],
+  ['build', 'build:electron', 0],
   ['package', 'package:bundle', 7],
 ] as const)('records the %s bundle step without masking its exit status', async (step, script, exitCode) => {
   const root = await directory();

@@ -7,7 +7,7 @@ import { AiService } from '../../src/backend/ai/ai-service';
 import { OpenAiProvider } from '../../src/backend/ai/openai-provider';
 import { RepositoryService } from '../../src/backend/repositories/repository-service';
 import { aiPreviewRequestSchema, aiConfigureSchema } from '../../src/common/ipc/ai';
-import { createDesktopApi } from '../../src/backend/preload/create-desktop-api';
+import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
 import { requests } from '../../src/common/ipc/contracts';
 import { canInvokeInspector } from '../../src/backend/electron/commit-inspector-policy';
 

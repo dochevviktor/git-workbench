@@ -1,0 +1,7 @@
+# The application's only command. Every request names one of the contract's stable channels; the
+# shell authenticates the calling window and document before it reaches a handler.
+
+[[permission]]
+identifier = "allow-ipc"
+description = "Lets the application document send contract requests through the single `ipc` command."
+commands.allow = ["ipc"]

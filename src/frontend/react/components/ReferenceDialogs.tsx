@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { isOneOf, usePersistentState } from '../hooks/use-persistent-state';
-import { useRequestPreference } from '../hooks/use-request-preference';
+import { useLocalChangesPolicy, useRequestPreference } from '../hooks/use-request-preference';
 import { SignatureCheck, SigningControls } from './SigningControls';
 import type { ReactNode } from 'react';
 import type {
@@ -132,7 +132,7 @@ type DialogPropsWithTarget = ReferenceDialogProps & { readonly target: Reference
 type DialogPropsWithBranch = ReferenceDialogProps & { readonly branch: RepositoryBranch };
 
 function CheckoutBranchDialog({ branch, preview, failure, onSubmit, ...rest }: DialogPropsWithBranch) {
-  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
+  const [policy, setPolicy] = useLocalChangesPolicy();
   return (
     <DialogShell
       {...rest}
@@ -248,7 +248,7 @@ function tagNames(context: RepositoryReferenceContext | undefined): ReadonlySet<
 function NewBranchDialog({ target, context, failure, preview, ...rest }: DialogPropsWithTarget) {
   const [name, setName] = useState('');
   const [checkout, setCheckout] = useRequestPreference('branch.checkout');
-  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
+  const [policy, setPolicy] = useLocalChangesPolicy();
   const [track, setTrack] = useRequestPreference('branch.track');
   const taken = useMemo(() => branchNames(context), [context]);
   const warning = useNameWarning(name, 'branch', taken, failure);
@@ -435,7 +435,7 @@ function NewTagDialog({ target, context, failure, ...rest }: DialogPropsWithTarg
 }
 
 function CheckoutRemoteDialog({ target, context, failure, preview, ...rest }: DialogPropsWithTarget) {
-  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
+  const [policy, setPolicy] = useLocalChangesPolicy();
   const remotes = context?.remotes ?? [];
   const [name, setName] = useState(() => localBranchNameFor(target.label, remotes));
   const taken = useMemo(() => branchNames(context), [context]);
@@ -585,8 +585,9 @@ function UpstreamDialog({ branch, context, failure, ...rest }: DialogPropsWithBr
 }
 
 function DeleteBranchDialog({ branch, failure, context, ...rest }: DialogPropsWithBranch) {
-  const [forceChoice, setForce] = useRequestPreference('branch.deleteForce');
-  const [deleteUpstreamChoice, setDeleteUpstream] = useRequestPreference('branch.deleteUpstream');
+  // Deleting unmerged commits or a remote branch is chosen for each deletion, never remembered.
+  const [forceChoice, setForce] = useState(false);
+  const [deleteUpstreamChoice, setDeleteUpstream] = useState(false);
   const canDeleteUpstream = Boolean(
     branch.upstreamRemote &&
     branch.upstreamBranch &&
@@ -696,7 +697,7 @@ function DeleteReferencesDialog({
             : []),
       ),
   );
-  const [forceChoice, setForce] = useRequestPreference('branch.deleteForce');
+  const [forceChoice, setForce] = useState(false);
   const unmerged = candidates.some(
     (candidate) => selected.has(candidate.fullName) && 'merged' in candidate && !candidate.merged,
   );
@@ -786,7 +787,8 @@ function DeleteTagDialog({
   context,
   ...rest
 }: ReferenceDialogProps & { readonly tag: RepositoryTag }) {
-  const [deleteRemotesChoice, setDeleteRemotes] = useRequestPreference('tag.deleteRemotes');
+  // Deleting the tag from remotes is chosen for each deletion, never remembered.
+  const [deleteRemotesChoice, setDeleteRemotes] = useState(false);
   const deleteRemotes = deleteRemotesChoice && Boolean(context?.remotes.length);
   const [remoteNames, setRemoteNames] = useState<string[]>(context?.remotes ?? []);
   return (
@@ -957,7 +959,7 @@ function PushTagDialog({
 }
 
 function CheckoutDetachedDialog({ target, failure, preview, ...rest }: DialogPropsWithTarget) {
-  const [policy, setPolicy] = useRequestPreference('checkout.localChanges');
+  const [policy, setPolicy] = useLocalChangesPolicy();
   const commitId = target.startPoint.kind === 'commit' ? target.startPoint.commitId : '';
 
   return (

@@ -1,5 +1,6 @@
 import type { StatisticsLimitScale } from '../../../common/ipc/statistics';
 import { statisticsLimitScaleSchema } from '../../../common/ipc/statistics';
+import { useCallback, useState } from 'react';
 import { isOneOf, usePersistentState } from './use-persistent-state';
 
 interface Preference<Value> {
@@ -20,16 +21,21 @@ const choice = <Value extends string>(fallback: Value, values: readonly Value[])
   accept: isOneOf(values),
 });
 
-/** Form defaults shared by every repository/workspace in this application profile. */
+/**
+ * Form defaults shared by every repository/workspace in this application profile.
+ *
+ * An option that destroys work or overwrites a remote has no key here: forced branch, worktree and
+ * submodule removal, deleting an upstream branch or a tag on remotes, force push, and discarding
+ * local changes on checkout start off in every dialog. So does an option whose default is the menu
+ * action that opened the dialog (Apply versus Pop a stash, Push versus Force Push).
+ */
 export const requestPreferences = {
   'branch.checkout': boolean(false),
   'branch.track': boolean(true),
-  'checkout.localChanges': choice('keep', ['keep', 'stash', 'discard']),
-  'branch.deleteForce': boolean(false),
-  'branch.deleteUpstream': boolean(false),
+  // `discard` is offered by the dialogs but never stored: see useLocalChangesPolicy.
+  'checkout.localChanges': choice('keep', ['keep', 'stash']),
   'tag.push': boolean(false),
   'tag.signing': choice('inherit', ['inherit', 'gpg', 'unsigned']),
-  'tag.deleteRemotes': boolean(false),
   'commit.signing': choice('inherit', ['inherit', 'gpg', 'unsigned']),
   'pull.rebase': boolean(false),
   'pull.ffOnly': boolean(false),
@@ -38,7 +44,6 @@ export const requestPreferences = {
   'fetch.prune': boolean(true),
   // Null keeps the existing settings/entry-route default until the user chooses explicitly.
   'fetch.tags': optionalBoolean,
-  'push.withLease': optionalBoolean,
   'push.tags': boolean(false),
   'push.track': boolean(true),
   'push.multiple': boolean(false),
@@ -46,7 +51,6 @@ export const requestPreferences = {
   'merge.autostash': boolean(false),
   'rebase.autostash': boolean(false),
   'stash.stageNewFiles': boolean(false),
-  'stash.deleteAfterApply': optionalBoolean,
   'cherry-pick.commitChanges': boolean(true),
   'cherry-pick.appendOrigin': boolean(false),
   'cherry-pick.autostash': boolean(false),
@@ -57,8 +61,6 @@ export const requestPreferences = {
   'clone.protocol': choice('https', ['https', 'ssh']),
   'submodule.addRecursive': boolean(false),
   'submodule.recursive': boolean(false),
-  'submodule.force': boolean(false),
-  'worktree.force': boolean(false),
   'gitFlow.noFastForward': boolean(true),
   'gitFlow.mergeIntoDevelop': boolean(true),
   'gitFlow.keepBranch': boolean(false),
@@ -87,4 +89,25 @@ type RequestPreferenceValue<Key extends RequestPreferenceKey> = (typeof requestP
 export function useRequestPreference<Key extends RequestPreferenceKey>(key: Key) {
   const preference = requestPreferences[key] as Preference<RequestPreferenceValue<Key>>;
   return usePersistentState(`request.${key}`, preference.fallback, preference.accept);
+}
+
+export type LocalChangesPolicy = 'keep' | 'stash' | 'discard';
+
+/**
+ * The local-changes policy of the checkout dialogs. Keep and Stash are remembered like any other
+ * request preference. Discard throws uncommitted work away, so it holds only for the dialog in
+ * which it was chosen: the next dialog opens on the remembered safe choice again, and a `discard`
+ * left in storage by an earlier version is ignored.
+ */
+export function useLocalChangesPolicy(): readonly [LocalChangesPolicy, (policy: LocalChangesPolicy) => void] {
+  const [remembered, setRemembered] = useRequestPreference('checkout.localChanges');
+  const [discard, setDiscard] = useState(false);
+  const setPolicy = useCallback(
+    (policy: LocalChangesPolicy) => {
+      setDiscard(policy === 'discard');
+      if (policy !== 'discard') setRemembered(policy);
+    },
+    [setRemembered],
+  );
+  return [discard ? 'discard' : remembered, setPolicy];
 }

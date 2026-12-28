@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { WindowCommand, WindowState } from '../../../common/ipc/contracts';
+import { windowDragHandlers } from '../bridge/window-drag';
 import type { Platform } from '../lib/platform';
 import { isTextInputEvent } from '../lib/platform';
 import { CloseGlyph, MaximizeGlyph, MinimizeGlyph, RestoreGlyph } from './Icons';
@@ -175,9 +176,20 @@ export function TitleBar({ platform, title, menus, windowState, onWindowCommand 
   const classes = ['titlebar'];
   if (windowState && !windowState.focused) classes.push('inactive');
   if (mac) classes.push('mac');
+  // The bar moves the window and a double click maximizes it; the menu bar and the window controls
+  // are its children and stay clickable.
+  const drag = useMemo(
+    () => windowDragHandlers({ mac, toggleMaximize: () => onWindowCommand('toggle-maximize') }),
+    [mac, onWindowCommand],
+  );
 
   return (
-    <header className={classes.join(' ')} data-testid="titlebar">
+    <header
+      className={classes.join(' ')}
+      data-testid="titlebar"
+      onMouseDown={drag.onMouseDown}
+      onMouseUp={drag.onMouseUp}
+    >
       {!mac && <MenuBar menus={menus} platform={platform} />}
       <div className="titlebar-title">{title}</div>
       {!mac && (

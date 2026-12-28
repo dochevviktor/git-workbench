@@ -32,13 +32,22 @@ export function releaseRepository(
   return value;
 }
 
-export function installerNames(version: string): string[] {
+/** The release name of each package Tauri builds, and how to recognise the bundler's own file. */
+export function packageNames(version: string) {
   releaseVersion(version);
-  return [
-    `git-workbench-${version}-linux-x86_64.AppImage`,
-    `git-workbench-${version}-win-x64.exe`,
-    `git-workbench-${version}-mac-universal.dmg`,
-  ];
+  return {
+    appimage: { extension: '.AppImage', file: `git-workbench-${version}-linux-x86_64.AppImage` },
+    deb: { extension: '.deb', file: `git-workbench-${version}-linux-amd64.deb` },
+    rpm: { extension: '.rpm', file: `git-workbench-${version}-linux-x86_64.rpm` },
+    nsis: { extension: '.exe', file: `git-workbench-${version}-win-x64.exe` },
+    dmg: { extension: '.dmg', file: `git-workbench-${version}-mac-universal.dmg` },
+  };
+}
+
+/** What a release needs. No AppImage: it cannot start yet (`scripts/package-tauri.ts`). */
+export function installerNames(version: string): string[] {
+  const { deb, rpm, nsis, dmg } = packageNames(version);
+  return [deb, rpm, nsis, dmg].map(({ file }) => file);
 }
 
 export function releaseFiles(version: string): string[] {

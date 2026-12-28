@@ -1,0 +1,590 @@
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use super::*;
+use crate::error::{ErrorCode, GitCommandError};
+use crate::git::GitVersion;
+use crate::testing::contract::sample;
+use crate::testing::TempRepo;
+
+fn repository_id() -> String {
+    format!("repo-{}", "a".repeat(64))
+}
+
+/// Answers every command from a function and records the arguments.
+struct Scripted<F> {
+    answer: F,
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl<F> Scripted<F> {
+    fn new(answer: F) -> Self {
+        Self {
+            answer,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl<F: Fn(&[String]) -> Result<Vec<u8>> + Send + Sync> GitRun for Scripted<F> {
+    fn executable(&self) -> String {
+        "git".to_owned()
+    }
+
+    async fn run(&self, args: &[String], _options: RunOptions) -> Result<CommandResult> {
+        self.calls.lock().unwrap().push(args.to_vec());
+        (self.answer)(args).map(|stdout| CommandResult {
+            stdout,
+            ..CommandResult::default()
+        })
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        unreachable!("no service reads the version")
+    }
+}
+
+/// `main` with `a.txt` and `b.txt` committed as "base".
+async fn fixture() -> TempRepo {
+    let repository = TempRepo::init().await;
+    repository.write("a.txt", "a base\n");
+    repository.write("b.txt", "b base\n");
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["commit", "--quiet", "-m", "base"]).await;
+    repository
+}
+
+async fn stashes(repository: &TempRepo) -> Vec<RepositoryStashEntry> {
+    read_stashes(&*repository.runner, &repository.path).await.unwrap()
+}
+
+async fn details(repository: &TempRepo, stash_id: &str) -> Result<RepositoryStashDetails> {
+    read_stash_details(
+        &*repository.runner,
+        ReadStashDetailsInput {
+            repository_id: repository_id(),
+            cwd: repository.path.clone(),
+            stash_id: stash_id.to_owned(),
+        },
+    )
+    .await
+}
+
+async fn patch(repository: &TempRepo, target: RepositoryPatchTarget) -> Result<Vec<u8>> {
+    read_patch(
+        &*repository.runner,
+        ReadPatchInput {
+            repository_id: repository_id(),
+            cwd: repository.path.clone(),
+            target,
+        },
+    )
+    .await
+}
+
+fn working(paths: &[&str], include_untracked: bool) -> RepositoryPatchTarget {
+    RepositoryPatchTarget::Working {
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        include_untracked,
+        changes_snapshot: None,
+    }
+}
+
+fn commit(commit_id: &str, parent: Option<u8>) -> RepositoryPatchTarget {
+    RepositoryPatchTarget::Commit {
+        commit_id: commit_id.to_owned(),
+        parent,
+    }
+}
+
+fn contains(bytes: &[u8], text: &str) -> bool {
+    String::from_utf8_lossy(bytes).contains(text)
+}
+
+fn assert_not_found(error: &Error) {
+    assert!(error.downcast_ref::<StashNotFoundError>().is_some(), "{error:?}");
+}
+
+#[tokio::test]
+async fn inspects_and_exports_commit_stash_and_selected_working_patches() {
+    let repository = fixture().await;
+    repository.write("a.txt", "working\n");
+    assert!(contains(
+        &patch(&repository, working(&["a.txt"], true)).await.unwrap(),
+        "working"
+    ));
+
+    repository.git(&["stash", "push", "--quiet", "-m", "export me"]).await;
+    let entry = stashes(&repository).await.remove(0);
+    let details = details(&repository, &entry.commit_id).await.unwrap();
+    sample("repositoryStashDetailsSchema", &details);
+    assert_eq!(details.state, RepositoryStashDetailsState::Text);
+    assert_eq!(details.entry.message, "export me");
+    assert!(details.content.contains("working"));
+    assert_eq!(details.byte_length, Some(details.content.len() as u32));
+    assert_eq!(details.message, None);
+
+    let stash = RepositoryPatchTarget::Stash {
+        stash_id: entry.commit_id,
+    };
+    assert!(contains(&patch(&repository, stash).await.unwrap(), "working"));
+    let head = repository.head().await;
+    assert!(contains(
+        &patch(&repository, commit(&head, None)).await.unwrap(),
+        "Subject: [PATCH] base"
+    ));
+}
+
+#[tokio::test]
+async fn exports_the_exact_root_and_selected_merge_parent_and_refuses_an_ambiguous_or_invalid_parent() {
+    let repository = TempRepo::init().await;
+    let root = repository.commit_file("root.txt", "root\n", "Baseline").await;
+    let bytes = patch(&repository, commit(&root, None)).await.unwrap();
+    assert!(contains(&bytes, "Subject: [PATCH] Baseline"));
+    assert!(contains(&bytes, "new file mode"));
+    repository.git(&["checkout", "-qb", "side"]).await;
+    repository.commit_file("side.txt", "side\n", "Side").await;
+    repository.git(&["checkout", "-q", "main"]).await;
+    repository
+        .git(&["merge", "--quiet", "--no-ff", "-m", "Merge side", "side"])
+        .await;
+    let merge = repository.head().await;
+
+    for parent in [None, Some(0), Some(3)] {
+        let error = patch(&repository, commit(&merge, parent)).await.unwrap_err();
+        let expected = error.as_expected().unwrap();
+        assert_eq!(expected.code, ErrorCode::Unavailable);
+        assert_eq!(expected.message, "Choose a valid parent for the merge commit patch.");
+    }
+    for parent in [1, 2] {
+        let expected = repository
+            .try_git(&[
+                "diff",
+                "--no-ext-diff",
+                "--binary",
+                "--full-index",
+                "--find-renames",
+                &format!("{merge}^{parent}"),
+                &merge,
+                "--",
+            ])
+            .await
+            .unwrap()
+            .stdout;
+        assert_eq!(
+            patch(&repository, commit(&merge, Some(parent))).await.unwrap(),
+            expected
+        );
+    }
+    // An ordinary commit has a first parent but no second one.
+    let side = repository.git(&["rev-parse", "side"]).await;
+    assert!(contains(
+        &patch(&repository, commit(&side, Some(1))).await.unwrap(),
+        "+side"
+    ));
+    assert!(patch(&repository, commit(&side, Some(2)))
+        .await
+        .unwrap_err()
+        .is_expected());
+}
+
+#[tokio::test]
+async fn lists_stashes_newest_first_with_branch_message_date_and_untracked_parent() {
+    let repository = fixture().await;
+    assert!(stashes(&repository).await.is_empty());
+    let dated = async |args: &[&str], date: &str| {
+        let args: Vec<String> = args.iter().map(|value| (*value).to_owned()).collect();
+        let options = RunOptions::new(&repository.path)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date);
+        repository.runner.run(&args, options).await.unwrap();
+    };
+    repository.write("a.txt", "first stash\n");
+    dated(
+        &["stash", "push", "--quiet", "-m", "first: with colon"],
+        "2026-02-01T12:00:00+02:00",
+    )
+    .await;
+    repository.git(&["checkout", "--quiet", "--detach"]).await;
+    repository.write("untracked.txt", "second stash\n");
+    dated(
+        &["stash", "push", "--quiet", "--include-untracked"],
+        "2026-02-02T12:00:00+00:00",
+    )
+    .await;
+
+    let entries = stashes(&repository).await;
+    for entry in &entries {
+        sample("repositoryStashEntrySchema", entry);
+    }
+    let short = repository.git(&["rev-parse", "--short", "HEAD"]).await;
+    assert_eq!(
+        entries,
+        [
+            RepositoryStashEntry {
+                selector: "stash@{0}".to_owned(),
+                commit_id: repository.git(&["rev-parse", "stash@{0}"]).await,
+                message: format!("{short} base"),
+                branch: Some("(no branch)".to_owned()),
+                created_at: "2026-02-02T12:00:00.000Z".to_owned(),
+                includes_untracked: true,
+            },
+            RepositoryStashEntry {
+                selector: "stash@{1}".to_owned(),
+                commit_id: repository.git(&["rev-parse", "stash@{1}"]).await,
+                message: "first: with colon".to_owned(),
+                branch: Some("main".to_owned()),
+                created_at: "2026-02-01T10:00:00.000Z".to_owned(),
+                includes_untracked: false,
+            },
+        ]
+    );
+    // The older stash is found by its commit although its selector moved.
+    let details = details(&repository, &entries[1].commit_id).await.unwrap();
+    assert!(details.content.contains("+first stash"));
+}
+
+#[tokio::test]
+async fn lists_an_index_only_stash_with_new_files_as_two_parents() {
+    let repository = fixture().await;
+    repository.write("a.txt", "staged\n");
+    repository.write("new.txt", "new file\n");
+    repository.git(&["add", "--all"]).await;
+    repository.write("a.txt", "unstaged\n");
+    repository.git(&["stash", "push", "--quiet"]).await;
+    let entry = stashes(&repository).await.remove(0);
+    let parents = repository.git(&["show", "-s", "--format=%P", &entry.commit_id]).await;
+    assert_eq!(parents.split(' ').count(), 2);
+    assert!(!entry.includes_untracked);
+}
+
+#[test]
+fn separates_the_branch_from_the_message_as_the_original_expression_does() {
+    for (subject, branch, message) in [
+        ("On main: selected work", Some("main"), "selected work"),
+        (
+            "WIP on feature/x: 1234567 subject: with colon",
+            Some("feature/x"),
+            "1234567 subject: with colon",
+        ),
+        ("index on main: 1234567 base", Some("main"), "1234567 base"),
+        ("WIP on (no branch): 1234567 base", Some("(no branch)"), "1234567 base"),
+        ("On main:", Some("main"), ""),
+        ("On main: \u{feff}\u{a0} padded ", Some("main"), "padded "),
+        ("On : x", None, "On : x"),
+        ("On : x: y", Some(": x"), "y"),
+        ("On main", None, "On main"),
+        ("on main: x", None, "on main: x"),
+        ("On main: a\rb", None, "On main: a\rb"),
+        ("On main: a\u{2028}b: c", None, "On main: a\u{2028}b: c"),
+        ("On main:\u{2028}x", Some("main"), "x"),
+        ("renamed café", None, "renamed café"),
+    ] {
+        assert_eq!(parse_subject(subject), (branch, message), "{subject:?}");
+    }
+}
+
+fn line(selector: &str, id: &str, parents: &str, time: &str, subject: &str) -> String {
+    format!("{selector}\0{id}\0{parents}\0{time}\0{subject}")
+}
+
+#[test]
+fn accepts_blank_lines_and_crlf_and_refuses_records_that_are_not_exact() {
+    let id = "b".repeat(40);
+    let first = line("stash@{0}", &id, "p q r", "1700000000", "On main: x\r");
+    let second = line("stash@{12}", &"c".repeat(64), "", "0", "plain");
+    let entries = parse_stash_list(format!("\n{first}\r\n\r\n{second}\n").as_bytes()).unwrap();
+    assert_eq!(entries.len(), 2);
+    // Only one carriage return belongs to the line ending, and the other keeps the prefix whole.
+    assert_eq!(entries[0].message, "On main: x\r");
+    assert!(entries[0].includes_untracked);
+    assert_eq!(entries[0].created_at, "2023-11-14T22:13:20.000Z");
+    assert_eq!(entries[1].created_at, "1970-01-01T00:00:00.000Z");
+    assert!(!entries[1].includes_untracked);
+
+    let good = line("stash@{0}", &id, "", "1", "ok");
+    for bad in [
+        line("stash@{}", &id, "", "1", "x"),
+        line("stash@{2026-01-01}", &id, "", "1", "x"),
+        line("stash@{0}", "HEAD", "", "1", "x"),
+        line("stash@{0}", &id, "", "1", "x\0y"),
+        "stash@{0}".to_owned(),
+    ] {
+        let error = parse_stash_list(format!("{good}\n\n{bad}\n").as_bytes()).unwrap_err();
+        assert_eq!(error.to_string(), "Git returned an invalid stash record at index 1.");
+        assert!(!error.is_expected());
+    }
+}
+
+#[test]
+fn an_unusual_stash_is_cut_to_the_contract_and_never_hides_the_others() {
+    let id = "b".repeat(40);
+    let lines = [
+        line("stash@{0}", &id, "", "", "On main: no date"),
+        line("stash@{1}", &id, "", "99999999999999999999999", "On main: no such date"),
+        line("stash@{2}", &id, "", "253402300800", "On main: year 10000"),
+        line("stash@{3}", &id, "", "253402300799", &"m".repeat(16_385)),
+        line(
+            "stash@{4}",
+            &id,
+            "",
+            "1",
+            &format!("On {}: long branch", "b".repeat(4_097)),
+        ),
+        line("stash@{5}", &id, "", "1", ""),
+    ];
+    let entries = parse_stash_list(lines.join("\n").as_bytes()).unwrap();
+    for entry in &entries {
+        sample("repositoryStashEntrySchema", entry);
+    }
+    let dates: Vec<&str> = entries.iter().map(|entry| entry.created_at.as_str()).collect();
+    assert_eq!(dates[..3], ["1970-01-01T00:00:00.000Z"; 3]);
+    assert_eq!(dates[3], "9999-12-31T23:59:59.000Z");
+    assert_eq!(entries[3].message, "m".repeat(16_384));
+    assert_eq!(entries[4].branch.as_deref(), Some("b".repeat(4_096).as_str()));
+    assert_eq!((entries[5].message.as_str(), &entries[5].branch), ("", &None));
+}
+
+#[tokio::test]
+async fn lists_a_stash_stored_without_a_message_among_the_others() {
+    let repository = fixture().await;
+    repository.write("a.txt", "ordinary\n");
+    repository.git(&["stash", "push", "--quiet", "-m", "ordinary"]).await;
+    repository.write("a.txt", "work\n");
+    let created = repository.git(&["stash", "create"]).await;
+    repository.git(&["stash", "store", "-m", "", &created]).await;
+    let entries = stashes(&repository).await;
+    let listed: Vec<_> = entries.iter().map(|entry| entry.message.as_str()).collect();
+    assert_eq!(listed, ["", "ordinary"]);
+    assert_eq!(entries[0].commit_id, created);
+    sample("repositoryStashEntrySchema", &entries[0]);
+    let details = details(&repository, &created).await.unwrap();
+    assert!(details.content.contains("+work"));
+}
+
+#[tokio::test]
+async fn keeps_messages_with_other_bytes_and_control_characters() {
+    let repository = fixture().await;
+    repository.write("a.txt", "work\n");
+    let created = repository.git(&["stash", "create"]).await;
+    let log = repository.git_dir().join("logs/refs/stash");
+    repository
+        .git(&["stash", "store", "-m", "On main: placeholder", &created])
+        .await;
+    let written = std::fs::read(&log).unwrap();
+    let at = written.windows(11).position(|window| window == b"placeholder").unwrap();
+    let mut replaced = written[..at].to_vec();
+    replaced.extend_from_slice(b"caf\xe9 \x01\x1b[0m\x1f end\n");
+    std::fs::write(&log, replaced).unwrap();
+    let entry = stashes(&repository).await.remove(0);
+    assert_eq!(entry.message, "caf\u{fffd} \u{1}\u{1b}[0m\u{1f} end");
+    assert_eq!(entry.branch.as_deref(), Some("main"));
+}
+
+#[tokio::test]
+async fn details_report_an_unknown_an_empty_and_a_too_large_stash() {
+    let repository = fixture().await;
+    assert_not_found(&details(&repository, &"d".repeat(40)).await.unwrap_err());
+    assert_not_found(&details(&repository, "stash@{0}").await.unwrap_err());
+
+    let id = "e".repeat(40);
+    let list = line("stash@{3}", &id, "", "1", "On main: x");
+    let input = || ReadStashDetailsInput {
+        repository_id: repository_id(),
+        cwd: PathBuf::from("/repository"),
+        stash_id: id.clone(),
+    };
+    let empty = Scripted::new(|args: &[String]| {
+        Ok(if args[1] == "list" {
+            list.clone().into_bytes()
+        } else {
+            Vec::new()
+        })
+    });
+    let read = read_stash_details(&empty, input()).await.unwrap();
+    sample("repositoryStashDetailsSchema", &read);
+    assert_eq!(read.byte_length, Some(0));
+    assert_eq!(
+        read.message.as_deref(),
+        Some("This stash has no displayable file changes.")
+    );
+    assert_eq!(
+        empty.calls.lock().unwrap()[1],
+        [
+            "stash",
+            "show",
+            "--patch",
+            "--binary",
+            "--include-untracked",
+            "--no-color",
+            "--format=",
+            "stash@{3}"
+        ]
+    );
+
+    let large = Scripted::new(|args: &[String]| {
+        if args[1] == "list" {
+            Ok(list.clone().into_bytes())
+        } else {
+            Err(GitError::OutputLimit(OutputStream::Stdout).into())
+        }
+    });
+    let read = read_stash_details(&large, input()).await.unwrap();
+    sample("repositoryStashDetailsSchema", &read);
+    assert_eq!(read.state, RepositoryStashDetailsState::TooLarge);
+    assert_eq!((read.content.as_str(), read.byte_length), ("", None));
+    assert_eq!(
+        read.message.as_deref(),
+        Some("This stash is too large to display inline.")
+    );
+
+    // Decoded text can outgrow the limit the raw output met.
+    let inflated = Scripted::new(|args: &[String]| {
+        Ok(if args[1] == "list" {
+            list.clone().into_bytes()
+        } else {
+            vec![0xff; 3 * 1024 * 1024]
+        })
+    });
+    assert_eq!(read_stash_details(&inflated, input()).await.unwrap(), read);
+}
+
+#[tokio::test]
+async fn details_replace_bytes_that_are_not_utf8() {
+    let repository = fixture().await;
+    repository.write("a.txt", b"caf\xe9\n");
+    repository.git(&["stash", "push", "--quiet"]).await;
+    let entry = stashes(&repository).await.remove(0);
+    let read = details(&repository, &entry.commit_id).await.unwrap();
+    assert!(read.content.contains("+caf\u{fffd}"));
+    assert_eq!(read.byte_length, Some(read.content.len() as u32));
+    // The exported patch keeps them.
+    let stash = RepositoryPatchTarget::Stash {
+        stash_id: entry.commit_id,
+    };
+    let bytes = patch(&repository, stash).await.unwrap();
+    assert!(bytes.windows(5).any(|window| window == b"+caf\xe9"));
+}
+
+#[tokio::test]
+async fn refuses_patches_of_commits_and_stashes_that_do_not_exist() {
+    let repository = fixture().await;
+    let blob = repository.git(&["rev-parse", "HEAD:a.txt"]).await;
+    for id in ["f".repeat(40), blob, "HEAD".to_owned(), "--all".to_owned()] {
+        let error = patch(&repository, commit(&id, None)).await.unwrap_err();
+        assert!(error.downcast_ref::<PatchCommitNotFoundError>().is_some(), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "That commit is no longer available. Refresh the history and try again."
+        );
+        let stash = RepositoryPatchTarget::Stash { stash_id: id };
+        let error = patch(&repository, stash).await.unwrap_err();
+        assert_not_found(&error);
+        assert_eq!(
+            error.to_string(),
+            "That stash is no longer available. Refresh the stash list and try again."
+        );
+    }
+}
+
+#[tokio::test]
+async fn exports_staged_unstaged_renamed_and_untracked_paths_once_each() {
+    let repository = fixture().await;
+    repository.git(&["mv", "b.txt", "renamed.txt"]).await;
+    repository.write("a.txt", "a changed\n");
+    repository.write("new [1].txt", b"new\xff\n");
+    let bytes = patch(
+        &repository,
+        working(&["new [1].txt", "b.txt", "a.txt", "renamed.txt", "a.txt"], true),
+    )
+    .await
+    .unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    assert_eq!(text.matches("+a changed").count(), 1);
+    assert!(text.contains("rename from b.txt\nrename to renamed.txt"));
+    assert!(bytes.windows(5).any(|window| window == b"+new\xff"));
+    // Tracked changes come first, whatever the order of the selection.
+    assert!(text.find("a changed") < text.find("new [1].txt"));
+
+    let error = patch(&repository, working(&["new [1].txt"], false)).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "The selected patch includes untracked files, but untracked files were excluded."
+    );
+    let error = patch(&repository, working(&["a.txt", "missing.txt"], true))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "A selected working-tree path is no longer changed. Refresh and try again."
+    );
+}
+
+#[tokio::test]
+async fn exports_the_index_before_the_first_commit() {
+    let repository = TempRepo::init().await;
+    repository.write("first.txt", "first\n");
+    repository.git(&["add", "first.txt"]).await;
+    let bytes = patch(&repository, working(&["first.txt"], false)).await.unwrap();
+    assert!(contains(&bytes, "new file mode"));
+    assert!(contains(&bytes, "+first"));
+}
+
+#[tokio::test]
+async fn refuses_patches_over_the_export_limit() {
+    let limit = Scripted::new(|args: &[String]| match args[0].as_str() {
+        "format-patch" => Err(GitError::OutputLimit(OutputStream::Stdout).into()),
+        "show" => Ok(b"\n".to_vec()),
+        _ => Ok(Vec::new()),
+    });
+    let input = |target| ReadPatchInput {
+        repository_id: repository_id(),
+        cwd: PathBuf::from("/repository"),
+        target,
+    };
+    let error = read_patch(&limit, input(commit(&"a".repeat(40), None)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "The patch is too large to save safely.");
+    assert!(!error.is_expected());
+
+    // Each file fits, their sum does not. `--no-index` reports the difference with status 1.
+    let sum = Scripted::new(|args: &[String]| {
+        if args.iter().any(|argument| argument == "status") {
+            return Ok(b"? one\0? two\0".to_vec());
+        }
+        Err(GitError::Command(Box::new(GitCommandError {
+            args: args.to_vec(),
+            exit_code: Some(1),
+            signal: None,
+            stdout: vec![b'x'; 5 * 1024 * 1024],
+            stderr: String::new(),
+        }))
+        .into())
+    });
+    let single = read_patch(&sum, input(working(&["one"], true))).await.unwrap();
+    assert_eq!(single.len(), 5 * 1024 * 1024);
+    let error = read_patch(&sum, input(working(&["one", "two"], true)))
+        .await
+        .unwrap_err();
+    let expected = error.as_expected().unwrap();
+    assert_eq!(expected.code, ErrorCode::Unavailable);
+    assert_eq!(expected.message, "The patch exceeds the 8 MiB export limit.");
+}
+
+#[test]
+fn a_details_request_is_strict() {
+    let request = serde_json::json!({ "id": repository_id(), "stashId": "a".repeat(40) });
+    let parsed: RepositoryStashDetailsRequest = serde_json::from_value(request).unwrap();
+    assert!(parsed.validate().is_ok());
+    sample("repositoryStashDetailsRequestSchema", &parsed);
+    let selector = RepositoryStashDetailsRequest {
+        id: repository_id(),
+        stash_id: "stash@{0}".to_owned(),
+    };
+    assert!(selector.validate().is_err());
+    let extra = serde_json::json!({ "id": repository_id(), "stashId": "a".repeat(40), "args": [] });
+    assert!(serde_json::from_value::<RepositoryStashDetailsRequest>(extra).is_err());
+}

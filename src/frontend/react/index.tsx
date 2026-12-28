@@ -1,3 +1,5 @@
+// Installs `window.desktop` before any component module is evaluated.
+import './bridge/install-desktop-api';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './container/App';

@@ -54,12 +54,10 @@ export function AboutDialog({ info, gitInfo, onClose }: AboutDialogProps) {
               </dd>
             </>
           )}
-          <dt>Electron</dt>
-          <dd>{info?.versions.electron ?? 'Unknown'}</dd>
-          <dt>Chromium</dt>
-          <dd>{info?.versions.chrome ?? 'Unknown'}</dd>
-          <dt>Node.js</dt>
-          <dd>{info?.versions.node ?? 'Unknown'}</dd>
+          <dt>{info?.versions.shell.name ?? 'Tauri'}</dt>
+          <dd>{info?.versions.shell.version ?? 'Unknown'}</dd>
+          <dt>{info?.versions.webview.name ?? 'Web view'}</dt>
+          <dd>{info?.versions.webview.version ?? 'Unknown'}</dd>
         </dl>
         <div className="dialog-actions">
           <button

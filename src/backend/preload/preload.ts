@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import { createDesktopApi } from './create-desktop-api';
+import { createDesktopApi } from '../../frontend/react/bridge/create-desktop-api';
 
 contextBridge.exposeInMainWorld(
   'desktop',

@@ -285,8 +285,9 @@ function PushDialog({
   const [selected, setSelected] = useState<ReadonlySet<string>>(
     () => new Set(current ? [current.fullName] : []),
   );
-  const [leaseChoice, setWithLease] = useRequestPreference('push.withLease');
-  const withLease = leaseChoice ?? force;
+  // Overwriting the remote is decided by how this dialog was opened and by this push alone: a
+  // remembered value would force an ordinary Push, or defuse an explicit Force Push.
+  const [withLease, setWithLease] = useState(force);
   const [tags, setTags] = useRequestPreference('push.tags');
   const [track, setTrack] = useRequestPreference('push.track');
   const [multiple, setMultiple] = useRequestPreference('push.multiple');
