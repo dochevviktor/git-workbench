@@ -1,5 +1,29 @@
 # Fork catalogue alignment — 2026-09-20
 
+## Request-option persistence correction — 2026-12-29
+
+Deliberate adaptation, from a review of the 2026-10-25 retention policy below; not an observation
+of Fork. An option that destroys work or overwrites a remote is no longer remembered between
+dialogs: forced branch, worktree and submodule removal, deleting the upstream branch with a
+branch, deleting a tag on remotes, force push, and discarding local changes on checkout. Each
+starts off in every dialog. Discard holds only for the dialog in which it was chosen, and a
+`discard` left in storage by an earlier version is ignored. An option whose default is the menu
+action that opened the dialog (Apply against Pop for a stash, Push against Force Push) is not
+remembered either. Keep and Stash for local changes, and the other request options, are retained
+as before. The registry is `src/frontend/react/hooks/use-request-preference.ts`. Confidence in the
+captured merge-option retention is unchanged; whether Fork remembers these destructive options
+was not captured and stays unknown.
+
+## Tauri migration — 2026-12-29
+
+The move from Electron to a Tauri shell and a Rust backend changes no captured or public Fork
+behaviour on purpose and adds no parity claim. Platform differences that a user can meet are in
+the [defect and difference list](../reviews/tauri-migration-defects.md): among them, a custom
+command with "wait for exit" off now starts detached and reports "Started.", and quitting waits
+for a hosting token renewal that is under way. Linux follows the Windows 2.22.0.0 reference as
+before; the web view is now WebKitGTK, so pixel comparisons made with the Chromium build should be
+repeated before the next styling change. Windows and macOS builds of the new shell do not exist yet.
+
 ## Request-option persistence — 2026-10-25
 
 The [source record](fork-public-surface.md) separates the user's global retention policy from the

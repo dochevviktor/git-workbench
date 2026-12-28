@@ -1,5 +1,11 @@
 # Fork: captured and public feature surface
 
+Platform change — **2026-12-29**: the application moved from Electron to Tauri with a Rust backend.
+No feature family changes its coverage status because of it; the request-option policy below has a
+dated correction (destructive options are not remembered). See the
+[alignment record](fork-catalogue-alignment.md#tauri-migration--2026-12-29) and the
+[migration record](../reviews/tauri-migration.md).
+
 Request-option persistence — **2026-10-25**: the user requests application-profile defaults that
 remember the last explicit workflow choice across repositories, workspaces, windows and restart,
 including choices made before Cancel. Reset Branch must always reopen at Mixed. The relevant private

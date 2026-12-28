@@ -1,6 +1,7 @@
 # Git Workbench
 
-A Linux-first desktop Git client for Linux, Windows and macOS, built with Electron, React and TypeScript.
+A Linux-first desktop Git client built with Tauri, React and Rust. Linux is built and tested;
+Windows and macOS builds are configured but have not been built yet.
 
 ## Features
 
@@ -25,24 +26,28 @@ Git LFS and GnuPG are optional dependencies for LFS and signing.
 For packaged builds, check [GitHub Releases](https://github.com/dochevviktor/git-workbench/releases)
 or [CI build artifacts](https://github.com/dochevviktor/git-workbench/actions).
 
-| Platform                    | Package          | Install                                                                                      |
-| --------------------------- | ---------------- | -------------------------------------------------------------------------------------------- |
-| Linux x64                   | AppImage         | Make it executable and run it. Requires FUSE 2, or launch with `APPIMAGE_EXTRACT_AND_RUN=1`. |
-| Windows x64                 | NSIS `.exe`      | Run the installer.                                                                           |
-| macOS Intel / Apple Silicon | Universal `.dmg` | Open it and drag Git Workbench to Applications.                                              |
+| Platform    | Package | Install                                                                         |
+| ----------- | ------- | ------------------------------------------------------------------------------- |
+| Linux x64   | `.deb`  | `sudo apt install ./git-workbench-<version>-linux-amd64.deb`                    |
+| Linux x64   | `.rpm`  | `sudo dnf install ./git-workbench-<version>-linux-x86_64.rpm`                   |
+| Arch Linux  | recipe  | Extract `git-workbench-bin-<version>.tar.gz`, review `PKGBUILD`, `makepkg -si`. |
+| Windows x64 | NSIS    | Configured, not built yet.                                                      |
+| macOS       | `.dmg`  | Configured, not built yet.                                                      |
 
-Arch users can extract the release's `git-workbench-bin-<version>.tar.gz`, review `PKGBUILD`
-and run `makepkg -si`. The recipe is provided with releases; AUR publication is separate.
+The packages use the system's WebKitGTK 4.1 and need `bubblewrap` and `xdg-dbus-proxy` for the
+web view's sandbox; the package managers install them. The application has not been started on
+Ubuntu 24.04 or later yet, where unprivileged user namespaces are restricted. There is no AppImage
+at present: its bundled web view cannot start the sandbox. AUR publication is separate.
 
-Downloads include `SHA256SUMS`. Windows builds are unsigned; macOS builds use an ad-hoc signature
-without notarization, so OS trust warnings may appear. Updates are manual.
+Downloads include `SHA256SUMS`. Updates are manual.
 
 Open an existing repository, initialize one or clone a remote. Existing repositories open for browsing;
 choose **Trust Repository…** to enable working changes and network operations.
 
 ## Development and build
 
-Use **Node.js 24.13+ within the Node 24 line**, **npm 11+** and **Git 2.43+**.
+Use **Node.js 24.13+ within the Node 24 line**, **npm 11+**, **Rust 1.85+** with cargo, **Git 2.43+**
+and the [Tauri system dependencies](https://tauri.app/start/prerequisites/) (WebKitGTK 4.1 on Linux).
 
 ```sh
 git clone https://github.com/dochevviktor/git-workbench.git
@@ -51,27 +56,34 @@ npm ci
 npm run dev
 ```
 
-Development runs in an Electron window with React Fast Refresh and main/preload watch mode.
-On Windows, use `npm.cmd` if PowerShell blocks `npm.ps1`.
+Development runs the Tauri application against the vite development server with React Fast Refresh;
+the Rust backend is rebuilt when its sources change. On Windows, use `npm.cmd` if PowerShell blocks
+`npm.ps1`.
 
 ```sh
-npm run check        # Type checks, lint, formatting and unit/integration tests
-npm run build        # Compile the production application into out/
-npm start            # Run the built application
-npm run test:e2e     # Build and test the Electron application
-npm run package      # Build the host platform's installer into release/
-npm run package:dir  # Build an unpacked application into release/
-npm run test:package # Test the packaged application
+npm run check          # Type checks, lint, formatting and JavaScript-side tests
+npm run lint:rust      # cargo clippy for the workspace, warnings refused
+npm run test:rust      # cargo test for the workspace
+npm run build          # Type checks and the renderer bundle Tauri embeds (out/tauri)
+npm run test:e2e:tauri # Build a test build and run the end-to-end tests headless
+npm run package        # Build the host platform's packages into release/
+npm run package:dir    # Build the release binary without packaging it
+npm run test:package   # Check the built packages and start the application from each
 ```
 
-Build installers on their respective operating systems: Linux produces an AppImage, Windows an NSIS
-installer and macOS a universal DMG. Local packaging does not publish a release.
-`package.json` is the sole source of the application release version; `package-lock.json` pins
-dependencies and is not used for version checks.
+The backend and the shell are in `src-tauri/` (a core crate without a Tauri dependency, and the
+shell crate); the renderer is in `src/frontend/react`; the IPC contract both sides validate against
+is in `src/common/ipc`. Linux packaging produces a deb and an rpm; build installers on their
+respective operating systems. Local packaging does not publish a release. `package.json` is the
+sole source of the application release version.
 
-Linux desktop launches require a graphical session and Electron's system libraries. Development uses
-Wayland when available; Linux Electron tests run headlessly by default. Windows and macOS tests use
-native windows. Run `npm run test:capabilities` to inspect available test tools.
+The earlier Electron backend in `src/backend/` is kept as a reference until the remaining
+end-to-end tests are ported; `npm run test:e2e` still runs those against it. See the
+[migration record](docs/reviews/tauri-migration.md) for the state of the move and what is left, and
+the [list of known defects](docs/reviews/tauri-migration-defects.md).
+
+End-to-end tests run on a private headless desktop and never open a window on yours. Run
+`npm run test:capabilities` to inspect available test tools.
 
 See [contributor instructions](AGENTS.md) for local testing,
 [architecture](docs/architecture.md) for the code structure, and
@@ -82,8 +94,8 @@ Development progress lives in the [implementation plan](docs/implementation-plan
 ## Inspiration and credits
 
 With thanks to the developers of [Fork](https://fork.dev/) for the inspiration. Git Workbench began
-as an independent attempt to bring a Fork-like experience to Linux, using Electron's flexibility to
-support Windows and macOS as well.
+as an independent attempt to bring a Fork-like experience to Linux, with Windows and macOS as
+further targets.
 
 Fork screenshots served only as visual references during development. The application code and
 visual assets were authored independently: no Fork source code was used, decompiled or reverse

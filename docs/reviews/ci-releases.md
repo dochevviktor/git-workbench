@@ -1,5 +1,11 @@
 # Versioned CI installers — 2026-10-08
 
+Superseded in part, 2026-12-29: the packages are now built by Tauri's bundler. Linux produces a
+deb and an rpm (the Arch recipe repackages the deb); the AppImage is out of the release set;
+Windows and macOS installers are configured and have never been built; the workflow below has new
+jobs that have not run. The record below describes the Electron packages. See the
+[migration record](tauri-migration.md#packaging-and-release) for what is open.
+
 Scope: extend the existing three-OS validation with downloadable production builds and a generated
 Arch/AUR recipe. As of 2026-10-10, the release version comes only from `package.json`; version fields
 in `package-lock.json` are not checked. The lockfile still pins dependencies and supplies the manifest's

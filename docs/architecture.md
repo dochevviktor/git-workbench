@@ -1,5 +1,72 @@
 # Architecture and implementation decisions
 
+## Tauri shell and Rust backend (2026-12-29)
+
+The application is a Tauri 2 shell with a Rust backend. The React renderer, the zod contract in
+`src/common/ipc/` and every channel name are unchanged. The sections below this one were written
+for the Electron implementation: where they say "main" read the Rust backend, and where they say
+"preload" read the renderer bridge. The Electron code in `src/backend/` is a frozen reference until
+the remaining end-to-end tests are ported. State, evidence and remaining work are in the
+[migration record](reviews/tauri-migration.md); defects taken over from the original backend are
+in the [defect list](reviews/tauri-migration-defects.md).
+
+Why: Electron ships a browser and a Node runtime per installation (285 MiB installed against
+16 MiB), and the TypeScript backend started one Git process per file in several hot paths. The
+port batches those (staging 10,000 files takes 2 Git processes, not 101). Memory was not lower in
+the one measurement taken; see the record.
+
+Process model. One process hosts the window toolkit, the backend and the Git children; the system
+web view (WebKitGTK 4.1, WebView2, WKWebView) renders the page in its own processes. The same
+binary is Git's credential helper and the sequence editor of an interactive rebase: `main` decides
+that first, from its arguments, before anything graphical or the profile is touched.
+
+Two crates. `src-tauri/crates/core` has no Tauri dependency and forbids `unsafe`: Git execution and
+discovery, stores, repository services, hosting, AI, commands and tools, and `backend/`. The session
+core in `backend/` owns sessions and tabs, repository trust, the per-repository mutation queue,
+the operation registry, watchers and the lifecycle. Everything a repository can do is one of eight
+slices under `backend/slices/`, each with one `register` function and its own state as a backend
+extension with lifecycle hooks (tab closed, document reloaded, window closed, shutdown, settled).
+`src-tauri/src` is the shell: windows and their saved state, menus, native dialogs, the clipboard,
+the 12 channels about the desktop, and `connect.rs`, the one place that builds the backend. The
+backend sees the desktop only through the `Shell` trait, HTTP only through a transport trait, the
+credential store only through a key provider: the test doubles enter there.
+
+IPC. The renderer calls one Tauri command, `ipc(channel, payload)`. A router maps the 158 request
+channels to typed handlers; requests deserialize with unknown fields refused and are validated
+again in Rust with the contract's bounds (text limits count code points, as `z.string().max`
+does). The answer is the envelope `{ ok, value | error { code, message } }` with the 16 stable
+error codes. The 7 event channels are emitted to the owning window only. The bridge in
+`src/frontend/react/bridge/` validates requests and results with zod and rebuilds the
+`window.desktop` API the preload script used to expose, so no component changed its calls.
+Conformance is tested from both sides: Rust tests record accepted samples and
+`vitest.contract.config.ts` parses them with the contract; a routing test asserts that the backend
+leaves exactly the shell's channels unanswered.
+
+Boundary. The capability file lists the two window kinds and grants `ipc`, event listening and
+window dragging; no plugin command and no remote origin. `src-tauri/src/security.rs` honours a
+request only from a registered window that still shows the application document, refuses every
+other navigation, and applies the same test before delivering an event; inspector windows are
+refused the channels that are not theirs by the router's policy. The content security policy is
+in `tauri.conf.json`; the asset protocol is off. On Linux the application turns on WebKitGTK's
+bubblewrap and seccomp sandbox for the web processes at start-up (`WEBKIT_FORCE_SANDBOX=1`),
+because the 4.1 API leaves it off; nothing on the command line turns it off. Credentials stay in
+the backend: the renderer receives the contract's public shapes only, and Git asks the running
+application through the credential helper.
+
+Tests never touch the user's state. Core tests run Git in an isolated environment (own global
+configuration, own temporary directory), every backend built by the test harness reads the global
+Git settings through that environment, the credential store is a memory provider (the system store
+is constructed in one place, behind `not(feature = "e2e")`, and a source scan keeps it so), and
+HTTP is a fake transport. The end-to-end harness starts the real build on a private headless
+desktop with its own session bus; its control channel exists only with the cargo feature `e2e`,
+which a release build refuses to compile.
+
+Build. Vite builds the renderer into `out/tauri`; Tauri embeds it when the binary is built with
+its `custom-protocol` feature (a plain `cargo build` expects the development server). Tauri's
+bundler produces the deb and the rpm; the Arch recipe repackages the deb. The AppImage is not part
+of the release set: its bundled WebKit cannot start the sandbox helper. Windows (NSIS, WebView2
+bootstrapper) and macOS (dmg) are configured and have never been built.
+
 Request-option persistence (2026-10-25): the
 [typed registry](../src/frontend/react/hooks/use-request-preference.ts) reuses versioned renderer
 `localStorage` for application-profile workflow defaults. Primitive values are validated against
