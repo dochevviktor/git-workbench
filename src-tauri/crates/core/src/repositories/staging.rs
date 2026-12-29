@@ -484,7 +484,13 @@ async fn update_index(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> R
         // whatever the files contain by now.
         runner
             .run(
-                &git_args!["reset", "--quiet", "--pathspec-from-file=-", "--pathspec-file-nul"],
+                &git_args![
+                    "--literal-pathspecs",
+                    "reset",
+                    "--quiet",
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul"
+                ],
                 options,
             )
             .await?;

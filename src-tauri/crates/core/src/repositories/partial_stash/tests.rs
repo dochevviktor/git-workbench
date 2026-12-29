@@ -450,15 +450,16 @@ async fn uses_literal_file_selections_and_keeps_unrelated_staged_changes_outside
     ])
     .await;
     repository.write("a[1].txt", "selected\n");
-    repository.git(&["add", "--", "a[1].txt"]).await;
-    repository.write("a1.txt", "keep unstaged\n");
+    repository.write("a1.txt", "keep this staged too\n");
     repository.write("unrelated.txt", "keep staged\n");
-    repository.git(&["add", "unrelated.txt"]).await;
+    repository.git(&["add", "--all"]).await;
+    repository.write("a1.txt", "keep unstaged\n");
     let commit = stash_files(&repository, &["a[1].txt"], &[], false).await.unwrap();
     assert_eq!(repository.git(&["rev-parse", "refs/stash"]).await, commit);
     assert_eq!(repository.git(&["stash", "show", "--name-only"]).await, "a[1].txt");
     assert_eq!(show(&repository, "refs/stash^2:unrelated.txt").await, "original\n");
     assert_eq!(show(&repository, ":unrelated.txt").await, "keep staged\n");
+    assert_eq!(show(&repository, ":a1.txt").await, "keep this staged too\n");
     assert_eq!(repository.read("a1.txt"), "keep unstaged\n");
     assert_eq!(repository.read("a[1].txt"), "literal base\n");
 }

@@ -715,6 +715,21 @@ async fn unstages_several_files_in_one_action() {
 }
 
 #[tokio::test]
+async fn unstages_only_the_file_whose_name_reads_like_a_pattern() {
+    let repository = repository_with(&[("a[1].txt", "base\n"), ("a1.txt", "base\n")]).await;
+    repository.write("a[1].txt", "chosen\n");
+    repository.write("a1.txt", "staged\n");
+    repository.git(&["add", "--all"]).await;
+    // The staged text is nowhere else.
+    repository.write("a1.txt", "edited again\n");
+    apply(&repository, Unstage, &target(Staged, "a[1].txt"), None, FILE)
+        .await
+        .unwrap();
+    assert_eq!(repository.git(&["diff", "--cached", "--name-only"]).await, "a1.txt");
+    assert_eq!(show(&repository, ":a1.txt").await, "staged\n");
+}
+
+#[tokio::test]
 async fn refuses_a_selection_that_no_longer_matches_the_working_tree() {
     let repository = repository_with(&[("file.txt", "base\n")]).await;
     repository.write("present.txt", "present\n");

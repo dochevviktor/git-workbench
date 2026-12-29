@@ -387,6 +387,7 @@ pub async fn save_selected_file_stash(runner: &dyn GitRun, input: SelectedFileSt
         runner
             .run(
                 &git_args![
+                    "--literal-pathspecs",
                     "reset",
                     "--quiet",
                     "HEAD",
