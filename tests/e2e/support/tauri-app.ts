@@ -27,8 +27,6 @@ export interface TauriLaunchOptions {
   args?: readonly string[];
   /** Added to the environment of the private desktop. */
   env?: Record<string, string | undefined>;
-  /** Another binary than the application, such as the shell on its scripted backend. */
-  binary?: string;
   /** How long the first window and the control channel may take, in milliseconds. */
   timeout?: number;
 }
@@ -137,7 +135,7 @@ export class TauriApplication implements PageOwner {
   static async launch(run: TauriRun, options: TauriLaunchOptions): Promise<TauriApplication> {
     if (process.platform !== 'linux')
       throw new UnsupportedError('The Tauri end-to-end driver is implemented for Linux (WebKitWebDriver).');
-    const binary = options.binary ?? run.binary;
+    const { binary } = run;
     if (!existsSync(binary))
       throw new Error(
         `The application binary is missing: ${binary}. Run \`npm run test:e2e\`, which builds it.`,

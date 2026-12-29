@@ -33,7 +33,6 @@ mod windows;
 mod zoom;
 
 use app::{lock, log_failure, ShellApp, ShellParts};
-use backend::ShellBackend;
 use connect::BackendSeam;
 use ipc::IpcState;
 use profile::{Platform, Profile};
@@ -75,17 +74,8 @@ fn startup_failed(error: &dyn std::fmt::Display) -> ! {
     std::process::exit(1);
 }
 
-/// Runs the application with the backend `connect.rs` connects.
+/// Runs the application.
 pub fn run() {
-    run_with(connect::connect_backend);
-}
-
-/// Runs the application with the backend `connect` returns. [`run`] is this with the real
-/// connection; a harness can pass a scripted backend to exercise the shell alone.
-pub fn run_with<C>(connect: C)
-where
-    C: FnOnce(BackendSeam<'_>) -> Arc<dyn ShellBackend> + Send + 'static,
-{
     // Before anything that could start a thread or a web process.
     security::enforce_web_process_sandbox();
     #[cfg(feature = "e2e")]
@@ -143,7 +133,7 @@ where
             let backend = {
                 let runtime = tauri::async_runtime::handle();
                 let _context = runtime.inner().enter();
-                connect(BackendSeam {
+                connect::connect_backend(BackendSeam {
                     profile_directory: profile.directory(),
                     shell: Arc::clone(&desktop) as SharedShell,
                     router: &mut router,

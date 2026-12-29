@@ -83,7 +83,6 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut sources = Vec::new();
         rust_sources(&root.join("src"), &mut sources);
-        rust_sources(&root.join("examples"), &mut sources);
         assert!(sources.len() > 15, "the shell's sources were not found");
 
         let system_store = ["os_backed", "OsKeyProvider"];

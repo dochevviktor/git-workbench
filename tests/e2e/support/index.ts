@@ -42,13 +42,6 @@ export function tauriBinary(): string {
   return process.env.GW_E2E_TAURI_BINARY ?? join(repository, 'src-tauri/target/e2e/debug/git-workbench');
 }
 
-/** The shell on its scripted backend (`src-tauri/examples/shell-harness.rs`), for shell-only cases. */
-export function shellHarnessBinary(): string {
-  return (
-    process.env.GW_E2E_SHELL_HARNESS ?? join(repository, 'src-tauri/target/e2e/debug/examples/shell-harness')
-  );
-}
-
 /**
  * The desktop around the application, as a test scripts and inspects it: native dialogs, what was
  * handed to the system, the clipboard, the windows. Under Tauri this is the control channel of the
@@ -83,8 +76,6 @@ export interface LaunchOptions {
    * working store without a key.
    */
   credentialStore?: { key?: string; failure?: 'unreachable' | 'denied' | 'invalid-key' };
-  /** Tauri only: another binary than the application, such as {@link shellHarnessBinary}. */
-  binary?: string;
 }
 
 export interface Application {
@@ -328,7 +319,7 @@ export function launchSecondInstance(options: LaunchOptions & { cwd?: string }):
   const run = tauriRun(state);
   const started = run.group.start(
     `second-launch-${Date.now()}`,
-    options.binary ?? run.binary,
+    run.binary,
     [`--user-data-dir=${options.profile}`, ...(options.args ?? [])],
     privateEnvironment(run.desktop.display, run.desktop.bus, options.env ?? {}),
     options.cwd,

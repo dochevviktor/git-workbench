@@ -154,7 +154,7 @@ fn refuse_to_start(reason: &str) -> ! {
 
 /// Says that this is a test build and takes the control variables out of the environment, so
 /// that no program the application starts (Git, a hook, a terminal) inherits them. Called first
-/// in `run_with`, while the process has one thread.
+/// in `run`, while the process has one thread.
 pub fn announce() {
     eprintln!(
         "{MARKER}: this build contains the end-to-end test control channel. Native dialogs, opening \
