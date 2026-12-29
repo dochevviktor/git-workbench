@@ -187,7 +187,7 @@ async fn run_action(
                     keep_branch: *keep_branch,
                 };
                 match plan_finish(runner, input, before, &finish).await? {
-                    Ok(journal) if !can_be_read_back(&input.context.git_dir, &journal).await? => Err(Refusal::new(
+                    Ok(journal) if !journal.fits_when_completed()? => Err(Refusal::new(
                         Reason::Other,
                         "The tag message is too long to be saved with this finish. Shorten it and try again.",
                     )),
@@ -463,24 +463,6 @@ async fn plan_finish(
         next: 0,
         tagged: false,
     }))
-}
-
-/// Whether the journal can be read back in its longest form, with every result filled in. A finish
-/// whose journal its own reader refuses could be neither continued nor stopped. The question is put
-/// to the reader itself, on a copy outside the journal's place, so an unreadable one never stands
-/// there.
-async fn can_be_read_back(git_dir: &Path, journal: &GitFlowJournal) -> Result<bool> {
-    let mut completed = journal.clone();
-    for target in &mut completed.targets {
-        target.result = Some(target.before.clone());
-    }
-    let directory = tempfile::Builder::new()
-        .prefix("git-workbench-gitflow-")
-        .tempdir_in(git_dir)?;
-    write_git_flow_journal(directory.path(), &completed).await?;
-    let readable = read_git_flow_journal(directory.path()).await.is_ok();
-    directory.close()?;
-    Ok(readable)
 }
 
 /// Runs the steps of a finish that are not done yet, from whatever state the last attempt left.

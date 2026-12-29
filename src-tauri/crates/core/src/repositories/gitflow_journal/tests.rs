@@ -439,3 +439,27 @@ fn contract_types_serialize_as_the_schemas_expect() {
         "an optional field is absent or a string, never null"
     );
 }
+
+/// The answer is the reader's own, for the journal as it will be when every result is in it.
+#[tokio::test]
+async fn a_journal_fits_when_its_reader_accepts_it_completed() {
+    let directory = temporary_directory("git-workbench-gitflow-");
+    let mut completed = release();
+    completed.targets[1].result = Some("e".repeat(64));
+    completed.tag_message.clear();
+    write_git_flow_journal(directory.path(), &completed).await.unwrap();
+    let size = std::fs::metadata(journal_path(directory.path())).unwrap().len();
+    // A control character takes six bytes, so the limit is reached before the message's own.
+    let room = 256 * 1024 - usize::try_from(size).unwrap();
+    for (extra, fits) in [(0, true), (1, false)] {
+        let text = "\u{1}".repeat(room / 6) + &"x".repeat(room % 6 + extra);
+        completed.tag_message = text;
+        let mut started = completed.clone();
+        for target in &mut started.targets {
+            target.result = None;
+        }
+        assert_eq!(started.fits_when_completed().unwrap(), fits);
+        write_git_flow_journal(directory.path(), &completed).await.unwrap();
+        assert_eq!(read_git_flow_journal(directory.path()).await.is_ok(), fits);
+    }
+}

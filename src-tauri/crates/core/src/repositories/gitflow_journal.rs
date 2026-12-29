@@ -208,6 +208,20 @@ impl From<&GitFlowJournal> for Document {
     }
 }
 
+impl GitFlowJournal {
+    /// Whether the journal can still be read back in its longest form, with every result filled in.
+    /// A finish whose journal its own reader refuses could be neither continued nor stopped, so this
+    /// is asked before the first one is written.
+    pub fn fits_when_completed(&self) -> Result<bool> {
+        let mut completed = self.clone();
+        for target in &mut completed.targets {
+            target.result = Some(target.before.clone());
+        }
+        let contents = serde_json::to_vec(&Document::from(&completed))?;
+        Ok(contents.len() as u64 <= JOURNAL_SIZE_LIMIT)
+    }
+}
+
 /// Reads the journal of the finish in progress. `Ok(None)` means there is none.
 ///
 /// A journal that exists but cannot be trusted (not a regular file, larger than 256 KiB, not the
