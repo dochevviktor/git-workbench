@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::file_history_failure;
 use crate::backend::{Backend, Session};
 use crate::chosen_file::write_chosen_file;
 use crate::error::{Error, Result};
@@ -85,7 +86,12 @@ pub(super) async fn save_revision_file(
         path: request.path,
         scope: None,
     };
-    let bytes = read_historical_file(backend.runner().as_ref(), input).await?;
+    let bytes = read_historical_file(backend.runner().as_ref(), input)
+        .await
+        .map_err(|error| {
+            let fallback = "Git could not read that version of the file. It may not be in the selected commit.";
+            file_history_failure(error, fallback)
+        })?;
     let protected = protected_directories(&session);
     let target = tokio::task::spawn_blocking(move || resolved_target(&destination, &protected))
         .await

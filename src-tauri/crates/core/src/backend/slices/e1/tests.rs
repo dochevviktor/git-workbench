@@ -363,6 +363,41 @@ async fn saves_exact_historical_bytes_outside_the_checkout_and_refuses_linked_de
     assert!(!sibling("closed").exists());
 }
 
+#[tokio::test]
+async fn says_why_an_old_version_of_a_file_cannot_be_saved() {
+    let f = Fixture::new().await;
+    let commit = f
+        .repository
+        .commit_file("dir/large.bin", vec![b'x'; 8 * 1024 * 1024 + 1], "large")
+        .await;
+    let target = f.repository.sibling("export.dat");
+    for (commit, path, message) in [
+        (
+            "0".repeat(commit.len()),
+            "file.txt",
+            "That historical revision is no longer available.",
+        ),
+        (commit.clone(), "dir", "The selected path is not a file."),
+        (
+            commit.clone(),
+            "dir/large.bin",
+            "Historical Save As supports files up to 8 MiB.",
+        ),
+        (
+            commit,
+            "missing.txt",
+            "Git could not read that version of the file. It may not be in the selected commit.",
+        ),
+    ] {
+        refused(
+            f.save(&commit, path, &target).await,
+            ErrorCode::OperationFailed,
+            message,
+        );
+        assert!(!target.exists());
+    }
+}
+
 // repository-service.test.ts, p14-performance.test.ts, review-regressions.test.ts
 
 #[tokio::test]
