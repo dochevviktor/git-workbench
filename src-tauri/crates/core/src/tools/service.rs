@@ -37,7 +37,7 @@ use crate::repositories::conflict::{
 };
 use crate::repositories::pending_operation::ConflictRequestError;
 use crate::repositories::raw_changes::{parse_raw_changes, RepositoryCommitChangeStatus};
-use crate::repositories::revision::{read_commit_changes, ReadRevisionInput};
+use crate::repositories::revision::{ensure_commit, read_commit_change};
 use crate::repositories::working_tree::{
     read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeArea, RepositoryWorkingChangeStatus,
 };
@@ -549,18 +549,9 @@ impl ExternalToolService {
         match target {
             ExternalTarget::Repository {} => {}
             ExternalTarget::Revision { path, commit_id, .. } => {
-                let changes = read_commit_changes(
-                    git,
-                    ReadRevisionInput {
-                        repository_id: summary.id.clone(),
-                        cwd: PathBuf::from(&summary.path),
-                        commit_id: commit_id.clone(),
-                    },
-                )
-                .await?;
-                let change = changes.changes.iter().find(|entry| entry.path == *path);
+                let cwd = Path::new(&summary.path);
                 if tool.kind == ExternalToolKind::Diff {
-                    let Some(change) = change else {
+                    let Some(change) = read_commit_change(git, cwd, commit_id, path).await? else {
                         return Err(unavailable("Select a changed file for an external diff."));
                     };
                     let old = self
@@ -572,6 +563,7 @@ impl ExternalToolService {
                         .await?;
                     files.write("LOCAL", &new).await?;
                 } else {
+                    ensure_commit(git, cwd, commit_id).await?;
                     let listing = git
                         .run(
                             &git_args![

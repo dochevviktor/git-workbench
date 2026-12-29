@@ -259,11 +259,10 @@ fn check_identity(repository_id: &str, commit_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Reads committed changes against the first parent (or empty tree), matching the commit diff view.
-///
-/// A path that Git lists more than once is reported once, as it was listed first.
-pub async fn read_commit_changes(runner: &dyn GitRun, input: ReadRevisionInput) -> Result<RepositoryCommitChanges> {
-    ensure_commit(runner, &input.cwd, &input.commit_id).await?;
+/// Everything a commit changed against its first parent (or the empty tree), in Git's order. A
+/// path that Git lists more than once is reported once, as it was listed first.
+async fn all_changes(runner: &dyn GitRun, cwd: &Path, commit_id: &str) -> Result<Vec<RepositoryCommitChange>> {
+    ensure_commit(runner, cwd, commit_id).await?;
     let result = runner
         .run(
             &git_args![
@@ -278,17 +277,35 @@ pub async fn read_commit_changes(runner: &dyn GitRun, input: ReadRevisionInput) 
                 "-C",
                 "--diff-merges=first-parent",
                 "-z",
-                input.commit_id.as_str(),
+                commit_id,
                 "--",
             ],
-            read_options(&input.cwd, REVISION_READ_OUTPUT_LIMIT),
+            read_options(cwd, REVISION_READ_OUTPUT_LIMIT),
         )
         .await?;
     let mut seen: HashSet<(String, String)> = HashSet::new();
-    let mut changes: Vec<RepositoryCommitChange> = parse_raw_changes(&result.stdout)?
+    Ok(parse_raw_changes(&result.stdout)?
         .into_iter()
         .filter(|change| seen.insert((change.previous_path.clone().unwrap_or_default(), change.path.clone())))
-        .collect();
+        .collect())
+}
+
+/// What a commit did to the file that has `path` in it, matching [`read_commit_changes`], but found
+/// however many files the commit changed. `None` when it did not change that file.
+pub async fn read_commit_change(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    commit_id: &str,
+    path: &str,
+) -> Result<Option<RepositoryCommitChange>> {
+    // Not asked for this path alone: Git would then report a rename as an addition.
+    let changes = all_changes(runner, cwd, commit_id).await?;
+    Ok(changes.into_iter().find(|change| change.path == path))
+}
+
+/// Reads committed changes against the first parent (or empty tree), matching the commit diff view.
+pub async fn read_commit_changes(runner: &dyn GitRun, input: ReadRevisionInput) -> Result<RepositoryCommitChanges> {
+    let mut changes = all_changes(runner, &input.cwd, &input.commit_id).await?;
     let truncated = changes.len() > COMMIT_CHANGE_LIMIT;
     changes.truncate(COMMIT_CHANGE_LIMIT);
 
@@ -487,7 +504,7 @@ pub fn parse_tree_entries(output: &[u8]) -> Result<Vec<RepositoryRevisionTreeEnt
 }
 
 /// Fails with [`RevisionNotFoundError`] unless `commit_id` names a commit of the repository.
-pub(super) async fn ensure_commit(runner: &dyn GitRun, cwd: &Path, commit_id: &str) -> Result<()> {
+pub(crate) async fn ensure_commit(runner: &dyn GitRun, cwd: &Path, commit_id: &str) -> Result<()> {
     match runner
         .run(
             &git_args!["cat-file", "-e", format!("{commit_id}^{{commit}}")],

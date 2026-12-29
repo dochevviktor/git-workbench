@@ -811,6 +811,22 @@ async fn lists_a_path_once_and_at_most_10000_changed_files() {
     assert_eq!((over.changes.len(), over.truncated), (10_000, true));
     assert_eq!(over.changes[9_999].path, "file-9999.txt");
 
+    // A file that did not fit into the list is found by its path.
+    let find = |path: &'static str| {
+        let runner = Sequence::of(&[b"", many(10_001).as_bytes()]);
+        async move {
+            read_commit_change(&runner, Path::new("/"), &"c".repeat(40), path)
+                .await
+                .unwrap()
+        }
+    };
+    let last = find("file-10000.txt").await.unwrap();
+    assert_eq!(
+        (last.path.as_str(), last.status),
+        ("file-10000.txt", RepositoryCommitChangeStatus::Added)
+    );
+    assert_eq!(find("file-10001.txt").await, None);
+
     let runner = Sequence::of(&[b"", b""]);
     let empty = read_commit_changes(&runner, detached_revision(&"c".repeat(40)))
         .await

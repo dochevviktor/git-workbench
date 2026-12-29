@@ -487,6 +487,49 @@ async fn distinguishes_staged_and_unstaged_versions_additions_deletions_and_rena
     );
 }
 
+/// The list of a commit's changes ends after 10,000 files, the commit does not.
+#[cfg(unix)]
+#[tokio::test]
+async fn shows_a_file_that_comes_after_the_listed_changes_of_a_commit() {
+    let f = Fixture::new("file.txt").await;
+    f.repository.write("zz-moved.txt", "a line\n".repeat(50));
+    f.repository.git(&["add", "."]).await;
+    f.repository.git(&["commit", "-qm", "Before"]).await;
+    // The files are created in the index alone: ten thousand of them would take a while on disk.
+    let blob = f.repository.git(&["rev-parse", "HEAD:zz-moved.txt"]).await;
+    let entry = |path: &str| format!("100644 {} 0\t{path}\n", blob.trim());
+    let mut entries: String = (0..10_001).map(|index| entry(&format!("many/{index}.txt"))).collect();
+    entries.push_str(&entry("zz-target.txt"));
+    let gone = "0".repeat(blob.trim().len());
+    entries.push_str(&format!("0 {gone} 0\tzz-moved.txt\n"));
+    let options = RunOptions::new(&f.repository.path).stdin(entries.into_bytes());
+    let args = git_args!["update-index", "--index-info"];
+    f.repository.runner.run(&args, options).await.unwrap();
+    f.repository.git(&["commit", "-qm", "Many"]).await;
+    let head = f.repository.head().await;
+
+    let shown = f
+        .execute(
+            tool(ExternalToolKind::Diff, PAIR, &["$REMOTE", "$LOCAL"]),
+            revision("zz-target.txt", &head),
+        )
+        .await;
+    assert_eq!(
+        shown.record.status,
+        OperationStatus::Succeeded,
+        "{}",
+        shown.record.message
+    );
+    assert_eq!(shown.parts()[1], "a line\n".repeat(50));
+    let unchanged = f
+        .execute(
+            tool(ExternalToolKind::Diff, PAIR, &["$REMOTE", "$LOCAL"]),
+            revision("file.txt", &head),
+        )
+        .await;
+    assert_eq!(unchanged.record.message, "Select a changed file for an external diff.");
+}
+
 /// The person comparing corrects a line in the diff tool: that must reach the working file.
 #[cfg(unix)]
 #[tokio::test]
