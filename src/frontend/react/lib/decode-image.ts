@@ -77,13 +77,39 @@ const svgAttributes = new Set([
   'lengthAdjust',
 ]);
 
-/** SVG never becomes a document or DOM subtree. Only an allowlisted image enters Chromium's secure image mode. */
+/** Runs `task` on a picture the web view has decoded without an error. */
+async function withDecodedImage<T>(
+  source: string,
+  task: (image: HTMLImageElement) => Promise<T>,
+): Promise<T> {
+  const image = new Image();
+  image.src = source;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      image.decode(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Image decode timed out.')), 5000);
+      }),
+    ]);
+    return await task(image);
+  } finally {
+    clearTimeout(timer);
+    image.src = '';
+  }
+}
+
+/** SVG never becomes a document or DOM subtree. Only an allowlisted image enters the secure image mode of the web view. */
 export async function decodeRepositoryImage(
   side: Extract<RepositoryImageSide, { state: 'ready' }>,
 ): Promise<ImageBitmap> {
   const bytes = Uint8Array.from(atob(side.base64), (character) => character.charCodeAt(0));
+  // WebKit answers a damaged file, such as a PNG whose data is broken, with an empty bitmap instead of
+  // an error; decoding the same file as an image does fail.
   if (side.mime !== 'image/svg+xml')
-    return createImageBitmap(new Blob([bytes], { type: side.mime }), { imageOrientation: 'none' });
+    return withDecodedImage(`data:${side.mime};base64,${side.base64}`, () =>
+      createImageBitmap(new Blob([bytes], { type: side.mime }), { imageOrientation: 'none' }),
+    );
   const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   if (source.includes('<!') && /<!(?:DOCTYPE|ENTITY)/iu.test(source))
     throw new Error('SVG declarations are not supported.');
@@ -108,19 +134,7 @@ export async function decodeRepositoryImage(
   root.setAttribute('width', String(side.width));
   root.setAttribute('height', String(side.height));
   const sanitized = new XMLSerializer().serializeToString(root);
-  const image = new Image();
-  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sanitized)}`;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      image.decode(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('SVG decode timed out.')), 5000);
-      }),
-    ]);
-    return await createImageBitmap(image);
-  } finally {
-    clearTimeout(timer);
-    image.src = '';
-  }
+  return withDecodedImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(sanitized)}`, (image) =>
+    createImageBitmap(image),
+  );
 }
