@@ -1,16 +1,15 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GitRunner } from '../src/backend/git/runner';
-import type { GitRunOptions } from '../src/backend/git/runner';
+import { GitRunner } from './helpers/git';
+import type { FixtureGit, GitRunOptions } from './helpers/git';
 
 export const statisticsUnusualPath =
   process.platform === 'win32' ? 'docs/café notes.txt' : 'docs/café\nnotes.txt';
 
-export async function statisticsFixture() {
+export async function statisticsFixture(runner: FixtureGit = new GitRunner()) {
   const root = await mkdtemp(join(tmpdir(), 'workbench-statistics-'));
   const cwd = join(root, 'repo');
-  const runner = new GitRunner();
   const env = { GIT_CONFIG_GLOBAL: join(root, 'global-config'), GIT_CONFIG_NOSYSTEM: '1' };
   const git = {
     run: (args: readonly string[], options: GitRunOptions) =>

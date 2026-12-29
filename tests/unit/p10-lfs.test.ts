@@ -1,7 +1,8 @@
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hasGitLfs, lfsFixture } from '../helpers/lfs-fixture';
+import { backendLfsFixture } from '../helpers/backend-lfs-fixture';
+import { hasGitLfs } from '../helpers/lfs-fixture';
 import { testPlatform } from '../platform';
 import { saveLfsPayload } from '../../src/backend/repositories/lfs-service';
 import type { LfsAction } from '../../src/common/ipc/lfs';
@@ -12,7 +13,7 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 async function fixture() {
-  const f = await lfsFixture();
+  const f = await backendLfsFixture();
   cleanup.push(f.cleanup);
   const wait = async (accepted: RepositoryOperation) => {
     await expect

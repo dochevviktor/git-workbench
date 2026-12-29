@@ -9,6 +9,7 @@ import {
   verifySignature,
   parseSignatureStatus,
 } from '../../src/backend/repositories/signing-service';
+import { GitRunner } from '../../src/backend/git/runner';
 import { commitChanges, readCommitContext } from '../../src/backend/repositories/commit-service';
 import { applyReferenceAction, readReferenceContext } from '../../src/backend/repositories/reference-service';
 import {
@@ -25,7 +26,11 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
 }, 15000);
 async function fixture() {
-  return signingFixture({ signal: testSignal, onCleanup: (cleanup) => cleanups.push(cleanup) });
+  return signingFixture({
+    git: new GitRunner(),
+    signal: testSignal,
+    onCleanup: (cleanup) => cleanups.push(cleanup),
+  });
 }
 async function input(f: Awaited<ReturnType<typeof fixture>>) {
   return {

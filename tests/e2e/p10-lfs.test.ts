@@ -1,12 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
-import { hasGitLfs, lfsFixture } from '../helpers/lfs-fixture';
+import { backendLfsFixture } from '../helpers/backend-lfs-fixture';
+import { hasGitLfs } from '../helpers/lfs-fixture';
 import { openTrustedFixture } from './trusted-fixture';
 
 test('P10 LFS management, historical download, tracking and lock ownership through the desktop', async () => {
   test.skip(!hasGitLfs(), 'Install Git LFS to exercise the real transfer fixture.');
-  const f = await lfsFixture();
+  const f = await backendLfsFixture();
   f.setAnonymous(true);
   let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
   try {

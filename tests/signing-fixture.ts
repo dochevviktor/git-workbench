@@ -3,8 +3,8 @@ import { promisify } from 'node:util';
 import { chmod, copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { GitRunner } from '../src/backend/git/runner';
-import type { GitRunOptions } from '../src/backend/git/runner';
+import { GitRunner } from './helpers/git';
+import type { FixtureGit, GitRunOptions } from './helpers/git';
 import { gpgHome } from './platform';
 
 const execute = promisify(execFile);
@@ -13,6 +13,8 @@ export async function signingFixture(
     protected?: boolean;
     signal?: AbortSignal;
     onCleanup?: (cleanup: () => Promise<void>) => void;
+    /** The runner under test, for the unit tests of the reference backend. */
+    git?: FixtureGit;
   } = {},
 ) {
   // All agent sockets must fit Darwin's 104-byte sockaddr_un, including the longest suffix.
@@ -31,7 +33,7 @@ export async function signingFixture(
     GIT_CONFIG_GLOBAL: join(root, 'global-config'),
     GIT_CONFIG_NOSYSTEM: '1',
   };
-  const runner = new GitRunner();
+  const runner = options.git ?? new GitRunner();
   const git = {
     run: (args: readonly string[], request: GitRunOptions) => {
       const signals = [options.signal, request.signal].filter((value): value is AbortSignal => !!value);

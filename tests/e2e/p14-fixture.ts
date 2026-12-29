@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _electron as electron, expect } from '@playwright/test';
 import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 import { launchOptions } from './launch-options';
 

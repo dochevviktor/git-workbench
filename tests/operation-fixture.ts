@@ -1,15 +1,17 @@
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { GitRunner } from '../src/backend/git/runner';
+import { GitRunner } from './helpers/git';
+import type { FixtureGit } from './helpers/git';
 
 /** P01 shared fixture family: unusual paths, a merge, bare remote and a linked worktree. */
-export async function operationFixture() {
+export async function operationFixture<Git extends FixtureGit = GitRunner>(
+  git: Git = new GitRunner() as FixtureGit as Git,
+) {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-p01-'));
   const cwd = join(root, process.platform === 'win32' ? '-space café repository' : '-space café\nrepository');
   const unusualFile = process.platform === 'win32' ? '-file café.txt' : '-file café\n.txt';
   await mkdir(cwd);
-  const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
   await run('init', '--quiet', '--initial-branch=main');
   await run('config', 'user.name', 'Operation Fixture');

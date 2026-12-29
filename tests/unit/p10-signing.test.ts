@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { signingFixture } from '../signing-fixture';
 import { testPlatform } from '../platform';
+import { GitRunner } from '../../src/backend/git/runner';
 import { commitChanges, readCommitContext } from '../../src/backend/repositories/commit-service';
 import {
   readSigningSettings,
@@ -20,6 +21,7 @@ describe.skipIf(!testPlatform.gpg)('P10 signing completion', { timeout: 60000 },
     'uses the native GPG agent with a protected key and keeps pinentry cancellation outside application output',
     async ({ signal }) => {
       const f = await signingFixture({
+        git: new GitRunner(),
         protected: true,
         signal,
         onCleanup: (dispose) => cleanup.push(dispose),
@@ -90,7 +92,11 @@ describe.skipIf(!testPlatform.gpg)('P10 signing completion', { timeout: 60000 },
   it('saves commit/tag defaults atomically with inheritance, lock failures and actual signed Git-default output', async ({
     signal,
   }) => {
-    const f = await signingFixture({ signal, onCleanup: (dispose) => cleanup.push(dispose) });
+    const f = await signingFixture({
+      git: new GitRunner(),
+      signal,
+      onCleanup: (dispose) => cleanup.push(dispose),
+    });
     await f.run('config', 'other.preserve', 'unchanged');
     let settings = await readSigningSettings(f.git, f.cwd, f.repositoryId);
     settings = await setSigningKey(f.git, f.cwd, {

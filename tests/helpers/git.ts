@@ -20,6 +20,10 @@ export interface GitRunOptions {
   readonly cwd: string;
   readonly stdin?: string | Uint8Array;
   readonly timeoutMs?: number;
+  /** `base64` for output that is not text, such as a binary patch. */
+  readonly stdoutEncoding?: 'utf8' | 'base64';
+  /** Stops the command. */
+  readonly signal?: AbortSignal | undefined;
   /** Added to the environment of this command. */
   readonly env?: NodeJS.ProcessEnv;
 }
@@ -68,7 +72,15 @@ function environment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   };
 }
 
-export class GitRunner {
+/**
+ * What a shared fixture needs of Git. {@link GitRunner} is the default; the unit tests of the
+ * TypeScript reference backend hand that backend's own runner to the same fixtures.
+ */
+export interface FixtureGit {
+  run(args: readonly string[], options: GitRunOptions): Promise<GitResult>;
+}
+
+export class GitRunner implements FixtureGit {
   private readonly executable: string;
 
   constructor(options: { executable?: string } = {}) {
@@ -83,6 +95,7 @@ export class GitRunner {
         env: environment(options.env),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        ...(options.signal ? { signal: options.signal, killSignal: 'SIGKILL' } : {}),
       });
       const stdout: Buffer[] = [];
       const stderr: Buffer[] = [];
@@ -96,7 +109,7 @@ export class GitRunner {
       child.once('close', (exitCode, signal) => {
         clearTimeout(timer);
         const result: GitResult = {
-          stdout: Buffer.concat(stdout).toString('utf8'),
+          stdout: Buffer.concat(stdout).toString(options.stdoutEncoding ?? 'utf8'),
           stderr: Buffer.concat(stderr).toString('utf8'),
           exitCode: exitCode ?? -1,
           signal,

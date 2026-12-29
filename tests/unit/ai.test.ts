@@ -3,6 +3,7 @@ import { writeFile, readFile, readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { statisticsFixture } from '../statistics-fixture';
+import { GitRunner } from '../../src/backend/git/runner';
 import { AiService } from '../../src/backend/ai/ai-service';
 import { OpenAiProvider } from '../../src/backend/ai/openai-provider';
 import { RepositoryService } from '../../src/backend/repositories/repository-service';
@@ -18,7 +19,7 @@ afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((fn) => fn()));
 });
 async function fixture() {
-  const f = await statisticsFixture();
+  const f = await statisticsFixture(new GitRunner());
   cleanup.push(f.cleanup);
   const keyPath = join(f.root, 'key.txt');
   const key = 'sk-test-not-a-real-api-key';

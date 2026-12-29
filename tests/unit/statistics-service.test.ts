@@ -9,7 +9,7 @@ import {
 } from '../statistics-fixture';
 import { StatisticsService, parseStatisticsLog } from '../../src/backend/repositories/statistics-service';
 import { statisticsRequestSchema } from '../../src/common/ipc/statistics';
-import { GitCancelledError } from '../../src/backend/git/runner';
+import { GitCancelledError, GitRunner } from '../../src/backend/git/runner';
 import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
 import { canInvokeInspector } from '../../src/backend/electron/commit-inspector-policy';
 import { RepositoryService } from '../../src/backend/repositories/repository-service';
@@ -19,7 +19,7 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
 });
 async function fixture() {
-  const f = await statisticsFixture();
+  const f = await statisticsFixture(new GitRunner());
   cleanups.push(f.cleanup);
   return f;
 }

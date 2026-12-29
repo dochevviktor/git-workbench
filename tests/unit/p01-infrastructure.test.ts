@@ -43,7 +43,7 @@ async function directory() {
   return path;
 }
 async function fixture() {
-  const f = await operationFixture();
+  const f = await operationFixture(new GitRunner());
   cleanups.push(f.cleanup);
   return f;
 }

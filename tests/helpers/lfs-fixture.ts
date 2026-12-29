@@ -4,12 +4,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { GitRunner } from '../../src/backend/git/runner';
-import type { GitRunOptions } from '../../src/backend/git/runner';
-import { RepositoryService } from '../../src/backend/repositories/repository-service';
 import { testPlatform } from '../platform';
+import { GitRunner } from './git';
 
 export function hasGitLfs() {
   if (!testPlatform.openssl) return false;
@@ -34,11 +32,9 @@ export async function lfsFixture() {
   const objects = new Map<string, Buffer>();
   const locks = new Map<string, { id: string; path: string; locked_at: string; owner: { name: string } }>();
   const requests: string[] = [];
-  const logs: string[] = [];
   let rejectAuth = false;
   let slow = false;
   let corrupt = false;
-  let credentialsUsed = 0;
   let anonymous = false;
   await mkdir(cwd);
   await promisify(execFile)('openssl', [
@@ -181,31 +177,8 @@ export async function lfsFixture() {
     NO_PROXY: '127.0.0.1',
     no_proxy: '127.0.0.1',
   };
-  const native = new GitRunner({
-    logger: (entry) => logs.push(entry.command),
-    credentials: {
-      executable: process.execPath,
-      helperPath: resolve('src/backend/git/credential-helper.ts'),
-      source: {
-        available: async () => true,
-        scopes: async () => [origin],
-        get: async (context) => {
-          if (context.host !== new URL(origin).host || !context.path.startsWith('org/repo.git')) return null;
-          credentialsUsed++;
-          return { username: 'alice', password: token };
-        },
-      },
-    },
-  });
-  const runner = {
-    get executable() {
-      return native.executable;
-    },
-    version: () => native.version(),
-    run: (args: readonly string[], options: GitRunOptions) =>
-      native.run(args, { ...options, env: { ...env, ...options.env } }),
-  };
-  const git = async (...args: string[]) => (await runner.run(args, { cwd })).stdout.trim();
+  const runner = new GitRunner();
+  const git = async (...args: string[]) => (await runner.run(args, { cwd, env })).stdout.trim();
   await git('init', '-q', '-b', 'main');
   await git('config', 'user.name', 'LFS Fixture');
   await git('config', 'user.email', 'lfs@example.invalid');
@@ -221,29 +194,20 @@ export async function lfsFixture() {
   await git('add', '.');
   await git('commit', '-qm', 'LFS baseline');
   const head = await git('rev-parse', 'HEAD');
-  const service = new RepositoryService({ storagePath: join(root, 'recent.json'), runner });
-  await service.setAutomaticFetch(false);
-  const repository = await service.open(1, cwd);
-  await service.setTrust(1, repository.id, true);
   return {
     root,
     cwd,
     env,
     git,
-    runner,
-    service,
-    repository,
     payload,
     oid,
     pointer,
     head,
     requests,
-    logs,
     locks,
     objects,
     token,
     origin,
-    credentialsUsed: () => credentialsUsed,
     setAnonymous: (value: boolean) => {
       anonymous = value;
     },
@@ -257,8 +221,6 @@ export async function lfsFixture() {
       corrupt = value;
     },
     cleanup: async () => {
-      service.dispose();
-      await service.settled();
       server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));
       await rm(root, { recursive: true, force: true });

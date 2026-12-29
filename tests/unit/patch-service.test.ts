@@ -3,6 +3,7 @@ import { readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { patchFixture } from '../patch-fixture';
+import { GitRunner } from '../../src/backend/git/runner';
 import { RepositoryService } from '../../src/backend/repositories/repository-service';
 import { checkedPatch, readPatchFile } from '../../src/backend/repositories/patch-service';
 import { canInvokeInspector } from '../../src/backend/electron/commit-inspector-policy';
@@ -11,7 +12,7 @@ import type { RepositoryOperation } from '../../src/common/ipc/contracts';
 
 const cleanups: (() => Promise<void>)[] = [];
 async function fixture() {
-  const f = await patchFixture();
+  const f = await patchFixture(new GitRunner());
   const service = new RepositoryService({ storagePath: join(f.root, 'recent.json'), runner: f.git });
   cleanups.push(async () => {
     service.dispose();

@@ -1,12 +1,14 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GitRunner } from '../src/backend/git/runner';
+import { GitRunner } from './helpers/git';
+import type { FixtureGit } from './helpers/git';
 
-export async function patchFixture() {
+export async function patchFixture<Git extends FixtureGit = GitRunner>(
+  git: Git = new GitRunner() as FixtureGit as Git,
+) {
   const root = await mkdtemp(join(tmpdir(), 'workbench-patch-'));
   const cwd = join(root, 'repo');
-  const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
   await mkdir(cwd);
   await run('init', '-q', '-b', 'main');
