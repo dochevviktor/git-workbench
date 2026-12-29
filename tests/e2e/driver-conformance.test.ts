@@ -631,6 +631,9 @@ test('the page: console, errors, pictures, size, reload', async () => {
     await page.setViewportSize({ width: 1000, height: 700 });
     expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([1000, 700]);
     expect(page.viewportSize()).toEqual({ width: 1000, height: 700 });
+    // Narrower than the application lets a user make its window.
+    await page.setViewportSize({ width: 720, height: 560 });
+    expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([720, 560]);
     await page.setViewportSize({ width: 1440, height: 900 });
     expect(await page.evaluate(() => [window.innerWidth, window.innerHeight])).toEqual([1440, 900]);
 

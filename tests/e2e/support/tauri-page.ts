@@ -43,6 +43,8 @@ export interface PageOwner {
   /** The label of the window in the shell, for the control channel. */
   labelOf(page: TauriPage): Promise<string>;
   windowCommand(page: TauriPage, action: string): Promise<void>;
+  /** Lets the window become smaller than the application allows a user to make it. */
+  liftMinimumSize(page: TauriPage): Promise<void>;
   setTheme(theme: 'light' | 'dark' | null): Promise<void>;
   /** Records that a substitute stood in for something the driver cannot do. */
   substituted(what: string): void;
@@ -528,7 +530,9 @@ export class TauriPage {
 
   /**
    * Resizes the window so that its content area has this size. Playwright under Electron emulates
-   * a viewport without touching the window; here the window itself changes, as it would for a user.
+   * a viewport without touching the window; here the window itself changes. Its minimum size does
+   * not count, as it did not for the emulated viewport: to test the minimum, use
+   * `window.set-bounds` of the control channel.
    */
   async setViewportSize(size: { width: number; height: number }): Promise<void> {
     const inner = () =>
@@ -536,6 +540,7 @@ export class TauriPage {
         width: number;
         height: number;
       }>;
+    await this.owner.liftMinimumSize(this);
     const before = await inner();
     const rect = await this.owner.session.windowRect(this.handle);
     // The frame around the content, if the window has one.

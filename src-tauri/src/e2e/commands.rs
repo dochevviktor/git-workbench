@@ -10,6 +10,7 @@
 //! | `window.emulate-focus` | `window?` | gives one window the keyboard focus (`focus.rs`); answers its label |
 //! | `pointer.button` | `window?`, `action`, `button`, `x`, `y`, `modifiers?` | presses or releases the right or middle button in the web view (`pointer.rs`) |
 //! | `window.set-bounds` | `window?`, `x?`, `y?`, `width?`, `height?` | logical pixels |
+//! | `window.lift-minimum-size` | `window?` | lets the window become smaller than a user could make it |
 //! | `window.set-zoom` | `window?`, `factor` | the web view's zoom, not remembered |
 //! | `window.set-theme` | `theme` (`light`, `dark`, null) | the theme of every window, as the system setting would |
 //! | `screen.work-areas` | | the work area of every display |
@@ -282,7 +283,7 @@ fn emulate_focus(shell: &ShellApp, target: Option<&str>) -> Option<String> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FocusTarget {
+struct WindowTarget {
     #[serde(default)]
     window: Option<String>,
 }
@@ -348,7 +349,7 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
         }
         "window.command" => window_command(shell, parameters(params)?),
         "window.emulate-focus" => {
-            let target: FocusTarget = parameters(params)?;
+            let target: WindowTarget = parameters(params)?;
             Ok(json!(emulate_focus(shell, target.window.as_deref())))
         }
         "pointer.button" => {
@@ -358,6 +359,14 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
             Ok(Value::Null)
         }
         "window.set-bounds" => set_bounds(shell, &parameters(params)?),
+        // A narrow viewport is tested at sizes below the minimum of the window, as Playwright's
+        // emulated viewport allowed under Electron.
+        "window.lift-minimum-size" => {
+            let target: WindowTarget = parameters(params)?;
+            let (_, window) = window_of(shell, target.window.as_deref())?;
+            window.set_min_size(None::<LogicalSize<f64>>).map_err(failed)?;
+            Ok(Value::Null)
+        }
         "window.set-zoom" => {
             let zoom: Zoom = parameters(params)?;
             if !(0.1..=10.0).contains(&zoom.factor) {

@@ -211,6 +211,10 @@ export class TauriApplication implements PageOwner {
     await this.control.send('window.command', { window: await this.labelOf(page), action });
   }
 
+  async liftMinimumSize(page: TauriPage): Promise<void> {
+    await this.control.send('window.lift-minimum-size', { window: await this.labelOf(page) });
+  }
+
   async setTheme(theme: 'light' | 'dark' | null): Promise<void> {
     await this.control.send('window.set-theme', { theme });
   }
