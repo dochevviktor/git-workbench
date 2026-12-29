@@ -15,11 +15,14 @@
  */
 
 import { spawn } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { _electron as electron, expect, test as base } from '@playwright/test';
 import type { ElectronApplication, Page, TestInfo } from '@playwright/test';
 import type { AskedDialog, ControlConnection, DialogRule, OpenedTarget, WindowInfo } from './control.ts';
 import { electronDesktop } from './electron-desktop.ts';
+import { FakeHttpServer } from './fake-http.ts';
+import type { FakeHttpAnswer, FakeHttpRequest, SentHttpRequest } from './fake-http.ts';
 import { isRunning, privateEnvironment, ProcessGroup, startDesktop } from './headless-desktop.ts';
 import type { Desktop } from './headless-desktop.ts';
 import { UnsupportedError } from './progress.ts';
@@ -29,7 +32,7 @@ import type { TauriRun } from './tauri-app.ts';
 export type Target = 'electron' | 'tauri';
 
 export { expect };
-export type { AskedDialog, DialogRule, OpenedTarget, WindowInfo };
+export type { AskedDialog, DialogRule, FakeHttpRequest, OpenedTarget, SentHttpRequest, WindowInfo };
 
 const repository = resolve(import.meta.dirname, '../../..');
 
@@ -70,6 +73,13 @@ export interface LaunchOptions {
   args?: readonly string[];
   /** Added to the environment the application gets. */
   env?: Record<string, string | undefined>;
+  /**
+   * Tauri only: the double of the system's credential store at the start. `key` is what it holds
+   * (base64 of 32 bytes; give two launches the same one and the second reads what the first saved),
+   * `failure` makes it fail until `secrets.set-failure` says otherwise. Without either it is a
+   * working store without a key.
+   */
+  credentialStore?: { key?: string; failure?: 'unreachable' | 'denied' | 'invalid-key' };
   /** Tauri only: another binary than the application, such as {@link shellHarnessBinary}. */
   binary?: string;
 }
@@ -108,6 +118,7 @@ interface Running {
     application: Application;
     evidence: (directory: string, prefix: string) => Promise<string[]>;
   }[];
+  readonly servers: FakeHttpServer[];
   tearingDown: boolean;
 }
 
@@ -201,7 +212,15 @@ function tauriRun(state: Running): TauriRun {
 }
 
 async function launchTauri(state: Running, options: LaunchOptions): Promise<Application> {
-  const application = await TauriApplication.launch(tauriRun(state), options);
+  const { credentialStore, ...rest } = options;
+  const application = await TauriApplication.launch(tauriRun(state), {
+    ...rest,
+    env: {
+      ...options.env,
+      GIT_WORKBENCH_E2E_SECRET_KEY: credentialStore?.key,
+      GIT_WORKBENCH_E2E_SECRET_FAILURE: credentialStore?.failure,
+    },
+  });
   const control = application.control;
   const wrapped: Application = {
     target: 'tauri',
@@ -238,6 +257,17 @@ async function launchTauri(state: Running, options: LaunchOptions): Promise<Appl
 export function launch(options: LaunchOptions): Promise<Application> {
   const state = current();
   return state.target === 'tauri' ? launchTauri(state, options) : launchElectron(state, options);
+}
+
+/**
+ * Answers every HTTP request of the application's backend from the test, as the Electron tests did
+ * by replacing `fetch`. See `fake-http.ts`. The server is closed when the test ends; an application
+ * that is started again needs its own call.
+ */
+export async function fakeHttp(application: Application, answer: FakeHttpAnswer): Promise<FakeHttpServer> {
+  const server = await FakeHttpServer.start(application.control, answer);
+  current().servers.push(server);
+  return server;
 }
 
 /** The target the running test drives. */
@@ -338,6 +368,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
         testInfo,
         started: Date.now(),
         applications: [],
+        servers: [],
         tearingDown: false,
       };
       running = state;
@@ -346,6 +377,13 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       } finally {
         state.tearingDown = true;
         const failed = testInfo.status !== testInfo.expectedStatus;
+        const traffic = state.servers.flatMap((server) => server.log);
+        if (failed && traffic.length) {
+          const file = join(testInfo.outputDir, 'failure-http.log');
+          await mkdir(testInfo.outputDir, { recursive: true });
+          await writeFile(file, `${traffic.join('\n')}\n`);
+          await testInfo.attach('failure-http.log', { path: file }).catch(() => undefined);
+        }
         let index = 0;
         for (const { application, evidence } of state.applications) {
           index += 1;
@@ -359,6 +397,7 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
           // Whatever the test left open is closed here, so that no run leaves a process behind.
           await application.close().catch(() => undefined);
         }
+        for (const server of state.servers) await server.close();
         if (running === state) running = undefined;
       }
     },

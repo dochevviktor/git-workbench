@@ -65,6 +65,9 @@ const TOKEN_VARIABLE: &str = "GIT_WORKBENCH_E2E_TOKEN";
 /// Optional: the key of the memory-backed credential encryption (base64 of 32 bytes), so that a
 /// second launch on the same profile can read what the first one stored.
 const SECRET_KEY_VARIABLE: &str = "GIT_WORKBENCH_E2E_SECRET_KEY";
+/// Optional: how the credential store fails from the start (`unreachable`, `denied`,
+/// `invalid-key`). The first window asks for the store before a command of the test could arrive.
+const SECRET_FAILURE_VARIABLE: &str = "GIT_WORKBENCH_E2E_SECRET_FAILURE";
 
 /// Where the test listens and what proves to it that this is the process it started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,7 +161,13 @@ pub fn announce() {
         Err(reason) => refuse_to_start(&reason),
     };
     let key = take(SECRET_KEY_VARIABLE);
-    if CONTROL.set(Control::new(endpoint, key)).is_err() {
+    let failure = match take(SECRET_FAILURE_VARIABLE).as_deref().map(commands::key_store_error) {
+        Some(None) => refuse_to_start(&format!("{SECRET_FAILURE_VARIABLE} names no failure")),
+        failure => failure.flatten(),
+    };
+    let control = Control::new(endpoint, key);
+    control.keys.fail_with(failure);
+    if CONTROL.set(control).is_err() {
         refuse_to_start("the control state was created before the application started");
     }
 }
@@ -275,7 +284,12 @@ mod tests {
     fn the_marker_is_what_the_absence_check_looks_for() {
         // `scripts/e2e.ts` and the release check search binaries for this exact text.
         assert_eq!(MARKER, "git-workbench-e2e-control");
-        for name in [CONTROL_VARIABLE, TOKEN_VARIABLE, SECRET_KEY_VARIABLE] {
+        for name in [
+            CONTROL_VARIABLE,
+            TOKEN_VARIABLE,
+            SECRET_KEY_VARIABLE,
+            SECRET_FAILURE_VARIABLE,
+        ] {
             assert!(name.starts_with("GIT_WORKBENCH_E2E_"));
         }
     }

@@ -4,19 +4,26 @@ import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { GitRunner } from '../../helpers/git';
 import { expect, launch } from '../support';
-import type { Application } from '../support';
+import type { Application, LaunchOptions } from '../support';
 import { openTrustedFixture } from '../trusted-fixture';
 
-/** The application with a fresh profile, waited for until its window talks to the backend. */
+/** The application on a profile directory, waited for until its window talks to the backend. */
 export async function start(
   profile: string,
   env: Record<string, string> = {},
+  options: Pick<LaunchOptions, 'args' | 'credentialStore'> = {},
 ): Promise<{ app: Application; page: Page }> {
-  const app = await launch({ profile, env });
+  const app = await launch({ profile, env, ...options });
   const page = await app.firstWindow();
   await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
   return { app, page };
 }
+
+/**
+ * The link or folder the application handed to the system last. A click is answered before the
+ * application acts on it: `await expect.poll(lastOpened(app)).toBe('https://…')`.
+ */
+export const lastOpened = (app: Application) => async () => (await app.desktop.opened()).at(-1)?.target;
 
 /** The counterpart of `tests/e2e/p14-fixture.ts`: a two-commit repository and the application on it. */
 export async function auditFixture() {

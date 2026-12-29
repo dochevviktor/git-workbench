@@ -217,15 +217,17 @@ struct Text {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyFailure {
-    failure: Option<KeyFailureName>,
+    failure: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "kebab-case")]
-enum KeyFailureName {
-    Unreachable,
-    Denied,
-    InvalidKey,
+/// A failure of the credential store by the name a test gives it.
+pub(super) fn key_store_error(name: &str) -> Option<KeyStoreError> {
+    match name {
+        "unreachable" => Some(KeyStoreError::Unreachable),
+        "denied" => Some(KeyStoreError::Denied),
+        "invalid-key" => Some(KeyStoreError::InvalidKey),
+        _ => None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -440,12 +442,11 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
             }))
         }
         "secrets.set-failure" => {
-            let failure: KeyFailure = parameters(params)?;
-            control.keys.fail_with(failure.failure.map(|failure| match failure {
-                KeyFailureName::Unreachable => KeyStoreError::Unreachable,
-                KeyFailureName::Denied => KeyStoreError::Denied,
-                KeyFailureName::InvalidKey => KeyStoreError::InvalidKey,
-            }));
+            let failure = match parameters::<KeyFailure>(params)?.failure {
+                None => None,
+                Some(name) => Some(key_store_error(&name).ok_or("no such failure of the credential store")?),
+            };
+            control.keys.fail_with(failure);
             Ok(Value::Null)
         }
         "secrets.forget" => {
@@ -505,7 +506,12 @@ mod tests {
             .unwrap()
             .theme
             .is_none());
-        assert!(parameters::<KeyFailure>(json!({ "failure": "invalid-key" })).is_ok());
+        assert!(parameters::<KeyFailure>(json!({ "failure": null }))
+            .unwrap()
+            .failure
+            .is_none());
+        assert_eq!(key_store_error("invalid-key"), Some(KeyStoreError::InvalidKey));
+        assert_eq!(key_store_error("broken"), None);
         assert!(parameters::<RouteChoice>(json!({ "server": null }))
             .unwrap()
             .server
