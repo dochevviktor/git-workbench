@@ -115,6 +115,7 @@ impl Validate for WindowCommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "e2e", derive(Serialize))]
 pub enum WindowAction {
     Minimize,
     ToggleMaximize,
@@ -216,6 +217,8 @@ pub fn window_command(shell: &Arc<ShellApp>, caller: Caller, action: WindowActio
         }
         WindowAction::Quit => shell.quit_after_response(),
     }
+    #[cfg(feature = "e2e")]
+    crate::e2e::window_commanded(window.label(), action);
     Ok(())
 }
 

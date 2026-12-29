@@ -115,6 +115,8 @@ pub(crate) struct Control {
     pub focus: Mutex<Vec<String>>,
     /// The requests of the renderer that were answered with an error: channel and error.
     pub failures: Mutex<Vec<serde_json::Value>>,
+    /// The commands of the renderer its windows carried out: window and action.
+    pub window_commands: Mutex<Vec<serde_json::Value>>,
     /// The windows whose requests are recorded, and the requests not yet read: window and address.
     pub watched: Mutex<HashSet<String>>,
     pub requests: Mutex<Vec<(String, String)>>,
@@ -130,6 +132,7 @@ impl Control {
             keys: Arc::new(key.map_or_else(MemoryKeyProvider::new, MemoryKeyProvider::with_key)),
             focus: Mutex::new(Vec::new()),
             failures: Mutex::new(Vec::new()),
+            window_commands: Mutex::new(Vec::new()),
             watched: Mutex::new(HashSet::new()),
             requests: Mutex::new(Vec::new()),
         }
@@ -235,6 +238,12 @@ pub fn answered(channel: &str, envelope: &git_workbench_core::ipc::Envelope) {
             failures.push(serde_json::json!({ "channel": channel, "error": error }));
         }
     }
+}
+
+/// Keeps what a window was told to do. A Wayland compositor does not tell a window that it was
+/// minimized, so its state cannot be asked for.
+pub fn window_commanded(label: &str, action: crate::channels::WindowAction) {
+    crate::app::lock(&control().window_commands).push(serde_json::json!({ "window": label, "action": action }));
 }
 
 /// Where a test build keeps the key that seals credentials: in memory. The backend builds the real

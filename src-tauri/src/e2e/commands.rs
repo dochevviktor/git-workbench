@@ -8,6 +8,7 @@
 //! | `reset` | | forgets every script, record, gate, route and failure |
 //! | `windows.list` | | every window: label, role, title, state, bounds, zoom, URL |
 //! | `window.command` | `window?`, `action` | minimize, unminimize, maximize, unmaximize, focus, close, destroy, show, hide, reload |
+//! | `window.commanded` | | what the renderer told its windows to do and they did: window and action |
 //! | `window.emulate-focus` | `window?` | gives one window the keyboard focus (`focus.rs`); answers its label |
 //! | `pointer.button` | `window?`, `action`, `button`, `x`, `y`, `modifiers?` | presses or releases the right or middle button in the web view (`pointer.rs`) |
 //! | `window.set-bounds` | `window?`, `x?`, `y?`, `width?`, `height?` | logical pixels |
@@ -273,7 +274,12 @@ fn window_command(shell: &ShellApp, command: WindowCommand) -> Result<Value, Str
     let (_, window) = window_of(shell, command.window.as_deref())?;
     match command.action {
         WindowAction::Minimize => window.minimize(),
-        WindowAction::Unminimize => window.unminimize(),
+        // A Wayland window cannot bring itself back, and gets no frames to draw until it is. Shown
+        // anew it is an ordinary window again.
+        WindowAction::Unminimize => window
+            .unminimize()
+            .and_then(|()| window.hide())
+            .and_then(|()| window.show()),
         WindowAction::Maximize => window.maximize(),
         WindowAction::Unmaximize => window.unmaximize(),
         WindowAction::Focus => {
@@ -420,6 +426,7 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
             control.keys.fail_with(None);
             crate::app::lock(&control.focus).clear();
             crate::app::lock(&control.failures).clear();
+            crate::app::lock(&control.window_commands).clear();
             Ok(Value::Null)
         }
 
@@ -433,6 +440,10 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
                 .collect())
         }
         "window.command" => window_command(shell, parameters(params)?),
+        "window.commanded" => {
+            parameters::<Nothing>(params)?;
+            Ok(Value::Array(crate::app::lock(&control.window_commands).clone()))
+        }
         "window.emulate-focus" => {
             let target: WindowTarget = parameters(params)?;
             Ok(json!(emulate_focus(shell, target.window.as_deref())))
