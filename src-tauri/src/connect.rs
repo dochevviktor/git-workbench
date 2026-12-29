@@ -72,9 +72,10 @@ pub fn connect_backend(seam: BackendSeam<'_>) -> Arc<dyn ShellBackend> {
     };
     let git = GitSource::Selected(GitRunnerOptions {
         credentials: bridge,
-        // Git for Windows can be installed without being on `PATH`; its standard locations are
-        // tried after `PATH` and never replace a Git the user selected. Empty on other systems.
-        fallback_executables: windows_git_locations(|name| std::env::var_os(name)),
+        // Git for Windows can be installed without being on `PATH`, and the installer brings a copy
+        // for a system without Git. Both are tried after `PATH` and never replace a Git the user
+        // selected. Empty on other systems.
+        fallback_executables: windows_git_locations(),
         ..GitRunnerOptions::default()
     });
 

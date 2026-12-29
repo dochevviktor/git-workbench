@@ -7,6 +7,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::git::executable::windows_git_directories;
+
 /// The signal sent to a process tree. Windows ignores the distinction and always ends the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Termination {
@@ -147,13 +149,25 @@ pub async fn find_bash() -> Option<PathBuf> {
             }
         }
     }
-    let bash = find_program("bash").await?;
-    let lower = bash.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-    if lower.contains("\\windows\\system32\\") || lower.contains("\\windows\\syswow64\\") {
-        None
-    } else {
-        Some(bash)
+    if let Some(bash) = find_program("bash").await {
+        let lower = bash.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+        if !lower.contains("\\windows\\system32\\") && !lower.contains("\\windows\\syswow64\\") {
+            return Some(bash);
+        }
     }
+    // Git is not on `PATH`: an installation at a standard location, then the copy that comes with
+    // the application, whose Bash is there under the name of the POSIX shell only.
+    let application = std::env::current_exe().ok();
+    for directory in windows_git_directories(|name| std::env::var_os(name), application.as_deref()) {
+        for relative in ["bin/bash.exe", "usr/bin/bash.exe", "usr/bin/sh.exe"] {
+            if let Some(path) = directory.join(relative).to_str() {
+                if let Some(bash) = find_program(path).await {
+                    return Some(bash);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// A program and the arguments to start it with.

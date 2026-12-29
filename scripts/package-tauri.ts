@@ -9,6 +9,7 @@
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { prepareMinGit } from './mingit.ts';
 import { packageNames, readReleaseVersion } from './release-metadata.ts';
 
 const platforms: Partial<Record<NodeJS.Platform, string[]>> = {
@@ -41,6 +42,10 @@ if (maintainer) {
   if (!/^[^<>\r\n]+ <[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+>$/u.test(maintainer))
     throw new Error('GIT_WORKBENCH_MAINTAINER must look like "Public Name <public@example.org>".');
   args.push('--config', JSON.stringify({ bundle: { publisher: maintainer } }));
+}
+if (process.platform === 'win32' && !unpacked) {
+  await prepareMinGit();
+  args.push('--config', JSON.stringify({ bundle: { resources: { '../out/mingit/': 'mingit/' } } }));
 }
 const universal = 'universal-apple-darwin';
 if (process.platform === 'darwin') args.push('--target', universal);

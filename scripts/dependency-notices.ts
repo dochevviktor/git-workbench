@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Plugin } from 'vite';
+import { minGitNotice } from './mingit.ts';
 
 /** Derive attribution from the modules actually shipped, not the development dependency tree. */
 export function dependencyNotices(): Plugin {
@@ -174,10 +175,12 @@ export async function crateNotices(target?: string): Promise<string> {
   ].join('\n');
 }
 
-// The notices file the packages install: the renderer's, written by its build, and the crates'.
+// The notices file the packages install: the renderer's, written by its build, the crates' and Git's.
 if (import.meta.main) {
   const renderer = await readFile('out/tauri/THIRD_PARTY_NOTICES.txt', 'utf8');
   const crates = await crateNotices();
   await mkdir('out/notices', { recursive: true });
-  await writeFile('out/notices/THIRD_PARTY_NOTICES.txt', `${renderer}\n\n${crates}`);
+  // Only the Windows installer brings Git (`package-tauri.ts`).
+  const git = process.platform === 'win32' ? `\n\n${minGitNotice}` : '';
+  await writeFile('out/notices/THIRD_PARTY_NOTICES.txt', `${renderer}\n\n${crates}${git}`);
 }

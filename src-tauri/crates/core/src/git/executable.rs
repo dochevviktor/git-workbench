@@ -83,32 +83,50 @@ pub async fn resolve_git_executable(requested: &str, search_path: Option<&OsStr>
     None
 }
 
-/// Where Git for Windows installs itself when it is not on `PATH`.
+/// The folder beside the application in which the Windows installer puts its own copy of Git.
+const BUNDLED_GIT: &str = "mingit";
+
+/// The Git for Windows installations to try, in order, when Git is not on `PATH`.
 ///
-/// Git for Windows is the MinGW-w64/MSYS2 distribution that also provides Bash, OpenSSH and GnuPG,
-/// which hooks, SSH remotes and signing rely on. The installer can leave it off `PATH`, so the
-/// standard locations are checked as a fallback. Other platforms have no such locations.
-pub fn windows_git_locations(variable: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+/// Git for Windows is the MinGW-w64/MSYS2 distribution that also provides a shell and OpenSSH, which
+/// hooks and SSH remotes rely on. Its installer can leave it off `PATH`, so the standard locations
+/// are checked first. The last one is the copy that comes with the application (MinGit, the edition
+/// made for applications to bundle): with it Git works on a system that has none. Other platforms
+/// have no such locations.
+pub fn windows_git_directories(
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    application: Option<&Path>,
+) -> Vec<PathBuf> {
     if !cfg!(windows) {
         return Vec::new();
     }
-    let mut locations = Vec::new();
+    git_directories(variable, application)
+}
+
+fn git_directories(variable: impl Fn(&str) -> Option<std::ffi::OsString>, application: Option<&Path>) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
     for name in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = variable(name) {
-            locations.push(PathBuf::from(root).join("Git").join("cmd").join("git.exe"));
+            directories.push(PathBuf::from(root).join("Git"));
         }
     }
     if let Some(root) = variable("LOCALAPPDATA") {
-        locations.push(
-            PathBuf::from(root)
-                .join("Programs")
-                .join("Git")
-                .join("cmd")
-                .join("git.exe"),
-        );
+        directories.push(PathBuf::from(root).join("Programs").join("Git"));
     }
-    locations.dedup();
-    locations
+    directories.dedup();
+    if let Some(folder) = application.and_then(Path::parent) {
+        directories.push(folder.join(BUNDLED_GIT));
+    }
+    directories
+}
+
+/// The Git program of each of [`windows_git_directories`], for this process.
+pub fn windows_git_locations() -> Vec<PathBuf> {
+    let application = std::env::current_exe().ok();
+    windows_git_directories(|name| std::env::var_os(name), application.as_deref())
+        .into_iter()
+        .map(|directory| directory.join("cmd").join("git.exe"))
+        .collect()
 }
 
 /// Tries `requested` first, then each fallback location in order.
@@ -192,8 +210,32 @@ mod tests {
     }
 
     #[test]
-    fn only_windows_has_install_locations() {
-        let locations = windows_git_locations(|name| Some(std::ffi::OsString::from(format!("C:\\{name}"))));
-        assert_eq!(locations.is_empty(), !cfg!(windows));
+    fn git_for_windows_is_looked_for_in_its_installations_and_then_beside_the_application() {
+        let folder = |parts: &[&str]| parts.iter().collect::<PathBuf>();
+        let application = folder(&["apps", "Git Workbench", "git-workbench.exe"]);
+        let variable = |name: &str| match name {
+            // A 64-bit process sees the same folder under both names.
+            "ProgramW6432" | "ProgramFiles" => Some("programs".into()),
+            "ProgramFiles(x86)" => Some("programs-x86".into()),
+            "LOCALAPPDATA" => Some("local".into()),
+            _ => None,
+        };
+        assert_eq!(
+            git_directories(variable, Some(&application)),
+            [
+                folder(&["programs", "Git"]),
+                folder(&["programs-x86", "Git"]),
+                folder(&["local", "Programs", "Git"]),
+                folder(&["apps", "Git Workbench", "mingit"]),
+            ]
+        );
+        assert_eq!(git_directories(|_| None, None), Vec::<PathBuf>::new());
+        if !cfg!(windows) {
+            assert_eq!(
+                windows_git_directories(variable, Some(&application)),
+                Vec::<PathBuf>::new()
+            );
+            assert_eq!(windows_git_locations(), Vec::<PathBuf>::new());
+        }
     }
 }
