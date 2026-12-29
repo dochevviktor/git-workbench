@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDesktopApi } from '../../src/frontend/react/bridge/create-desktop-api';
 import type { IpcTransport } from '../../src/frontend/react/bridge/create-desktop-api';
+import { aiModelsLimit } from '../../src/common/ipc/ai';
 import { events, requests } from '../../src/common/ipc/contracts';
 import type { WindowCommand } from '../../src/common/ipc/contracts';
 
@@ -1425,5 +1426,41 @@ describe('preload capability API', () => {
     expect(persistent).toHaveBeenCalledOnce();
     stopPersistent();
     expect(emitter.listenerCount(channel)).toBe(0);
+  });
+
+  it('refuses invalid AI and statistics requests before the backend and malformed results after it', async () => {
+    const { api, invoke } = fixture();
+    const invalid = { ok: false, error: { code: 'INVALID_REQUEST' } };
+    const malformed = { ok: false, error: { code: 'INTERNAL_ERROR' } };
+    const statistics = {
+      id: `repo-${'a'.repeat(64)}`,
+      readId: '3f2b8c1e-5d4a-4b6c-9e7f-1a2b3c4d5e6f',
+      from: null,
+      to: null,
+      refresh: false,
+    };
+    for (const request of [{ provider: 'openai' }, { provider: 'ollama', apiKey: 'secret' }])
+      expect(await api.ai.listModels(request as never)).toMatchObject(invalid);
+    expect(await api.ai.configure({ model: '' })).toMatchObject(invalid);
+    expect(await api.repository.getStatistics({ ...statistics, readId: 'bad' })).toMatchObject(invalid);
+    expect(invoke).not.toHaveBeenCalled();
+
+    invoke.mockResolvedValueOnce({ ok: true, value: { models: ['local:latest'] } });
+    expect(await api.ai.listModels({ provider: 'ollama' })).toEqual({
+      ok: true,
+      value: { models: ['local:latest'] },
+    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('ai:list-models', { provider: 'ollama' });
+    for (const value of [
+      { models: ['invalid name'] },
+      { models: Array.from({ length: aiModelsLimit + 1 }, () => 'local') },
+      { models: ['local'], credential: 'secret' },
+    ]) {
+      invoke.mockResolvedValueOnce({ ok: true, value });
+      expect(await api.ai.listModels({ provider: 'ollama' })).toMatchObject(malformed);
+    }
+    invoke.mockResolvedValue({ ok: true, value: { enabled: true } });
+    expect(await api.ai.configure({ model: 'test', provider: 'ollama' })).toMatchObject(malformed);
+    expect(await api.repository.getStatistics(statistics)).toMatchObject(malformed);
   });
 });
