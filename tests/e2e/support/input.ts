@@ -221,6 +221,14 @@ export class TauriKeyboard {
   }
 }
 
+/**
+ * The whole pixel of the web view, as the protocol takes it, for a coordinate of the page. On a
+ * zoomed page it is the first one that is not before the coordinate: WebKitGTK 2.52 cuts what the
+ * page is told to a whole number, so the nearest one could be reported a pixel short.
+ */
+const devicePixel = (coordinate: number, scale: number): number =>
+  Math.ceil(scale * Math.round(coordinate) - 1e-6);
+
 export class TauriMouse {
   private readonly input: Input;
   private readonly keyboard: TauriKeyboard;
@@ -261,9 +269,8 @@ export class TauriMouse {
           type: 'pointerMove',
           origin: 'viewport',
           duration: 0,
-          // The protocol takes whole pixels.
-          x: Math.round(scale * (fromX + ((x - fromX) * step) / steps)),
-          y: Math.round(scale * (fromY + ((y - fromY) * step) / steps)),
+          x: devicePixel(fromX + ((x - fromX) * step) / steps, scale),
+          y: devicePixel(fromY + ((y - fromY) * step) / steps, scale),
         },
       });
     this.x = x;
@@ -336,8 +343,8 @@ export class TauriMouse {
             type: 'scroll',
             origin: 'viewport',
             duration: 0,
-            x: Math.round(scale * this.x),
-            y: Math.round(scale * this.y),
+            x: devicePixel(this.x, scale),
+            y: devicePixel(this.y, scale),
             deltaX: Math.round(deltaX),
             deltaY: Math.round(deltaY),
           },
