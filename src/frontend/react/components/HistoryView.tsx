@@ -379,6 +379,10 @@ export function HistoryView({
     setExpandedMergeIds(new Set());
   }, []);
 
+  const [revealedRow, setRevealedRow] = useState<{
+    readonly id: string;
+    readonly block: ScrollLogicalPosition;
+  }>();
   const reveal = useCallback(
     (id: string, block: ScrollLogicalPosition = 'nearest') => {
       const owners = projection.hiddenByMerge.get(id);
@@ -404,15 +408,20 @@ export function HistoryView({
           scroll.scrollTop = top + graphRowHeight - scroll.clientHeight;
         setViewport({ top: scroll.scrollTop, height: scroll.clientHeight });
       }
-      window.requestAnimationFrame(() =>
-        document.getElementById(`history-commit-${id}`)?.scrollIntoView({ block }),
-      );
+      setRevealedRow({ id, block });
     },
     [collapseAllMode, commits, projection.hiddenByMerge, selectCommit, virtualized],
   );
+  // The row exists once the changes above are rendered. Scrolling there and then, not a frame later,
+  // never takes back what the user scrolls meanwhile.
+  useLayoutEffect(() => {
+    if (!revealedRow) return;
+    restoreScroll.current = 0;
+    document.getElementById(`history-commit-${revealedRow.id}`)?.scrollIntoView({ block: revealedRow.block });
+  }, [revealedRow]);
 
   // A commit chosen elsewhere, such as a search result, is selected once its page has loaded.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (revealRequest?.status !== 'ready') return;
     reveal(revealRequest.commitId, 'center');
     finishReveal(revealRequest.token);

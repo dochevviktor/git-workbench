@@ -81,10 +81,25 @@ test('catalogue history navigation, search scopes, highlights and session state 
     await expect(page.locator('.commit-row.selected')).toContainText('Message 1');
     await expect(page.locator('.commit-row.selected')).toHaveAttribute('data-commit-id', root);
     await list.focus();
+    // Whoever scrolls as soon as the newest commit is there stays where they scrolled to.
+    await page.locator('.history-view').evaluate((view) => {
+      const observer = new MutationObserver(() => {
+        const first = view.querySelector('[data-testid="history-commit"]');
+        if (first?.getAttribute('aria-selected') !== 'true') return;
+        observer.disconnect();
+        view.querySelector('.commit-list-scroll')!.scrollTop = 480;
+      });
+      observer.observe(view, { attributes: true, childList: true, subtree: true });
+    });
     await page.keyboard.press('Home');
     await expect(page.getByText(/History from commit/u)).toHaveCount(0);
     await expect(page.getByTestId('history-commit').first()).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('.history-view')).toHaveAttribute('aria-busy', 'false');
+    const settled = await page.locator('.commit-list-scroll').evaluate(async (element) => {
+      for (let frame = 0; frame < 3; frame += 1) await new Promise(requestAnimationFrame);
+      return element.scrollTop;
+    });
+    expect(settled).toBe(480);
     for (const size of [200, 300]) {
       await page.locator('.commit-list-scroll').evaluate((element) => {
         element.scrollTop = element.scrollHeight;
