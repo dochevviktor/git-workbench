@@ -49,9 +49,9 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          paths: ['electron', ...builtinModules.filter((name) => !name.startsWith('node:'))],
+          paths: builtinModules.filter((name) => !name.startsWith('node:')),
           // The Tauri API is reached through the bridge alone; everything else uses `window.desktop`.
-          patterns: ['node:*', '**/backend/**', '@tauri-apps/**'],
+          patterns: ['node:*', '@tauri-apps/**'],
         },
       ],
     },
@@ -62,8 +62,8 @@ export default tseslint.config(
       'no-restricted-imports': [
         'error',
         {
-          paths: ['electron', ...builtinModules.filter((name) => !name.startsWith('node:'))],
-          patterns: ['node:*', '**/backend/**'],
+          paths: builtinModules.filter((name) => !name.startsWith('node:')),
+          patterns: ['node:*'],
         },
       ],
     },

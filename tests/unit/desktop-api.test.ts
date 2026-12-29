@@ -1399,7 +1399,7 @@ describe('preload capability API', () => {
     expect(await result).toMatchObject({ ok: false, error: { code: 'TIMEOUT' } });
   });
 
-  it('validates events, hides the Electron event, and unsubscribes exactly once', () => {
+  it('validates events, hides the event of the transport, and unsubscribes exactly once', () => {
     const { api, emitter } = fixture();
     const listener = vi.fn();
     const channel = events.windowStateChanged.channel;

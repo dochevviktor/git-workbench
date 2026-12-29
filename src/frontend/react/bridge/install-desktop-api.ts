@@ -12,9 +12,8 @@ function freeze<Value extends object>(value: Value): Value {
 /**
  * Publishes the desktop API as `window.desktop`, where the renderer has always found it.
  *
- * The Electron preload script used to do this from an isolated world. In the Tauri shell the same
- * validated API object is built here, in the page, on top of the shell's single `ipc` command. It is
- * installed once, before any component is imported, and cannot be replaced afterwards.
+ * The validated API object is built here, in the page, on top of the shell's single `ipc` command. It
+ * is installed once, before any component is imported, and cannot be replaced afterwards.
  */
 export function installDesktopApi(): void {
   if (window.desktop !== undefined || !isTauri()) return;

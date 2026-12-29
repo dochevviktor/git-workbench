@@ -1,12 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "types": ["node"], "lib": ["ES2022", "DOM"], "allowImportingTsExtensions": true },
-  "include": [
-    "*.ts",
-    "scripts/**/*.ts",
-    "src/backend/**/*.ts",
-    "src/common/**/*.ts",
-    "src/frontend/react/env.d.ts",
-    "tests/**/*.ts"
-  ]
+  "include": ["*.ts", "scripts/**/*.ts", "src/common/**/*.ts", "src/frontend/react/env.d.ts", "tests/**/*.ts"]
 }

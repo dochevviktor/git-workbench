@@ -6,8 +6,8 @@ The application is a Tauri 2 shell with a Rust backend. The React renderer, the 
 `src/common/ipc/` and every channel name are unchanged. The dated feature notes below were written
 for the Electron implementation: where they say "main" read the Rust backend, and where they say
 "preload" read the renderer bridge. The sections on boundaries, build, contract, windows and
-security describe the Tauri application. The Electron code in `src/backend/` is a frozen reference until
-the remaining end-to-end tests are ported. State, evidence and remaining work are in the
+security describe the Tauri application. The Electron code was removed on 2026-12-29; commit `6e0d99f`
+is the last one that ran on it alone. State, evidence and remaining work are in the
 [migration record](reviews/tauri-migration.md); defects taken over from the original backend are
 in the [defect list](reviews/tauri-migration-defects.md).
 

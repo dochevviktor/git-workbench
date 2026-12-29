@@ -6,22 +6,16 @@
   "author": "Viktor Dochev",
   "license": "MIT",
   "type": "module",
-  "main": "out/main/index.cjs",
-  "desktopName": "git-workbench.desktop",
   "engines": {
     "node": "^24.13.0",
     "npm": ">=11"
   },
   "scripts": {
-    "postinstall": "install-electron",
     "dev": "tauri dev",
     "dev:renderer": "vite",
-    "dev:electron": "electron-vite dev --watch",
     "start:dev": "npm run dev",
     "start": "npm run dev",
-    "start:electron": "electron-vite preview",
     "build": "npm run typecheck && npm run build:renderer",
-    "build:electron": "electron-vite build",
     "build:renderer": "vite build",
     "build:notices": "node scripts/dependency-notices.ts",
     "tauri": "tauri",
@@ -56,7 +50,6 @@
     "package:dir": "npm run typecheck && node scripts/package-tauri.ts dir"
   },
   "devDependencies": {
-    "@axe-core/playwright": "4.13.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.63.0",
     "@tauri-apps/api": "^2.13.0",
@@ -66,9 +59,6 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.2.0",
     "axe-core": "4.13.0",
-    "electron": "^44.4.1",
-    "electron-builder": "^26.15.3",
-    "electron-vite": "^5.0.0",
     "eslint": "^10.10.0",
     "eslint-config-prettier": "^10.0.0",
     "eslint-plugin-react-hooks": "^7.1.1",

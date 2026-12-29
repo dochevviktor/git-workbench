@@ -4,9 +4,9 @@ Read `docs/implementation-plan.md` and `docs/architecture.md` before implementin
 Use the requested phase and its acceptance criteria as the scope. Preserve unrelated user changes.
 
 The application is a Tauri 2 shell with a Rust backend (`src-tauri/`) and a React renderer
-(`src/frontend/react`). The earlier Electron/TypeScript backend in `src/backend/` is a frozen
-reference kept only until the remaining end-to-end tests are ported; do not extend it. See
-`docs/reviews/tauri-migration.md` for the state of the migration and what is left.
+(`src/frontend/react`). It was an Electron application until December 2026; documents and comments
+that say "main" or "preload" describe that one. See `docs/reviews/tauri-migration.md` for what is left
+of the migration.
 
 - Author the renderer, the shared contracts, scripts, JavaScript-side tests and executable
   configuration in TypeScript/TSX. Author the backend and the shell in Rust: Git semantics, stores
@@ -47,7 +47,7 @@ reference kept only until the remaining end-to-end tests are ported; do not exte
 - Use npm and the committed lockfile, and cargo with the committed `src-tauri/Cargo.lock`. For a
   completed phase run the relevant tests plus `npm run check`, `npm run build`, `npm run lint:rust`,
   `npm run test:rust` and `cargo fmt --all -- --check` in `src-tauri`; run
-  `npm run test:e2e:tauri` when changing startup, the bridge, the shell, or packaging, and
+  `npm run test:e2e` when changing startup, the bridge, the shell, or packaging, and
   `npm run test:package` when changing packaging.
 - A known defect taken over from the original backend is recorded in
   `docs/reviews/tauri-migration-defects.md`; update that list when one is fixed or found.
@@ -69,8 +69,8 @@ reference kept only until the remaining end-to-end tests are ported; do not exte
 
 ## Local graphical testing
 
-- Detect the host OS. The bridge instructions below apply only to the Linux host. Windows and
-  macOS builds of the Tauri shell have not been compiled or run yet. `npm run test:capabilities`
+- Detect the host OS. The bridge instructions below apply only to the Linux host. The code compiles
+  and lints for Windows and macOS (cross-checked), but has not been run there. `npm run test:capabilities`
   reports automatic OS/tool/symlink selection. Use `npm.cmd` when PowerShell blocks `npm.ps1`.
 
 - The Linux host uses `wayland-bridge.service` to forward its display through waypipe with `--no-gpu --xwls`.
@@ -80,25 +80,17 @@ reference kept only until the remaining end-to-end tests are ported; do not exte
   a compositor or a portal by hand: a first launch of that kind took over the user's document
   portal. Use the two entry points below, which build a private headless desktop (its own session
   bus that can activate nothing, its own headless compositor) and stop everything they started.
-  - `npm run test:e2e:tauri` builds the renderer and a test build of the application (cargo
-    features `tauri/custom-protocol,e2e`) and runs the Playwright-style suite in `tests/e2e/tauri/`
+  - `npm run test:e2e` builds the renderer and a test build of the application (cargo
+    features `tauri/custom-protocol,e2e`) and runs the Playwright-style suite in `tests/e2e/`
     through WebKitWebDriver. `-- --no-build` reuses the binary; a file name or `-g` selects tests.
     The `e2e` feature adds a control channel for scripted dialogs and similar test doubles; it
     cannot be compiled into a release build.
   - `node scripts/tauri-headless.ts verify --binary <binary> --evidence <dir>` checks a built
     application (window, document, bridge, a few requests); `look` opens it with arguments and
     saves a screenshot, the page text, the time to ready and the memory of its processes.
-- A test in `tests/e2e/tauri/` is the port of the file of the same name in `tests/e2e/`: it imports
-  `test`, `expect` and `launch` from `tests/e2e/support`, and replaces each reach into Electron's
-  main process by a call on `app.desktop` or `app.control`. Keep the original assertions. A test
-  that fails because the application behaves differently is recorded, not rewritten to pass.
-- `npm run test:e2e` still runs the not yet ported files against the Electron reference build,
-  headless on Ozone's `headless` platform, with `DISPLAY` and `WAYLAND_DISPLAY` dropped from the
-  child environment. It never opens a window on the user's desktop. Use it as is.
-- To watch an Electron run, set `ELECTRON_TEST_OZONE_PLATFORM=x11` and read the bridge's X11 display
-  from `$XDG_RUNTIME_DIR/piped-display` for each launch; do not hardcode a display number or execute
-  the file as shell code. Add `ELECTRON_TEST_DISABLE_GPU=1` there, because that display is software
-  rendered. Native Wayland Playwright startup times out on this host.
+- A test imports `test`, `expect` and `launch` from `tests/e2e/support` and scripts the shell (dialogs,
+  the clipboard, menus, windows) through `app.desktop` and `app.control`. A test that fails because the
+  application behaves wrongly is recorded, not rewritten to pass.
 - Reuse the bridge rather than starting another X server. Preserve the Wayland/audio environment and
   the sandboxes; do not change or restart the user's bridge or IDE services for routine testing.
 - The web process runs in WebKitGTK's bubblewrap sandbox, which the application turns on at
@@ -106,10 +98,3 @@ reference kept only until the remaining end-to-end tests are ported; do not exte
 - Check window moving, edge resizing, minimize/maximize, and the window frame on native Wayland
   (`npm run dev` on a real session). The headless desktop has no seat keyboard and no window
   decorations to judge.
-
-To watch an Electron reference test through the existing Linux bridge (Bash):
-
-```bash
-DISPLAY="$(< "$XDG_RUNTIME_DIR/piped-display")" ELECTRON_TEST_OZONE_PLATFORM=x11 \
-  ELECTRON_TEST_DISABLE_GPU=1 npm run test:e2e
-```

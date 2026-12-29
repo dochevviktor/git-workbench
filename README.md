@@ -66,7 +66,7 @@ npm run check          # Type checks, lint, formatting and JavaScript-side tests
 npm run lint:rust      # cargo clippy for the workspace, warnings refused
 npm run test:rust      # cargo test for the workspace
 npm run build          # Type checks and the renderer bundle Tauri embeds (out/tauri)
-npm run test:e2e:tauri # Build a test build and run the end-to-end tests headless
+npm run test:e2e       # Build a test build and run the end-to-end tests headless
 npm run package        # Build the host platform's packages into release/
 npm run package:dir    # Build the release binary without packaging it
 npm run test:package   # Check the built packages and start the application from each
@@ -78,10 +78,9 @@ is in `src/common/ipc`. Linux packaging produces a deb and an rpm; build install
 respective operating systems. Local packaging does not publish a release. `package.json` is the
 sole source of the application release version.
 
-The earlier Electron backend in `src/backend/` is kept as a reference until the remaining
-end-to-end tests are ported; `npm run test:e2e` still runs those against it. See the
-[migration record](docs/reviews/tauri-migration.md) for the state of the move and what is left, and
-the [list of known defects](docs/reviews/tauri-migration-defects.md).
+The application was an Electron one until December 2026. See the
+[migration record](docs/reviews/tauri-migration.md) for what is left of the move, and the
+[list of known defects](docs/reviews/tauri-migration-defects.md).
 
 End-to-end tests run on a private headless desktop and never open a window on yours. Run
 `npm run test:capabilities` to inspect available test tools.

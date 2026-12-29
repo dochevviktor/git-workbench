@@ -5,9 +5,8 @@ import { defineConfig } from 'vite';
 import { dependencyNotices } from './scripts/dependency-notices';
 
 /**
- * The renderer build of the Tauri shell: the same document, plugins and output conventions as the
- * renderer section of `electron.vite.config.ts`, written to `out/tauri` so that neither build
- * replaces the other's output.
+ * The renderer build of the Tauri shell, written to `out/tauri`, where `src-tauri/tauri.conf.json`
+ * takes it from.
  */
 
 type ContentSecurityPolicy = Record<string, string | string[]>;
