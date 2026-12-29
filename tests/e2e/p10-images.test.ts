@@ -6,7 +6,14 @@ import { start } from './fixture';
 import { expect, test } from './support';
 import type { Application } from './support';
 import { GitRunner } from '../helpers/git';
-import { bmpFixture, gifFixture, pngFixture, svgFixture, tgaFixture } from '../helpers/image-fixture';
+import {
+  bmpFixture,
+  gifFixture,
+  pngFixture,
+  svgFixture,
+  tgaFixture,
+  webpFixture,
+} from '../helpers/image-fixture';
 import { openTrustedFixture } from './trusted-fixture';
 import { lfsPointer } from '../helpers/lfs-fixture';
 
@@ -39,6 +46,7 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
     await writeFile(join(cwd, 'bitmap.bmp'), bmpFixture());
     await writeFile(join(cwd, 'raster.tga'), tgaFixture(true));
     await writeFile(join(cwd, 'first.gif'), gifFixture());
+    await writeFile(join(cwd, 'photo.webp'), webpFixture());
     await writeFile(
       join(cwd, 'unsafe.svg'),
       Buffer.from(
@@ -54,20 +62,6 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
     page.on('request', (request) => {
       if (request.url().startsWith('https:')) requests.push(request.url());
     });
-    const webp = await page.evaluate(async (png) => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${png}`;
-      await image.decode();
-      const canvas = document.createElement('canvas');
-      canvas.width = 160;
-      canvas.height = 120;
-      canvas.getContext('2d')!.drawImage(image, 0, 0);
-      return canvas.toDataURL('image/webp', 1).split(',')[1]!;
-    }, pngFixture().toString('base64'));
-    const photo = Buffer.from(webp, 'base64');
-    // A web view that cannot encode WebP answers with a PNG instead.
-    expect(photo.subarray(8, 12).toString('latin1')).toBe('WEBP');
-    await writeFile(join(cwd, 'photo.webp'), photo);
     const status = (await run(['status', '--porcelain=v2'])).stdout;
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
     await page.reload();
@@ -106,6 +100,16 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
       await select(path);
       await expect(viewer.getByRole('img', { name: 'New image', exact: true })).toBeVisible();
     }
+    // The WebP, the last one, has its two colours.
+    expect(
+      await viewer.getByRole('img', { name: 'New image', exact: true }).evaluate((node) => {
+        const context = (node as HTMLCanvasElement).getContext('2d')!;
+        return [0, 159].map((x) => [...context.getImageData(x, 119, 1, 1).data]);
+      }),
+    ).toEqual([
+      [35, 95, 165, 255],
+      [35, 175, 165, 255],
+    ]);
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });

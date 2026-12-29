@@ -76,6 +76,35 @@ export function gifFixture(): Buffer {
   ]);
 }
 
+/** A lossless WebP of two colours side by side, one bit for each pixel. */
+export function webpFixture(width = 160, height = 120): Buffer {
+  const bits: number[] = [];
+  const put = (value: number, count: number) => {
+    for (let bit = 0; bit < count; bit++) bits.push((value >> bit) & 1);
+  };
+  put(0x2f, 8);
+  put(width - 1, 14);
+  put(height - 1, 14);
+  // No alpha, version 0, no transform, no colour cache, one group of prefix codes.
+  put(0, 1 + 3 + 1 + 1 + 1);
+  // Green has two symbols of one bit each; red, blue, alpha and distance have one that takes none.
+  put(0b111, 3);
+  put(95, 8);
+  put(175, 8);
+  for (const only of [35, 165, 255, 0]) {
+    put(0b101, 3);
+    put(only, 8);
+  }
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) put(x < width / 2 ? 0 : 1, 1);
+  const image = Buffer.alloc(Math.ceil(bits.length / 8));
+  bits.forEach((bit, index) => (image[index >> 3]! |= bit << (index & 7)));
+  const padded = Buffer.concat([image, Buffer.alloc(image.length % 2)]);
+  const header = Buffer.from('RIFF\0\0\0\0WEBPVP8L\0\0\0\0', 'latin1');
+  header.writeUInt32LE(4 + 8 + padded.length, 4);
+  header.writeUInt32LE(image.length, 16);
+  return Buffer.concat([header, padded]);
+}
+
 export function svgFixture(color = '#235fa5'): Buffer {
   return Buffer.from(
     `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120" viewBox="0 0 160 120"><rect width="160" height="120" fill="${color}"/><circle cx="60" cy="60" r="20" fill="#f0af23"/></svg>`,
