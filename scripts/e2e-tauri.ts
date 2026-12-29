@@ -16,11 +16,12 @@
  * refused and the application's output under test-results/.
  *
  * `--no-build` skips 1 and 2. GW_E2E_TAURI_BINARY names another binary (then nothing is built).
+ * GW_TEST_GIT_LFS_DIR names a directory with `git-lfs` where it is not installed.
  */
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { webKitWebDriver } from '../tests/e2e/support/headless-desktop.ts';
 
 const repository = resolve(import.meta.dirname, '..');
@@ -91,9 +92,14 @@ if (!readFileSync(binary).includes(marker)) {
   process.exit(1);
 }
 
+// The directory the Rust tests take Git LFS from where it is not installed. Git, the tests and the
+// application find `git lfs` on the search path.
+const lfs = process.env.GW_TEST_GIT_LFS_DIR;
+const searchPath = lfs ? { PATH: [lfs, process.env.PATH].filter(Boolean).join(delimiter) } : {};
+
 step(
   'End-to-end tests against the Tauri build',
   process.execPath,
   [join(repository, 'node_modules/@playwright/test/cli.js'), 'test', ...playwrightArguments],
-  { env: { ...process.env, GW_E2E_TARGET: 'tauri', GW_E2E_TAURI_BINARY: binary } },
+  { env: { ...process.env, ...searchPath, GW_E2E_TARGET: 'tauri', GW_E2E_TAURI_BINARY: binary } },
 );
