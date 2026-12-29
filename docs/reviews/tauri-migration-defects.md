@@ -22,7 +22,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 - Saving an old version of a file over 8 MiB, or one from a revision that is gone, shows only the generic internal error, not the reason (e1, by reading).
 - Saving an old version of a file into a missing folder, or a write that fails, shows only the generic internal error (e1, by reading).
-- A saved old version always gets file mode 0600, also when it replaces a file with other permissions (e1, by reading).
 - When saving an old version of a file, the repository's other linked worktrees are not protected as destinations (e1, by reading).
 - History pages, file histories and blames of all tabs of a window share four places; a fifth request is refused (e1, by reading).
 - A history, file history or blame read that hits the 20 s limit is reported as cancelled, not as too slow (e1, by reading).
@@ -121,8 +120,7 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 - **Data loss:** Aborting or skipping a rebase overwrites any edit in a file marked assume-unchanged (c3 and e5, seen with real Git).
 - **Data loss:** A real merge that Git refuses overwrites edits in files marked assume-unchanged while it restores its state (c3 and e5, seen with real Git).
-- **Data loss:** Saving a patch writes straight onto the chosen file: a failed write leaves a partial file, and a symbolic link is followed (e5, by reading).
-- The patch save does not keep the destination out of the working tree or `.git`, and sets mode 0600 only on a file it creates (e5, by reading).
+- The patch save does not keep the destination out of the working tree or `.git` (e5, by reading).
 - The merge or rebase preview shows the generic internal error when the source no longer exists or Git fails (e5, by reading).
 - Copying a patch shows the generic internal error for a missing commit or stash, a merge without a chosen parent or a too large patch (e5, by reading).
 - A copied patch has no size limit of its own for the clipboard (e5, by reading).
@@ -183,32 +181,14 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### Custom commands and external tools
 
-- **Data loss:** An external tool still open after 300 s is stopped; a longer editor or merge session loses its temporary files and its saved merge (d6, seen).
-- **Data loss:** A merge tool that saves and then exits with an error status has its saved result discarded (d6, seen).
-- **Data loss:** A tool that hands over to a running instance returns at once: its files are deleted while open, and the merge is read before it is saved (d6, by reading).
-- **Data loss:** A tool that prints more than 64 KiB is stopped ("Output limit reached (64 KiB)."), also a graphical one in the middle of a session (d6, seen).
-- **Data loss:** If the tool leaves a folder that cannot be removed, a completed run fails, a saved merge included, and the folder stays (d6, seen).
-- **Data loss:** In an unstaged diff the tool gets a copy of the working file; what the user edits there is discarded without notice (d6, by reading).
-- **Data loss:** Exporting custom commands overwrites the chosen file in place, so a failed write leaves it cut off; mode 0600 applies only to a new file (e6, by reading).
-- A merge tool that exits normally without saving returns the unchanged file, conflict markers included, as "ready for review" (d6, seen).
-- If the conflict changes while a merge tool is open, its result is ignored later without a message (d6, seen).
-- Merge output over 2 MiB is refused with "External tools support regular files up to 8 MiB.", the wrong number (d6, seen).
-- A merge tool that deletes its output file gives a raw system error as the message (d6, seen).
-- While an external tool is open, every other change to the repository waits and any second operation is refused (d6, seen).
-- A staged deletion cannot be shown in a diff tool: "The selected file is no longer available." (d6, seen).
 - A text conflict that is not UTF-8 is refused for a merge tool as "binary or submodule" (d6, seen); so is one over the size limit (by reading).
-- A file after the 10,000th change of a commit cannot be shown in a diff tool, though an editor opens it (d6, seen).
-- A missing program, a folder and a file that may not be executed all give the same message (d6, seen).
 - A tool name without `/` in a hand-edited settings file is checked in the working directory but started through `PATH` (d6, seen).
-- An editor is refused for a working file over 8 MiB although it is given the file itself (d6, by reading).
-- The copy given to a tool keeps the file's own name, which can contain a line break or control characters (d6, seen).
 - The folders for each side of a comparison are created with the default mode; only the 0700 parent protects them (d6).
 - A terminal tool cannot be asked for Git credentials, and `XAUTHORITY` is not passed on to tools (d6, by reading).
 - The repository name and text the user typed can begin with `-` and reach a custom command's program as an option (b9).
 - Inside a Bash custom command, programs are found through `PATH` as it is, relative entries included (b9).
 - Stopping a command could in theory signal another process that has since received the same process or group number (b9, by reading).
 - A command that is not waited for stays in the application's session, so systemd may end it with the application's unit (b9).
-- Saving a 101st custom command shows only an internal error; only the import explains the limit (a2, by reading).
 
 ### Git LFS
 
@@ -255,6 +235,29 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - A failed save of the window position leaves its temporary file behind (a2, by reading).
 - A passing read error on the saved window position sets the file aside, as if it were damaged (a2, by reading).
 - An event sent in the first moments of a page can arrive before the page listens and is then lost (shell; not seen).
+
+## Fixed after the port
+
+Defects taken over from the original and corrected since, with the commit that explains each.
+
+### External tools and custom commands
+
+- A tool runs until the user closes it: no time limit, and output beyond 64 KiB no longer stops it (3fd684a).
+- An open tool no longer keeps the repository busy; up to eight can be open (a110dcc).
+- What a merge tool saved decides the result, not its exit status, and each case has its own message (a0a64bb).
+- A folder the tool leaves behind no longer fails the run (fd8ce1c).
+- The files of a tool that hands over to a running instance stay until the window closes (ab25730).
+- A merge saved while the conflict changed is kept, reported and can still be reviewed (2c1dee7).
+- A diff tool gets the working file itself, so edits made there are not lost (ce91a31).
+- A staged deletion, and every file of a commit with more than 10,000 changes, can be shown in a diff tool (9db92f3, b7c91f5).
+- An editor opens a working file of any size (bbe559c).
+- A missing program, a folder and a file that may not be executed have different messages (e450686).
+- Control characters are left out of the names of a tool's copies (55a23f6).
+- The 101st custom command is refused with the limit (fdabf60).
+
+### Files saved where the user chose
+
+- An old version, a patch and an exported custom command are written beside the destination and moved into place. An existing file keeps its permissions; a link, a file with a second name and a read-only file are refused (008d20e, d293148, b9b7de6).
 
 ## Defects of the original that the port no longer has
 

@@ -23,11 +23,13 @@ Missing/non-executable programs produce an actionable error. This preset uses an
 adapter; Git Workbench does not install a terminal or assume one is available.
 
 Conflict editor offers configured merge tools for bounded text conflicts. Main writes BASE/LOCAL/
-REMOTE and a separate MERGED file to a private temporary directory. On successful exit, Review Merge
-Output returns that draft to the existing editor. Resolve and Stage remains explicit and revalidates
-the original conflict snapshot. Tool success alone never changes Git's unmerged index or finishes
-the merge/rebase. Editor/diff/terminal dialogs may close while jobs remain in Activity. Merge review
-stays open until completion/cancellation so its draft remains reachable; Discard Merge Output is explicit.
+REMOTE and a separate MERGED file to a private temporary directory. When the tool closes, what it saved
+decides, not its exit status: Review Merge Output returns that draft to the existing editor. Resolve and
+Stage remains explicit and revalidates the conflict. Tool success alone never changes Git's unmerged
+index or finishes the merge/rebase. Every dialog may be closed while its tool stays open in Activity; an
+open tool does not keep the repository busy. The conflict editor then offers "Review merge from …"
+until the file is staged. If the conflict changed while the tool was open, the user is told and the
+saved file is named (2026-12-29).
 Tools start from the working conflict file; applying their output replaces any unsaved editor draft.
 
 ## Independent specification and boundaries
