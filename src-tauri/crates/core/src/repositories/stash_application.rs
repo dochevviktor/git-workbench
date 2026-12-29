@@ -11,6 +11,7 @@
 pub(crate) mod journal_file;
 
 use std::collections::HashSet;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -177,7 +178,7 @@ pub async fn read_stash_application(git_dir: &Path) -> Result<Option<StashApplic
     };
     let text = match read_regular_file(&git_dir.join(STASH_APPLICATION_FILE), JOURNAL_SIZE_LIMIT).await {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(unreadable()),
     };
     serde_json::from_str::<Document>(&text)
@@ -402,6 +403,24 @@ async fn save_journal(git_dir: &Path, journal: &StashApplication) -> Result<()> 
 /// is already gone is not an error.
 pub async fn finish_stash_application(git_dir: &Path) -> Result<()> {
     Ok(remove_if_present(&git_dir.join(STASH_APPLICATION_FILE)).await?)
+}
+
+/// Forgets an application that failed without changing anything, so that nothing is left to finish
+/// or abort. Expects that no tracked file is changed now, as was so when the application began.
+///
+/// Returns whether that was the case: no file the application would have created is there. A record
+/// that cannot be read or removed stays, and Recovery offers what it always does.
+pub async fn forget_refused_stash_application(git_dir: &Path, cwd: &Path) -> bool {
+    let Ok(Some(journal)) = read_stash_application(git_dir).await else {
+        return false;
+    };
+    for path in &journal.created_paths {
+        match tokio::fs::symlink_metadata(cwd.join(path)).await {
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+            _ => return false,
+        }
+    }
+    finish_stash_application(git_dir).await.is_ok()
 }
 
 /// Undoes a recorded application: the recorded tracked paths are restored from `HEAD` in the index

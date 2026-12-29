@@ -26,7 +26,7 @@ use crate::repositories::stash::{
     drop_stash, read_stashes, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
 };
 use crate::repositories::stash_application::{
-    begin_stash_application, finish_stash_application, read_stash_application,
+    begin_stash_application, finish_stash_application, forget_refused_stash_application, read_stash_application,
 };
 use crate::repositories::working_tree::{
     read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeStatus, RepositoryWorkingChanges,
@@ -422,37 +422,39 @@ async fn act_on_stash(
         ));
     }
     handle.set_command(&format!("git stash apply --index {}", quoted(&entry.selector)));
-    let applied = async {
-        begin_stash_application(runner, cwd, context.git_dir, &entry.commit_id, None).await?;
-        let options = RunOptions::new(cwd)
-            .cancel(Some(handle.cancel.clone()))
-            .timeout_ms(STASH_TIMEOUT_MS)
-            .max_output_bytes(LONG_OUTPUT_LIMIT);
-        runner
-            .run(
-                &git_args!["stash", "apply", "--index", entry.commit_id.as_str()],
-                options,
-            )
-            .await?;
-        finish_stash_application(context.git_dir).await
+    let retained = if pop {
+        "The stash could not be applied, so it was retained."
+    } else {
+        "The stash could not be applied. It was retained."
     };
-    if let Err(error) = applied.await {
+    if let Err(error) = begin_stash_application(runner, cwd, context.git_dir, &entry.commit_id, None).await {
         // What stands in the way of the application is said before Git runs, in its own words.
-        if let Some(expected) = error.as_expected() {
-            return Ok(failed(FailureReason::Other, expected.message.clone()));
-        }
-        let fallback = if pop {
-            "The stash could not be applied, so it was retained."
-        } else {
-            "The stash could not be applied. It was retained."
-        };
-        let failure = stash_command_failure(&error, fallback);
-        let left = ReadWorkingChangesInput::new(context.id, cwd);
-        return Ok(match read_working_changes(runner, left).await {
-            Ok(left) => in_conflict(failure, &left),
-            Err(_) => failure,
+        return Ok(match error.as_expected() {
+            Some(expected) => failed(FailureReason::Other, expected.message.clone()),
+            None => stash_command_failure(&error, retained),
         });
     }
+    let options = RunOptions::new(cwd)
+        .cancel(Some(handle.cancel.clone()))
+        .timeout_ms(STASH_TIMEOUT_MS)
+        .max_output_bytes(LONG_OUTPUT_LIMIT);
+    let applied = runner
+        .run(
+            &git_args!["stash", "apply", "--index", entry.commit_id.as_str()],
+            options,
+        )
+        .await;
+    if let Err(error) = applied {
+        let failure = stash_command_failure(&error, retained);
+        let left = read_working_changes(runner, ReadWorkingChangesInput::new(context.id, cwd)).await;
+        let Ok(left) = left else { return Ok(failure) };
+        // Git refuses some stashes before it changes a file. There is nothing to finish then.
+        if left.staged.is_empty() && left.unstaged.is_empty() {
+            forget_refused_stash_application(context.git_dir, cwd).await;
+        }
+        return Ok(in_conflict(failure, &left));
+    }
+    finish_stash_application(context.git_dir).await?;
     if !pop {
         return Ok(succeeded(format!(
             "Applied {}; the stash was retained.",

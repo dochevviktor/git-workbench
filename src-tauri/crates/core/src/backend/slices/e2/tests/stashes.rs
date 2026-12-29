@@ -1,12 +1,15 @@
 //! `repository:list-stashes`, `repository:get-stash-details` and
 //! `repository:start-stash-operation`.
 
+use std::fs;
+
 use serde_json::json;
 
 use super::{refused, succeeded, Fixture};
 use crate::dto::{FailureReason, OperationKind, OperationStatus};
 use crate::error::ErrorCode;
 use crate::ipc::channels::*;
+use crate::repositories::stash_application::STASH_APPLICATION_FILE;
 
 // stash-service.test.ts
 
@@ -582,6 +585,43 @@ async fn a_refused_stash_is_no_conflict_because_of_a_file_name() {
     );
     assert!(refused.message.contains("conflict.txt"), "{}", refused.message);
     assert_eq!(repository.read("conflict.txt"), "another\n");
+
+    // Git changed nothing, so nothing waits to be finished or aborted.
+    let record = repository.git_dir().join(STASH_APPLICATION_FILE);
+    assert!(!record.exists());
+    fs::remove_file(repository.path.join("conflict.txt")).unwrap();
+    succeeded(
+        &f.stash_action(json!({ "kind": "pop", "stashId": entry.commit_id }))
+            .await,
+    );
+    assert_eq!(repository.read("conflict.txt"), "saved\n");
+}
+
+/// Git restores the untracked files last, so the others are changed by then.
+#[tokio::test]
+async fn a_stash_that_was_applied_in_part_stays_to_be_finished_or_aborted() {
+    for changes_a_tracked_file in [true, false] {
+        let f = Fixture::stash().await;
+        let repository = &f.repository;
+        if changes_a_tracked_file {
+            repository.write("a.txt", "saved\n");
+        }
+        repository.write("one.txt", "saved\n");
+        repository.write("two.txt", "saved\n");
+        succeeded(
+            &f.stash_action(json!({ "kind": "save", "message": "", "includeUntracked": true, "paths": [] }))
+                .await,
+        );
+        let entry = f.stashes().await.remove(0);
+        repository.write("one.txt", "another\n");
+        let applied = f
+            .stash_action(json!({ "kind": "apply", "stashId": entry.commit_id }))
+            .await;
+        assert_eq!(applied.status, OperationStatus::Failed);
+        assert_eq!(repository.read("one.txt"), "another\n");
+        assert_eq!(repository.read("two.txt"), "saved\n");
+        assert!(repository.git_dir().join(STASH_APPLICATION_FILE).exists());
+    }
 }
 
 /// Entries that are still unmerged, but of no operation Git has a record of.
