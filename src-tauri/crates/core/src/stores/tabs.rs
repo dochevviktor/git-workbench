@@ -3,7 +3,7 @@
 //! The document is read once and kept in memory. Every change is applied to that state and then
 //! saved, one change at a time; a read waits for the changes requested before it. A document that
 //! cannot be understood is set aside as `<name>.corrupt-<milliseconds>` and the workspace starts
-//! empty, and a version 1 document is rewritten as version 2 when it is first read.
+//! empty, and a version 1 document is rewritten as version 2 when it is first read, if possible.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -396,7 +396,9 @@ impl RepositoryTabStore {
                 active_repository_id: legacy.active_repository_id,
                 recently_closed: Vec::new(),
             };
-            self.save(state).await?;
+            // The tabs are read, and the older document is still there to be read again. Every later
+            // change saves the whole state, and reports it when that fails.
+            let _ = self.save(state).await;
         } else {
             state.set_defaults();
             quarantine_document(&self.file_path).await?;
@@ -504,6 +506,35 @@ mod tests {
         restarted.add_tab(first.clone()).await.unwrap();
         assert_eq!(restarted.get_preferences().await.unwrap().recently_closed, []);
         assert_eq!(restarted.list_tabs().await.unwrap(), [second, first]);
+    }
+
+    /// A file that is missing while the migrated document is saved is not a missing document.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn keeps_the_tabs_of_an_older_document_that_cannot_be_rewritten() {
+        use std::os::fd::AsRawFd;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tabs.json");
+        let (first, second) = (tab('1', "/one"), tab('2', "/two"));
+        let older = json!({
+            "version": 1,
+            "tabOrientation": "vertical",
+            "activeRepositoryId": first.id,
+            "tabs": [first, second],
+        })
+        .to_string();
+        std::fs::write(&path, &older).unwrap();
+        // An open file can be read here, but no file can be created next to it.
+        let open = std::fs::File::open(&path).unwrap();
+        let tabs = store(format!("/proc/self/fd/{}", open.as_raw_fd()));
+        let error = tabs.save(&State::default()).await.unwrap_err();
+        assert!(matches!(&error, Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound));
+
+        assert_eq!(tabs.list_tabs().await.unwrap(), [first.clone(), second]);
+        let preferences = tabs.get_preferences().await.unwrap();
+        assert_eq!(preferences.active_repository_id, Some(first.id));
+        assert!(preferences.repository_list_visible);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), older);
     }
 
     #[tokio::test]
