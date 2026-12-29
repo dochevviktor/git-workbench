@@ -42,8 +42,8 @@ use super::working_tree::{read_working_changes, ReadWorkingChangesInput, Reposit
 mod hidden_edits;
 
 pub(super) use hidden_edits::{
-    keep_edits_from_before, keep_hidden_edits, native, read_hidden_edits, shown_hidden_edits, HiddenEdit, KeptEdits,
-    HIDDEN_LISTING_LIMIT,
+    abandoned_edits, keep_edits_from_before, keep_hidden_edits, native, read_hidden_edits, shown_hidden_edits,
+    HiddenEdit, KeptEdits, HIDDEN_LISTING_LIMIT,
 };
 
 const HISTORY_OPERATION_TIMEOUT_MS: u64 = 10 * 60 * 1000;

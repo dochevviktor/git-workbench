@@ -13,10 +13,11 @@
 //! records the conflict beside it. Any mark of the file is lost then. The abort replaces the file
 //! with the committed version.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use super::{differ_from_index, edited_files, native, present_files, shown_names, Kind, Marked, HIDDEN_LISTING_LIMIT};
@@ -28,6 +29,69 @@ const TIMEOUT_MS: u64 = 60_000;
 
 /// The folder in the Git directory that holds the kept files, before its unique end.
 const FOLDER: &str = "git-workbench-kept-edits-";
+
+/// The most folders that are reported. One is left for each time the application was killed at the
+/// wrong moment.
+const ABANDONED_LIMIT: usize = 100;
+
+/// The folders of the operations that run now, which will put their files back themselves.
+static IN_USE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn in_use() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Marks a folder as in use while it exists.
+struct InUse(PathBuf);
+
+impl InUse {
+    fn mark(folder: &Path) -> Self {
+        in_use().insert(folder.to_owned());
+        Self(folder.to_owned())
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        in_use().remove(&self.0);
+    }
+}
+
+/// The folders in `git_dir` with kept files that nobody will put back any more: the application was
+/// killed in the middle, or it could not put them back. A folder without a file is not reported.
+pub(in crate::repositories) async fn abandoned_edits(git_dir: &Path) -> Vec<String> {
+    let git_dir = git_dir.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(&git_dir) else {
+            return Vec::new();
+        };
+        let mut folders: Vec<PathBuf> = entries
+            .filter_map(io::Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(FOLDER))
+            .map(|entry| entry.path())
+            .filter(|folder| !in_use().contains(folder) && contains_file(folder))
+            .take(ABANDONED_LIMIT)
+            .collect();
+        folders.sort();
+        folders
+            .into_iter()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Whether there is anything but folders in `folder`.
+fn contains_file(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries.filter_map(io::Result::ok).any(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|kind| !kind.is_dir() || contains_file(&entry.path()))
+        })
+    })
+}
 
 /// Keeps the edited files that a hard reset would replace. `cwd` is the root of the working tree.
 ///
@@ -127,10 +191,12 @@ async fn keep(cwd: &Path, git_dir: &Path, edits: Vec<Marked>, reason: Reason) ->
         folder: git_dir.join(format!("{FOLDER}{}", uuid::Uuid::new_v4())),
         files: Vec::new(),
         reason,
+        in_use: None,
     };
     if edits.is_empty() {
         return Ok(kept);
     }
+    kept.in_use = Some(InUse::mark(&kept.folder));
     let names: Vec<String> = edits.iter().map(Marked::name).collect();
     let names = shown_names(names.iter().map(String::as_str));
     tokio::task::spawn_blocking(move || match kept.keep(edits) {
@@ -171,6 +237,7 @@ pub(in crate::repositories) struct KeptEdits {
     folder: PathBuf,
     files: Vec<Kept>,
     reason: Reason,
+    in_use: Option<InUse>,
 }
 
 /// Why the user may not know that the files had edits.
@@ -268,6 +335,7 @@ impl KeptEdits {
             folder,
             files,
             reason,
+            in_use: _in_use,
         } = self;
         let failed = |folder: &Path| PutBack {
             restored: Vec::new(),

@@ -15,7 +15,7 @@ use crate::repositories::staging::shown_path;
 
 mod kept;
 
-pub(in crate::repositories) use kept::{keep_edits_from_before, keep_hidden_edits, KeptEdits};
+pub(in crate::repositories) use kept::{abandoned_edits, keep_edits_from_before, keep_hidden_edits, KeptEdits};
 
 /// The listing in which the marked files are found has a line for every tracked file.
 pub(in crate::repositories) const HIDDEN_LISTING_LIMIT: usize = 64 * 1024 * 1024;

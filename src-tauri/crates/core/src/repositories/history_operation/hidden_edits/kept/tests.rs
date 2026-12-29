@@ -183,3 +183,23 @@ async fn refuses_when_an_edit_cannot_be_kept() {
     );
     assert!(folders(&repository).is_empty());
 }
+
+#[tokio::test]
+async fn reports_folders_that_nobody_will_put_back() {
+    let repository = repository(&["dir/plain.txt"]).await;
+    hide(&repository, "--assume-unchanged", "dir/plain.txt", "mine\n").await;
+    std::fs::create_dir_all(repository.git_dir().join(format!("{FOLDER}empty/dir"))).unwrap();
+    assert!(abandoned_edits(&repository.git_dir()).await.is_empty());
+
+    // An operation that runs puts its files back itself.
+    let kept = keep(&repository).await.unwrap();
+    assert!(abandoned_edits(&repository.git_dir()).await.is_empty());
+    let folder = kept.folder.to_string_lossy().into_owned();
+    // The application was killed: nothing is put back.
+    drop(kept);
+    assert_eq!(abandoned_edits(&repository.git_dir()).await, [folder]);
+
+    let kept = keep(&repository).await.unwrap();
+    kept.put_back(&*repository.runner).await;
+    assert_eq!(abandoned_edits(&repository.git_dir()).await.len(), 1);
+}

@@ -22,7 +22,8 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::history_operation::{
-    keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits, HIDDEN_LISTING_LIMIT,
+    abandoned_edits, keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits,
+    HIDDEN_LISTING_LIMIT,
 };
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, dismiss_rebase_backup, is_utc_datetime, read_rebase_backups,
@@ -170,6 +171,10 @@ pub struct RepositoryRecoveryState {
     pub pending_operation: Option<RepositoryCommitPendingOperation>,
     pub conflicted_count: u32,
     pub rebase_edit: RebaseEditState,
+    /// Folders with edits that an operation kept safe and never put back, because the application
+    /// was killed for example.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_edits: Vec<String>,
     /// The token [`recover`] compares before it acts.
     pub snapshot: String,
 }
@@ -561,6 +566,7 @@ pub async fn read_recovery(runner: &dyn GitRun, context: RecoveryContext<'_>) ->
         pending_operation,
         conflicted_count: changes.counts.conflicted,
         rebase_edit,
+        kept_edits: abandoned_edits(context.git_dir).await,
         snapshot,
     })
 }

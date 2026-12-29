@@ -2311,6 +2311,8 @@ export const repositoryRecoveryStateSchema = z.strictObject({
   rebaseBackups: z.array(repositoryRebaseBackupSchema).max(100).optional(),
   conflictedCount: z.number().int().nonnegative().max(100_000).optional(),
   rebaseEdit: z.enum(['none', 'needs-amend', 'ready-to-continue']),
+  /** Folders with edits an operation kept safe and never put back, after a crash for example. */
+  keptEdits: z.array(z.string().min(1).max(32_768)).max(100).optional(),
 });
 export const repositoryRecoveryRequestSchema = z.strictObject({
   id: repositoryIdSchema,

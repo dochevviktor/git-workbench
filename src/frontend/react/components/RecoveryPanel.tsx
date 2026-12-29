@@ -86,6 +86,7 @@ export function RecoveryPanel({
     !state?.pendingOperation &&
     !state?.copies.length &&
     !state?.rebaseBackups?.length &&
+    !state?.keptEdits?.length &&
     !state?.conflictedCount
   )
     return null;
@@ -94,6 +95,12 @@ export function RecoveryPanel({
     <div className="recovery-panel" data-testid="recovery-panel">
       <div className="recovery-content">
         {error && <p role="alert">{error}</p>}
+        {state?.keptEdits?.map((folder) => (
+          <p role="status" className="operation-banner" key={folder} data-testid="kept-edits">
+            Edits that were kept safe during a Git operation were not put back. They are in '{folder}'.
+            Compare them with your files, then delete that folder.
+          </p>
+        ))}
         {state?.pendingOperation && (
           <div className="operation-banner" role="status">
             <WarningIcon size={14} />

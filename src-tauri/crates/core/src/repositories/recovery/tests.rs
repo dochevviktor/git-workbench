@@ -2886,6 +2886,21 @@ async fn leaving_an_operation_keeps_an_edit_in_a_file_the_other_side_deleted() {
     }
 }
 
+/// The application was killed while Git reset the working tree.
+#[tokio::test]
+async fn names_a_folder_with_edits_that_were_never_put_back() {
+    let repository = base().await;
+    let bench = Bench::new(&repository);
+    let before = bench.state().await;
+    assert!(before.kept_edits.is_empty());
+    let folder = repository.git_dir().join("git-workbench-kept-edits-8f14e45f");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("base.txt"), "mine\n").unwrap();
+    let state = bench.state().await;
+    assert_eq!(state.kept_edits, [folder.to_string_lossy()]);
+    assert_eq!(state.snapshot, before.snapshot, "it is no part of what is reviewed");
+}
+
 /// What was done about the conflict is what leaving the operation is for.
 #[tokio::test]
 async fn aborting_discards_what_was_written_after_the_merge_stopped() {
