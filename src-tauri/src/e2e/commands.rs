@@ -30,7 +30,6 @@
 //! | `clipboard.uses` | | how often the application read and wrote it |
 //! | `secrets.state` | | the memory-backed key store |
 //! | `secrets.set-failure` | `failure` (`unreachable`, `denied`, `invalid-key`, null) | |
-//! | `secrets.forget` | | removes the key, as deleting it from the system store would |
 //! | `http.route` | `server` (`http://127.0.0.1:<port>`, null) | where backend HTTP goes |
 //! | `http.refused` | | requests refused because they named another host |
 //! | `gate.install` | `id`, `rules` | see `gate.rs` |
@@ -569,11 +568,6 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
                 Some(name) => Some(key_store_error(&name).ok_or("no such failure of the credential store")?),
             };
             control.keys.fail_with(failure);
-            Ok(Value::Null)
-        }
-        "secrets.forget" => {
-            parameters::<Nothing>(params)?;
-            control.keys.forget();
             Ok(Value::Null)
         }
 
