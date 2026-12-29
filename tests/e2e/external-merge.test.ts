@@ -61,6 +61,8 @@ test('a merge saved in a tool survives a closed dialog and a conflict that chang
     expect(stored.ok).toBe(true);
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
     await page.reload();
+    // The note about the stopped merge moves the sidebar down once, when it appears.
+    await expect(page.getByTestId('recovery-panel')).toBeVisible();
     await page.getByRole('button', { name: /^Local Changes/u }).click();
     await page
       .getByTestId('working-changes-unstaged')
