@@ -573,7 +573,7 @@ impl CredentialBridge for CredentialBroker {
 ///
 /// Closing it stops the listener and removes the socket directory. The secrets it handed out stay
 /// known for redaction until the session is dropped, because the output of the command it served
-/// is redacted after the channel has been closed.
+/// is redacted after the channel has been closed. The runner drops it right after that.
 pub struct BrokerSession {
     channel: Arc<Channel>,
     args: Vec<String>,

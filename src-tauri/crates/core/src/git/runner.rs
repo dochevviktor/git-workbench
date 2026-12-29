@@ -507,6 +507,7 @@ mod tests {
 
     use super::*;
     use crate::error::OutputStream;
+    use crate::git::CredentialSession;
     use crate::testing::{isolated_environment, test_runner};
 
     #[test]
@@ -612,6 +613,77 @@ mod tests {
         assert_eq!(command.args, git_args!["rev-parse", "--verify", "HEAD"]);
         assert_eq!(command.exit_code, Some(128));
         assert!(command.stderr.contains("not a git repository"));
+    }
+
+    /// Hands out sessions and remembers them without keeping them.
+    #[derive(Default)]
+    struct Sessions(Mutex<Vec<std::sync::Weak<OneSecret>>>);
+
+    struct OneSecret;
+
+    #[async_trait]
+    impl CredentialBridge for Sessions {
+        async fn available(&self) -> bool {
+            true
+        }
+        async fn open(&self) -> Result<Arc<dyn CredentialSession>> {
+            let session = Arc::new(OneSecret);
+            self.0.lock().unwrap().push(Arc::downgrade(&session));
+            Ok(session)
+        }
+    }
+
+    #[async_trait]
+    impl CredentialSession for OneSecret {
+        fn args(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn env(&self) -> Vec<(String, std::ffi::OsString)> {
+            Vec::new()
+        }
+        fn redact(&self, value: &str) -> String {
+            value.replace("missing", "<redacted>")
+        }
+        fn retain(&self, _value: &str) -> usize {
+            0
+        }
+        fn failure(&self) -> Option<crate::error::BackendError> {
+            None
+        }
+        async fn close(&self) {}
+    }
+
+    /// The session holds the secrets it handed out, so nothing may keep it once Git's output has
+    /// been cleaned with it, however the command ended.
+    #[tokio::test]
+    async fn the_secrets_of_a_session_are_gone_when_the_command_returns() {
+        let sessions = Arc::new(Sessions::default());
+        let runner = GitRunner::new(GitRunnerOptions {
+            environment: Some(isolated_environment()),
+            credentials: Some(sessions.clone()),
+            ..GitRunnerOptions::default()
+        });
+        let repository = crate::testing::TempRepo::with_commit().await;
+        let options = || RunOptions::new(&repository.path).on_stderr(Arc::new(|_: &str| {}));
+        runner.run(&git_args!["ls-remote", "."], options()).await.unwrap();
+        let error = runner
+            .run(&git_args!["ls-remote", "./missing"], options())
+            .await
+            .unwrap_err();
+        assert!(error.git_command().unwrap().stderr.contains("<redacted>"));
+        let cancel = CancellationToken::new();
+        let stop = cancel.clone();
+        let stopped = options()
+            .on_stderr(Arc::new(move |_: &str| stop.cancel()))
+            .cancel(Some(cancel));
+        let error = runner
+            .run(&git_args!["ls-remote", "./missing"], stopped)
+            .await
+            .unwrap_err();
+        assert!(error.is_cancelled() || error.is_git_command());
+        let sessions = sessions.0.lock().unwrap();
+        assert_eq!(sessions.len(), 3);
+        assert!(sessions.iter().all(|session| session.upgrade().is_none()));
     }
 
     #[tokio::test]
