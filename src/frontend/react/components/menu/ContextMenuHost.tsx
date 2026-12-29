@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { EditCommand } from '../../../../common/ipc/contracts';
 import type { Platform } from '../../lib/platform';
@@ -82,10 +82,27 @@ export function ContextMenuHost({ platform, children }: ContextMenuHostProps) {
   const requestRef = useRef<ContextMenuRequest | undefined>(undefined);
   requestRef.current = request;
 
+  /** The text that was selected when the menu opened, outside of an input. */
+  const selected = useRef<Range | undefined>(undefined);
+  // WebKit drops the selection as soon as the menu takes the focus, and "Copy" then copied nothing.
+  const restoreSelection = useCallback(() => {
+    const range = selected.current;
+    const selection = window.getSelection();
+    if (!range || range.collapsed || !range.startContainer.isConnected || !selection?.isCollapsed) return;
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }, []);
+  useLayoutEffect(() => {
+    if (request) restoreSelection();
+  }, [request, generation, restoreSelection]);
+
   const show = useCallback((next: ContextMenuRequest) => {
     requestRef.current?.onClose?.();
     if (!requestRef.current) {
       restoreFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const selection = window.getSelection();
+      selected.current =
+        selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : undefined;
     }
     // A new generation remounts the popup so highlight and submenu state never leak between menus.
     setGeneration((value) => value + 1);
@@ -111,7 +128,9 @@ export function ContextMenuHost({ platform, children }: ContextMenuHostProps) {
     const target = restoreFocus.current;
     restoreFocus.current = null;
     if (target?.isConnected) target.focus({ preventScroll: true });
-  }, []);
+    restoreSelection();
+    selected.current = undefined;
+  }, [restoreSelection]);
 
   const activate = useCallback(
     (command: MenuCommand) => {
