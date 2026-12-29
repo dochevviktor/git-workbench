@@ -38,6 +38,7 @@ use crate::stores::external_tools::{
     expand_tool_arguments, ExternalTool, ExternalToolKind, ExternalToolSelection, ExternalToolStore,
 };
 use crate::stores::support::{basename, is_text};
+use crate::tools::files::remove_tree;
 
 /// The largest blob or working file a tool is given, and the output limit of the Git reads.
 const LIMIT: u64 = 8 * 1024 * 1024;
@@ -307,8 +308,8 @@ impl ExternalToolService {
     /// outcome that says how it ended. For a merge tool that saved a merge, the outcome carries it as
     /// an `external-merge` result, whatever the tool's exit status; nothing is written or staged here.
     ///
-    /// The temporary directory is removed before this returns, in every case. A directory that
-    /// cannot be removed is an error, also after a tool that completed.
+    /// The temporary directory is removed before this returns, in every case. That something in it
+    /// cannot be removed changes nothing about how the run ended.
     pub async fn run(
         &self,
         summary: &RepositorySummary,
@@ -339,10 +340,9 @@ impl ExternalToolService {
             .prefix("git-workbench-tool-")
             .tempdir_in(std::env::temp_dir())?;
         let outcome = self.run_in(directory.path(), summary, tool, target, handle).await;
-        match directory.close() {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-            _ => outcome,
-        }
+        let directory = directory.keep();
+        let _ = tokio::task::spawn_blocking(move || remove_tree(&directory)).await;
+        outcome
     }
 
     /// The Git reads of a run: bounded, stopped with the operation, and never fetching an object

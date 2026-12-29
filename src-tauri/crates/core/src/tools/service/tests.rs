@@ -854,6 +854,32 @@ async fn cancels_running_tools_cleans_materializations_reports_nonzero_exit_and_
     assert_eq!(f.repository.read(&f.path), "still here");
 }
 
+/// What a tool leaves behind is no reason to lose a merge that was saved.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_may_not_be_written_neither_fails_the_run_nor_stays_behind() {
+    let f = Fixture::new("conflict.txt").await;
+    let state = f.conflict().await;
+    let run = f
+        .execute(
+            tool(
+                ExternalToolKind::Merge,
+                "folder=$(dirname \"$1\"); mkdir \"$folder/cache\"; echo x > \"$folder/cache/file\"; \
+                 chmod 500 \"$folder/cache\"; echo merged > \"$1\"; printf '%s' \"$folder\"",
+                &["$MERGED"],
+            ),
+            ExternalTarget::Conflict {
+                path: f.path.clone(),
+                snapshot: state.snapshot.clone(),
+            },
+        )
+        .await;
+    assert_eq!(run.record.status, OperationStatus::Succeeded, "{}", run.record.message);
+    assert_eq!(run.record.result.as_ref().unwrap().value["content"], "merged\n");
+    let folder = Path::new(run.output());
+    assert!(folder.is_absolute() && !folder.exists(), "{folder:?}");
+}
+
 /// The time limit of a custom command is five minutes; a person takes as long as they need.
 #[cfg(unix)]
 #[tokio::test]
