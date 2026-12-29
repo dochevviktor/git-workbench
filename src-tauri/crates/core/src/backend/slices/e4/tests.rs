@@ -515,6 +515,60 @@ async fn authorizes_push_reviews_only_in_main_windows_and_pushes_what_was_review
 }
 
 #[tokio::test]
+async fn deletes_a_remote_branch_only_at_the_commit_the_last_fetch_brought() {
+    let site = Site::published().await;
+    site.git(&["push", "--quiet", "origin", "main:topic"]).await;
+    let seen = site.git(&["rev-parse", "refs/remotes/origin/topic"]).await;
+    let remote = &site.fixture;
+    let pushed = remote
+        .remote_git(&[
+            "-c",
+            "user.name=Colleague",
+            "-c",
+            "user.email=colleague@example.test",
+            "commit-tree",
+            "-p",
+            "topic",
+            "-m",
+            "elsewhere",
+            "topic^{tree}",
+        ])
+        .await;
+    remote.remote_git(&["update-ref", "refs/heads/topic", &pushed]).await;
+    let request = json!({ "kind": "delete-remote-branch", "remote": "origin", "remoteBranch": "topic" });
+
+    let refused = site.network(request.clone()).await;
+    assert_eq!(refused.status, OperationStatus::Failed);
+    assert_eq!(refused.failure_reason, Some(FailureReason::Lease));
+    assert_eq!(
+        refused.message,
+        "The branch on the remote was changed or deleted since the last fetch, so nothing was deleted there. Fetch with pruning and review it first."
+    );
+    assert!(refused
+        .command
+        .contains(&format!("--force-with-lease=refs/heads/topic:{seen}")));
+    assert_eq!(remote.remote_git(&["rev-parse", "topic"]).await, pushed);
+
+    site.git(&["fetch", "--quiet", "origin"]).await;
+    let deleted = site.network(request.clone()).await;
+    assert_eq!(deleted.status, OperationStatus::Succeeded, "{}", deleted.message);
+    assert!(
+        deleted.output.contains(&format!("The branch was at {pushed}.")),
+        "{}",
+        deleted.output
+    );
+    assert_eq!(remote.remote_git(&["branch", "--list", "topic"]).await, "");
+
+    // Its remote-tracking branch went with it, so there is nothing to compare a deletion with.
+    let unknown = site.network(request).await;
+    assert_eq!(unknown.failure_reason, Some(FailureReason::NotFound));
+    assert_eq!(
+        unknown.message,
+        "The remote branch is not known in this repository, so its commits cannot be reviewed. Fetch first."
+    );
+}
+
+#[tokio::test]
 async fn forgets_a_push_review_when_its_tab_closes() {
     let site = Site::published().await;
     let preview: RepositoryPushPreview = site

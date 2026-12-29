@@ -20,8 +20,8 @@ use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
 use crate::repositories::network::{
-    plan_network_operation, run_network_operation, run_pull, NetworkFastForwardRequest, NetworkFetchRequest,
-    NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce, RepositoryNetworkRequest,
+    last_fetched_commit, plan_network_operation, run_network_operation, run_pull, NetworkFastForwardRequest,
+    NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce, RepositoryNetworkRequest,
     RepositoryNetworkRequestEnvelope,
 };
 use crate::repositories::recovery::{
@@ -192,6 +192,7 @@ impl Job {
                 return Ok(refused_transport(remote));
             }
         }
+        let mut reviewed = None;
         match &request {
             RepositoryNetworkRequest::Push(action) => self.prepare_push(&current, action, &handle).await?,
             RepositoryNetworkRequest::DeleteRemoteBranch(action) => {
@@ -199,11 +200,31 @@ impl Job {
                 runner
                     .run(&git_args!["check-ref-format", name], RunOptions::new(&cwd))
                     .await?;
+                // The user saw the branch where the last fetch found it. Commits that somebody else
+                // pushed since then are nowhere here, so the deletion holds for that commit only.
+                let tracked = format!("refs/remotes/{}/{}", action.remote, action.remote_branch);
+                let Some(commit) = last_fetched_commit(runner.as_ref(), &cwd, &tracked).await? else {
+                    return Ok(OperationOutcome::failed(
+                        "The remote branch is not known in this repository, so its commits cannot be reviewed. Fetch first.",
+                        "",
+                    )
+                    .reason(FailureReason::NotFound));
+                };
+                self.plan.lease_deletion(&action.remote_branch, &commit);
+                handle.set_command(&self.plan.command);
+                reviewed = Some(commit);
             }
             RepositoryNetworkRequest::Pull(action) => return self.pull(&current, action, &handle).await,
             RepositoryNetworkRequest::Fetch(_) | RepositoryNetworkRequest::FastForward(_) => {}
         }
-        let outcome = run_network_operation(runner.as_ref(), &self.plan, &cwd, &handle, self.authentication).await?;
+        let mut outcome =
+            run_network_operation(runner.as_ref(), &self.plan, &cwd, &handle, self.authentication).await?;
+        if let Some(commit) = reviewed.filter(|_| outcome.succeeded) {
+            // The remote-tracking branch is gone as well: this is the name to bring the commits back with.
+            outcome.output = format!("{}\nThe branch was at {commit}.", outcome.output)
+                .trim_start()
+                .to_owned();
+        }
         if let (true, RepositoryNetworkRequest::Push(action)) = (outcome.succeeded, &request) {
             let tracked = action
                 .targets

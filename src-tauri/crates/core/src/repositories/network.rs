@@ -290,6 +290,15 @@ pub struct NetworkPlan {
     pub command: String,
 }
 
+impl NetworkPlan {
+    /// Lets the deletion of a remote branch go through only while the branch is at `commit`.
+    pub(crate) fn lease_deletion(&mut self, remote_branch: &str, commit: &str) {
+        let lease = format!("--force-with-lease={LOCAL_BRANCH_PREFIX}{remote_branch}:{commit}");
+        self.args.insert(1, lease);
+        self.command = display_command(&self.args);
+    }
+}
+
 /// A request that cannot become a Git command. Its message is written for the user.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -476,10 +485,6 @@ pub fn plan_network_operation(
         }
     }
 }
-
-/// Why a remote branch was not deleted when it is no longer where the last fetch saw it.
-pub(crate) const REMOTE_BRANCH_MOVED: &str =
-    "The branch on the remote was changed or deleted since the last fetch, so nothing was deleted there. Fetch with pruning and review it first.";
 
 /// The commit a remote-tracking branch points at, or `None` when it does not exist. It is the last
 /// state of the branch on the remote that anybody could see here.
@@ -709,7 +714,11 @@ pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFai
     if LEASE.is_match(output) {
         return plain(
             FailureReason::Lease,
-            "The remote branch moved since it was last fetched, so the lease check refused the push. Fetch and review the new commits first.",
+            if kind == OperationKind::DeleteRemoteBranch {
+                "The branch on the remote was changed or deleted since the last fetch, so nothing was deleted there. Fetch with pruning and review it first."
+            } else {
+                "The remote branch moved since it was last fetched, so the lease check refused the push. Fetch and review the new commits first."
+            },
         );
     }
     if NON_FAST_FORWARD.is_match(output) {

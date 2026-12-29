@@ -14,15 +14,13 @@ use super::{
     RepositoryReferenceFailureReason as Reason, RepositoryReferenceStartPoint, RepositoryReferenceTracking,
     StaleReferenceSnapshotError, REFERENCE_READ_TIMEOUT_MS,
 };
-use crate::dto::{FailureReason, HeadState, OperationKind, RepositoryHead};
+use crate::dto::{HeadState, OperationKind, RepositoryHead};
 use crate::git::{redact_url_credentials, AuthPolicy, GitRun, RunOptions};
 use crate::ipc::validate::is_repository_id;
 use crate::repositories::branch_deletion::{
     branch_in_use, branches_changed, deletion_command, deletion_output, forget_configuration, ReviewedBranch,
 };
-use crate::repositories::network::{
-    classify_network_failure, last_fetched_commit, ProgressCollector, REMOTE_BRANCH_MOVED,
-};
+use crate::repositories::network::{classify_network_failure, last_fetched_commit, ProgressCollector};
 use crate::repositories::remote::is_allowed_remote_url;
 use crate::repositories::signing::RepositorySigningMode;
 use crate::text::{truncate_utf16, utf16_len};
@@ -446,12 +444,12 @@ async fn update_remotes(
         let explanation = if output.is_empty() {
             "Remote update did not complete. Refresh before retrying."
         } else {
-            let failure = classify_network_failure(OperationKind::Push, &output);
-            if update.deleting && failure.reason == FailureReason::Lease {
-                REMOTE_BRANCH_MOVED
+            let kind = if update.deleting {
+                OperationKind::DeleteRemoteBranch
             } else {
-                failure.message
-            }
+                OperationKind::Push
+            };
+            classify_network_failure(kind, &output).message
         };
         let kept = if update.deleting {
             "The local reference was retained."
