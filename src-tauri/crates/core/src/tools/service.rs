@@ -22,17 +22,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::service::{run_interactive_program, shown_status, InteractiveEnd, InteractiveRun};
 use crate::dto::{OperationResult, RepositorySummary};
-use crate::error::{Error, Result};
+use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions, SharedRunner};
 use crate::git_args;
+use crate::ipc::strict::optional;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, Validate, Validation};
 use crate::ipc::OwnerId;
 use crate::operations::{OperationHandle, OperationOutcome};
 use crate::repositories::conflict::text::has_conflict_markers;
 use crate::repositories::conflict::{
     read_conflict_state, ConflictContext, RepositoryConflictContent, RepositoryConflictContentState,
-    RepositoryConflictKind,
+    RepositoryConflictFile, RepositoryConflictKind, NO_LONGER_CONFLICTED,
 };
+use crate::repositories::pending_operation::ConflictRequestError;
 use crate::repositories::raw_changes::{parse_raw_changes, RepositoryCommitChangeStatus};
 use crate::repositories::revision::{read_commit_changes, ReadRevisionInput};
 use crate::repositories::working_tree::{
@@ -60,6 +62,11 @@ const MERGE_READY: &str = "Merge output is ready for review. Nothing has been wr
 const MERGE_NOT_SAVED: &str = "The tool closed without saving a merge. The conflicted file is unchanged.";
 const MERGE_HANDED_OVER: &str = " It closed at once: if it handed the file to a window that was already open, add the option \
                                  that makes it wait (often --wait) to its arguments in External Tools and launch it again.";
+const MERGE_OF_CHANGED_CONFLICT: &str =
+    "The conflict changed while the tool was open. Compare the merge with the file as it is now before you stage it.";
+const MERGE_WITHOUT_CONFLICT: &str = "The file is no longer in conflict, so the merge the tool saved was not used.";
+const MERGE_UNCHECKED: &str =
+    "The conflict could not be read again after the tool closed. Compare the merge with the file as it is now before you stage it.";
 const MERGE_DELETED: &str = "The tool deleted its output file, so there is no merge to review.";
 const MERGE_REPLACED: &str =
     "The tool put a link or a folder in the place of its output file, so there is no merge to review.";
@@ -192,12 +199,16 @@ impl Validate for ExternalToolRun {
 /// `externalMergeDraftSchema`: what a merge tool left, for review in the conflict editor. It is
 /// the value of the operation result of kind `external-merge`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExternalMergeDraft {
     pub path: String,
-    /// The conflict state the tool was started from.
+    /// The conflict state the merge fits: the one read when the tool had closed, provided the file
+    /// was still what the tool was given, otherwise the one the tool was started from.
     pub snapshot: String,
     pub content: String,
+    /// The file the tool saved. It stays there until the window closes.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    pub kept_path: Option<String>,
 }
 
 /// Opens what is at `path` itself for reading: a link is not followed and a pipe does not block.
@@ -350,9 +361,9 @@ impl ExternalToolService {
     /// outcome that says how it ended. For a merge tool that saved a merge, the outcome carries it as
     /// an `external-merge` result, whatever the tool's exit status; nothing is written or staged here.
     ///
-    /// The temporary files of a tool that ran to its end stay until the window closes; those of any
-    /// other run are removed before this returns. That something cannot be removed changes nothing
-    /// about how the run ended.
+    /// The temporary files of a tool that ran to its end stay until the window closes, and so do those
+    /// of a merge tool that was stopped after it had saved; those of any other run are removed before
+    /// this returns. That something cannot be removed changes nothing about how the run ended.
     pub async fn run(
         &self,
         owner: OwnerId,
@@ -397,17 +408,91 @@ impl ExternalToolService {
         handle.set_command(&tool.name);
         let started = Instant::now();
         let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
-        if !matches!(run.end, InteractiveEnd::Exited(_)) {
-            return Ok(tool_outcome(run));
-        }
-        let outcome = match conflict {
-            Some(conflict) => merge_outcome(&conflict, run, started.elapsed()).await,
-            None => Ok(tool_outcome(run)),
+        let ended = match (&run.end, &conflict) {
+            (InteractiveEnd::NotStarted(_), _) | (InteractiveEnd::Cancelled, None) => return Ok(tool_outcome(run)),
+            (InteractiveEnd::Exited(_), None) => Ended::nothing_saved(tool_outcome(run)),
+            (InteractiveEnd::Cancelled, Some(conflict)) => match stopped_merge(conflict, run).await? {
+                ended if ended.merge_saved => ended,
+                Ended { outcome, .. } => return Ok(outcome),
+            },
+            (InteractiveEnd::Exited(_), Some(conflict)) => {
+                self.merge_outcome(summary, conflict, run, started.elapsed(), handle)
+                    .await?
+            }
         };
         if let Some(directory) = files.directory.take() {
-            self.files.keep(owner, directory).await;
+            self.files.keep(owner, directory, ended.merge_saved).await;
         }
-        outcome
+        Ok(ended.outcome)
+    }
+
+    /// What became of a merge whose tool has ended. What was saved decides, not the exit status: tools
+    /// differ in what a status means, and a person who saved has merged. A file that is byte for byte
+    /// what the tool was given was not merged, whatever the status says.
+    ///
+    /// The conflict is read again: the repository was free while the tool was open. A merge whose
+    /// conflict changed is still returned, since it may be long work, but as one that needs a
+    /// comparison: its snapshot is the old one, which no resolution is accepted for.
+    async fn merge_outcome(
+        &self,
+        summary: &RepositorySummary,
+        conflict: &GivenConflict,
+        run: InteractiveRun,
+        took: Duration,
+        handle: &OperationHandle,
+    ) -> Result<Ended> {
+        let mut notes = String::new();
+        if let InteractiveEnd::Exited(code) = run.end {
+            if code != Some(0) {
+                notes.push_str(&format!(" The tool exited with status {}.", shown_status(code)));
+            }
+        }
+        if run.output_cut {
+            notes.push_str(OUTPUT_CUT);
+        }
+        let content = match read_merge(&conflict.output).await {
+            Ok(content) if content == conflict.file.result.content => {
+                if run.end == InteractiveEnd::Exited(Some(0)) && took < MOMENT {
+                    notes.insert_str(0, MERGE_HANDED_OVER);
+                }
+                let message = format!("{MERGE_NOT_SAVED}{notes}");
+                return Ok(Ended::nothing_saved(OperationOutcome::failed(message, run.output)));
+            }
+            Ok(content) => content,
+            Err(Unusable::Nothing(message)) => {
+                let message = format!("{message}{notes}");
+                return Ok(Ended::nothing_saved(OperationOutcome::failed(message, run.output)));
+            }
+            Err(Unusable::Unreadable(message)) => {
+                let message = format!("{message}{}{notes}", kept_at(&conflict.output));
+                return Ok(Ended::merge_saved(OperationOutcome::failed(message, run.output)));
+            }
+        };
+        if has_conflict_markers(&content) {
+            notes.insert_str(0, " It still contains conflict markers.");
+        }
+        let context = conflict_context(summary);
+        let now = read_conflict_state(&*self.git, &context, Some(&conflict.path));
+        let now = tokio::select! {
+            now = now => now,
+            // Reading it again is not worth making the user wait who cancels now.
+            () = handle.cancel.cancelled() => Err(GitError::Cancelled.into()),
+        };
+        let (snapshot, problem) = match now {
+            Ok(now) if now.selected.as_ref().is_some_and(|file| conflict.is_still(file)) => (now.snapshot, None),
+            Ok(_) => (conflict.snapshot.clone(), Some(MERGE_OF_CHANGED_CONFLICT)),
+            Err(error) if is_no_conflict(&error) => (conflict.snapshot.clone(), Some(MERGE_WITHOUT_CONFLICT)),
+            Err(_) => (conflict.snapshot.clone(), Some(MERGE_UNCHECKED)),
+        };
+        let draft = conflict.draft(snapshot, content)?;
+        let outcome = match problem {
+            None => OperationOutcome::succeeded(format!("{MERGE_READY}{notes}"), run.output),
+            Some(problem) => {
+                let message = format!("{problem}{}{notes}", kept_at(&conflict.output));
+                OperationOutcome::failed(message, run.output)
+            }
+        };
+        Ok(Ended::merge_saved(outcome.result(draft)))
     }
 
     /// The Git reads of a run: bounded, stopped with the operation, and never fetching an object
@@ -601,16 +686,7 @@ impl ExternalToolService {
                 }
             }
             ExternalTarget::Conflict { path, snapshot } => {
-                let state = read_conflict_state(
-                    git,
-                    &ConflictContext {
-                        repository_id: &summary.id,
-                        cwd: Path::new(&summary.path),
-                        git_dir: Path::new(&summary.git_dir),
-                    },
-                    Some(path),
-                )
-                .await?;
+                let state = read_conflict_state(git, &conflict_context(summary), Some(path)).await?;
                 if state.snapshot != *snapshot {
                     return Err(Error::stale_snapshot(
                         "The conflict changed. Refresh the conflict editor.",
@@ -641,7 +717,7 @@ impl ExternalToolService {
                 return Ok(Some(GivenConflict {
                     path: path.clone(),
                     snapshot: snapshot.clone(),
-                    content: file.result.content.clone(),
+                    file: file.clone(),
                     output,
                 }));
             }
@@ -650,14 +726,70 @@ impl ExternalToolService {
     }
 }
 
+fn conflict_context(summary: &RepositorySummary) -> ConflictContext<'_> {
+    ConflictContext {
+        repository_id: &summary.id,
+        cwd: Path::new(&summary.path),
+        git_dir: Path::new(&summary.git_dir),
+    }
+}
+
 /// What a merge tool was given, and where it saves.
 struct GivenConflict {
     path: String,
     /// The conflict state the tool was started from.
     snapshot: String,
-    /// The conflicted file as the tool found it in its output file.
-    content: String,
+    /// The conflicted file. Its result is what the tool found in its output file.
+    file: RepositoryConflictFile,
     output: PathBuf,
+}
+
+impl GivenConflict {
+    /// Whether `now` is what the tool was given. Other conflicted files play no part, although they
+    /// do in the snapshot: resolving one must not spoil the merge of another.
+    fn is_still(&self, now: &RepositoryConflictFile) -> bool {
+        self.file.kind == now.kind
+            && self.file.stages == now.stages
+            && self.file.base == now.base
+            && self.file.ours == now.ours
+            && self.file.theirs == now.theirs
+            && self.file.result == now.result
+    }
+
+    fn draft(&self, snapshot: String, content: String) -> Result<OperationResult> {
+        OperationResult::new(
+            "external-merge",
+            &ExternalMergeDraft {
+                path: self.path.clone(),
+                snapshot,
+                content,
+                kept_path: Some(path_text(&self.output)),
+            },
+        )
+    }
+}
+
+/// How a run ended whose files are kept.
+struct Ended {
+    outcome: OperationOutcome,
+    /// Whether the files hold a merge, which is the user's work and not a copy.
+    merge_saved: bool,
+}
+
+impl Ended {
+    fn nothing_saved(outcome: OperationOutcome) -> Self {
+        Self {
+            outcome,
+            merge_saved: false,
+        }
+    }
+
+    fn merge_saved(outcome: OperationOutcome) -> Self {
+        Self {
+            outcome,
+            merge_saved: true,
+        }
+    }
 }
 
 /// How a tool that only shows files or edits them in place ended.
@@ -677,26 +809,45 @@ fn tool_outcome(run: InteractiveRun) -> OperationOutcome {
     outcome
 }
 
-/// Reads what a merge tool left in its output file: the merge, or the message that says why there
-/// is nothing that can be reviewed.
-async fn read_merge(output: &Path) -> std::result::Result<String, String> {
+fn is_no_conflict(error: &Error) -> bool {
+    error
+        .downcast_ref::<ConflictRequestError>()
+        .is_some_and(|refusal| refusal.message == NO_LONGER_CONFLICTED)
+}
+
+/// Where the user finds a merge that cannot simply be reviewed.
+fn kept_at(path: &Path) -> String {
+    format!(" Until this window closes the saved file is {}.", path_text(path))
+}
+
+/// Why there is no merge that can be reviewed.
+enum Unusable {
+    /// Nothing was saved.
+    Nothing(&'static str),
+    /// The file the tool left is not something the conflict editor can show.
+    Unreadable(String),
+}
+
+/// Reads what a merge tool left in its output file.
+async fn read_merge(output: &Path) -> std::result::Result<String, Unusable> {
     use tokio::io::AsyncReadExt;
+    let unreadable =
+        |error: std::io::Error| Unusable::Unreadable(format!("The merge the tool saved could not be read: {error}."));
     let file = match open_in_place(output).await {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(MERGE_DELETED.to_owned()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Unusable::Nothing(MERGE_DELETED)),
         // A link at its place is not opened; Unix has no error kind of its own for that.
         Err(_)
             if tokio::fs::symlink_metadata(output)
                 .await
                 .is_ok_and(|details| !details.is_file()) =>
         {
-            return Err(MERGE_REPLACED.to_owned());
+            return Err(Unusable::Nothing(MERGE_REPLACED));
         }
-        Err(error) => return Err(format!("The merge the tool saved could not be read: {error}.")),
+        Err(error) => return Err(unreadable(error)),
     };
-    let unreadable = |error: std::io::Error| format!("The merge the tool saved could not be read: {error}.");
     if !file.metadata().await.map_err(unreadable)?.is_file() {
-        return Err(MERGE_REPLACED.to_owned());
+        return Err(Unusable::Nothing(MERGE_REPLACED));
     }
     // The size is taken from what was read: the file may have grown since it was looked at.
     let mut bytes = Vec::new();
@@ -705,50 +856,33 @@ async fn read_merge(output: &Path) -> std::result::Result<String, String> {
         .await
         .map_err(unreadable)?;
     if bytes.len() as u64 > MERGE_OUTPUT_LIMIT {
-        return Err(MERGE_TOO_LARGE.to_owned());
+        return Err(Unusable::Unreadable(MERGE_TOO_LARGE.to_owned()));
     }
     String::from_utf8(bytes)
         .ok()
         .filter(|content| !content.contains('\0'))
-        .ok_or_else(|| MERGE_NOT_TEXT.to_owned())
+        .ok_or_else(|| Unusable::Unreadable(MERGE_NOT_TEXT.to_owned()))
 }
 
-/// What became of a merge whose tool has ended. What was saved decides, not the exit status: tools
-/// differ in what a status means, and a person who saved has merged. A file that is byte for byte
-/// what the tool was given was not merged, whatever the status says.
-async fn merge_outcome(conflict: &GivenConflict, run: InteractiveRun, took: Duration) -> Result<OperationOutcome> {
-    let mut notes = String::new();
-    if let InteractiveEnd::Exited(code) = run.end {
-        if code != Some(0) {
-            notes.push_str(&format!(" The tool exited with status {}.", shown_status(code)));
-        }
-    }
-    if run.output_cut {
-        notes.push_str(OUTPUT_CUT);
-    }
-    let content = match read_merge(&conflict.output).await {
-        Ok(content) if content == conflict.content => {
-            if run.end == InteractiveEnd::Exited(Some(0)) && took < MOMENT {
-                notes.insert_str(0, MERGE_HANDED_OVER);
+/// What is left when a merge tool was stopped. A merge that had been saved by then is returned: a
+/// tool that never seems to end may have to be cancelled although the work in it is done. The
+/// operation's message is the one of a cancelled operation, so where the merge is goes to its output.
+async fn stopped_merge(conflict: &GivenConflict, run: InteractiveRun) -> Result<Ended> {
+    let mut outcome = tool_outcome(run);
+    match read_merge(&conflict.output).await {
+        Ok(content) if content != conflict.file.result.content => {
+            if !outcome.output.is_empty() && !outcome.output.ends_with('\n') {
+                outcome.output.push('\n');
             }
-            return Ok(OperationOutcome::failed(
-                format!("{MERGE_NOT_SAVED}{notes}"),
-                run.output,
+            outcome.output.push_str(&format!(
+                "A merge was saved before the tool was stopped.{}\n",
+                kept_at(&conflict.output)
             ));
+            let draft = conflict.draft(conflict.snapshot.clone(), content)?;
+            Ok(Ended::merge_saved(outcome.result(draft)))
         }
-        Ok(content) => content,
-        Err(message) => return Ok(OperationOutcome::failed(format!("{message}{notes}"), run.output)),
-    };
-    if has_conflict_markers(&content) {
-        notes.insert_str(0, " It still contains conflict markers.");
+        _ => Ok(Ended::nothing_saved(outcome)),
     }
-    let draft = ExternalMergeDraft {
-        path: conflict.path.clone(),
-        snapshot: conflict.snapshot.clone(),
-        content,
-    };
-    Ok(OperationOutcome::succeeded(format!("{MERGE_READY}{notes}"), run.output)
-        .result(OperationResult::new("external-merge", &draft)?))
 }
 
 /// Whether `executable` names a regular file the user may execute. Windows has no such

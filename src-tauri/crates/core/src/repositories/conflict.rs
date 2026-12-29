@@ -67,7 +67,8 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const GITLINK_MODE: &str = "160000";
 const SYMLINK_MODE: &str = "120000";
 
-const NO_LONGER_CONFLICTED: &str = "That file is no longer conflicted. Refresh Local Changes.";
+/// The message of the failure to read or resolve a path that is not, or no longer, conflicted.
+pub(crate) const NO_LONGER_CONFLICTED: &str = "That file is no longer conflicted. Refresh Local Changes.";
 const UNREADABLE_WORKING_FILE: &str = "The conflicted worktree file could not be read.";
 const MARKERS_REMAIN: &str = "Resolve every conflict marker before staging this file.";
 

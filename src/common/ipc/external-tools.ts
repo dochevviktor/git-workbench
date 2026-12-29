@@ -60,6 +60,8 @@ export const externalMergeDraftSchema = z.strictObject({
   path,
   snapshot: z.string().regex(/^[a-f0-9]{64}$/u),
   content: z.string().max(2 * 1024 * 1024),
+  /** Where the file the tool saved stays until the window closes. */
+  keptPath: z.string().max(32_768).optional(),
 });
 export type ExternalTool = z.infer<typeof externalToolSchema>;
 export type ExternalToolDefinition = z.infer<typeof externalToolDefinitionSchema>;

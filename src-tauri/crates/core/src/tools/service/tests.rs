@@ -574,9 +574,11 @@ async fn returns_merge_output_for_explicit_review_without_writing_or_staging_and
     );
     let merged = result.record.result.clone().expect("the merge output is the result");
     assert_eq!(merged.kind, "external-merge");
+    let kept = merged.value["keptPath"].as_str().expect("where the saved file stays");
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "reviewed\r\n");
     assert_eq!(
         merged.value,
-        json!({ "path": f.path, "snapshot": state.snapshot, "content": "reviewed\r\n" })
+        json!({ "path": f.path, "snapshot": state.snapshot, "content": "reviewed\r\n", "keptPath": kept })
     );
     sample("repositoryOperationSchema", &result.record);
     sample("externalMergeDraftSchema", &merged.value);
@@ -712,7 +714,22 @@ async fn a_merge_tool_is_shown_every_side_and_what_it_saved_decides_the_result()
         ),
     ] {
         let run = f.execute(merge(script), target()).await;
-        assert_eq!(run.record.message, message, "{script}");
+        // A saved file that cannot be shown is the user's work all the same: the message says where it is.
+        let told = match run
+            .record
+            .message
+            .split_once(" Until this window closes the saved file is ")
+        {
+            Some((told, path)) => {
+                assert!(
+                    saved.is_none() && Path::new(path.trim_end_matches('.')).exists(),
+                    "{path}"
+                );
+                told
+            }
+            None => run.record.message.as_str(),
+        };
+        assert_eq!(told, message, "{script}");
         let content = run.record.result.map(|result| result.value["content"].clone());
         assert_eq!(content, saved.map(|saved| json!(saved)), "{script}");
         let status = if saved.is_some() {
@@ -854,6 +871,144 @@ async fn cancels_running_tools_cleans_materializations_reports_nonzero_exit_and_
     );
     assert_eq!(noisy.output().len(), 64 * 1024);
     assert_eq!(f.repository.read(&f.path), "still here");
+}
+
+/// A merge tool that saves `merged` once the test lets it, while the test changes the repository.
+#[cfg(unix)]
+struct OpenMerge {
+    running: Running,
+    release: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl OpenMerge {
+    async fn start(f: &Fixture, snapshot: &str) -> Self {
+        let (opened, release) = (f.beside("opened"), f.beside("release"));
+        let _ = (std::fs::remove_file(&opened), std::fs::remove_file(&release));
+        let tool = f
+            .save(tool(
+                ExternalToolKind::Merge,
+                "echo merged > \"$1\"; echo x > \"$2\"; while [ ! -e \"$3\" ]; do sleep 0.05; done",
+                &["$MERGED", &text(&opened), &text(&release)],
+            ))
+            .await;
+        let target = ExternalTarget::Conflict {
+            path: f.path.clone(),
+            snapshot: snapshot.to_owned(),
+        };
+        let running = f.start(tool, target);
+        eventually(|| opened.exists().then_some(())).await;
+        Self { running, release }
+    }
+
+    /// The tool closes. Returns the finished operation and the draft it carries.
+    async fn close(self) -> (RepositoryOperation, ExternalMergeDraft) {
+        std::fs::write(&self.release, "").unwrap();
+        let record = self.running.finish().await.record;
+        let draft = serde_json::from_value(record.result.clone().expect("the merge").value).unwrap();
+        (record, draft)
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_merge_is_never_lost_when_its_conflict_changes_while_the_tool_is_open() {
+    let f = Fixture::new("conflict.txt").await;
+    let state = f.conflict().await;
+    let conflicted = f.repository.read(&f.path);
+
+    // The file was edited elsewhere: the merge is handed over with the state it was made from.
+    let open = OpenMerge::start(&f, &state.snapshot).await;
+    f.repository.write(&f.path, "edited elsewhere\n");
+    let (record, draft) = open.close().await;
+    assert_eq!(record.status, OperationStatus::Failed);
+    let kept = draft.kept_path.clone().unwrap();
+    assert_eq!(
+        record.message,
+        format!(
+            "The conflict changed while the tool was open. Compare the merge with the file as it is now before you \
+             stage it. Until this window closes the saved file is {kept}."
+        )
+    );
+    assert_eq!((draft.content.as_str(), &draft.snapshot), ("merged\n", &state.snapshot));
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "merged\n");
+    assert_eq!(f.repository.read(&f.path), "edited elsewhere\n");
+    sample("repositoryOperationSchema", &record);
+
+    // The file was resolved elsewhere.
+    f.repository.write(&f.path, &conflicted);
+    let again = read_conflict_state(&*f.repository.runner, &f.context(), Some(&f.path))
+        .await
+        .unwrap();
+    let open = OpenMerge::start(&f, &again.snapshot).await;
+    f.repository.git(&["add", "--", &f.path]).await;
+    let (record, draft) = open.close().await;
+    assert_eq!(record.status, OperationStatus::Failed);
+    assert_eq!(
+        record.message,
+        format!(
+            "The file is no longer in conflict, so the merge the tool saved was not used. Until this window closes the \
+             saved file is {}.",
+            draft.kept_path.unwrap()
+        )
+    );
+    assert_eq!(draft.content, "merged\n");
+}
+
+/// The snapshot covers every conflicted file. Merging two of them at once must work.
+#[cfg(unix)]
+#[tokio::test]
+async fn resolving_another_file_while_the_tool_is_open_does_not_spoil_the_merge() {
+    let f = Fixture::new("conflict.txt").await;
+    f.repository.git(&["checkout", "-qb", "side", &f.base]).await;
+    for (branch, content) in [("side", "side\n"), ("main", "main\n")] {
+        f.repository.git(&["checkout", "-q", branch]).await;
+        f.repository.write(&f.path, content);
+        f.repository.write("other.txt", content);
+        f.repository.git(&["add", "."]).await;
+        f.repository.git(&["commit", "-qm", branch]).await;
+    }
+    assert!(f.repository.try_git(&["merge", "side"]).await.is_err());
+    let read = || async {
+        read_conflict_state(&*f.repository.runner, &f.context(), Some(&f.path))
+            .await
+            .unwrap()
+    };
+    let before = read().await;
+    let open = OpenMerge::start(&f, &before.snapshot).await;
+    f.repository.write("other.txt", "resolved\n");
+    f.repository.git(&["add", "other.txt"]).await;
+    let (record, draft) = open.close().await;
+    assert_eq!(record.status, OperationStatus::Succeeded, "{}", record.message);
+    let now = read().await;
+    assert_ne!(now.snapshot, before.snapshot);
+    assert_eq!(draft.snapshot, now.snapshot, "the merge can be staged as it is");
+}
+
+/// A tool whose launcher never returns can only be cancelled, although the merge in it is saved.
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_merge_tool_that_had_saved_keeps_the_merge() {
+    let f = Fixture::new("conflict.txt").await;
+    let state = f.conflict().await;
+    let open = OpenMerge::start(&f, &state.snapshot).await;
+    f.registry.cancel(1, &open.running.operation.id);
+    let (record, draft) = open.close().await;
+    assert_eq!(record.status, OperationStatus::Cancelled);
+    assert_eq!((draft.content.as_str(), &draft.snapshot), ("merged\n", &state.snapshot));
+    let kept = draft.kept_path.unwrap();
+    assert!(record.output.contains(&kept), "{}", record.output);
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "merged\n");
+
+    // Closing the window ends the tool and removes its files, saved or not.
+    let open = OpenMerge::start(&f, &state.snapshot).await;
+    f.service.dispose_owner(1);
+    f.registry.dispose_owner(1);
+    f.registry.settled().await;
+    f.service.settled().await;
+    let outcome = open.running.outcome.await.unwrap().unwrap();
+    let draft: ExternalMergeDraft = serde_json::from_value(outcome.result.unwrap().value).unwrap();
+    assert!(!Path::new(&draft.kept_path.unwrap()).exists() && !Path::new(&kept).exists());
 }
 
 /// What a tool leaves behind is no reason to lose a merge that was saved.

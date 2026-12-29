@@ -6,6 +6,7 @@ import type {
   RepositoryCommitChange,
   RepositoryDiffTarget,
   RepositoryDiffWhitespace,
+  RepositoryOperation,
   RepositorySummary,
   RepositorySubmodule,
   RepositoryWorkingChangeAction,
@@ -364,6 +365,8 @@ interface ChangesViewProps {
   ) => void;
   readonly customFileItems?: (path: string) => MenuEntry[];
   readonly operationBusy?: boolean;
+  /** The window's operations. A closed merge tool leaves its merge in one. */
+  readonly operations: readonly RepositoryOperation[];
   readonly repository: RepositorySummary;
   /** Increments when the user asks the application to refresh. */
   readonly refreshSignal: number;
@@ -393,6 +396,7 @@ export function ChangesView({
   onCommitted,
   onPush,
   operationBusy = false,
+  operations,
   onStashPaths,
   onSavePatch,
   submodules,
@@ -1207,6 +1211,7 @@ export function ChangesView({
           repositoryId={repository.id}
           path={conflictPath}
           busy={operationBusy || actionBusy}
+          operations={operations}
           onClose={() => setConflictPath(undefined)}
           onResolved={() => {
             void refresh();

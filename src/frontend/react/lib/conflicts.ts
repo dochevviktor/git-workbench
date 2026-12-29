@@ -1,5 +1,10 @@
 import type { DesktopApi } from '../../../common/ipc/api';
-import type { RepositoryResolveConflictRequest } from '../../../common/ipc/contracts';
+import type {
+  RepositoryConflictState,
+  RepositoryOperation,
+  RepositoryResolveConflictRequest,
+} from '../../../common/ipc/contracts';
+import type { ExternalMergeDraft } from '../../../common/ipc/external-tools';
 import { unwrapResult } from '../../../common/ipc/result';
 import { waitForOperation } from './operations';
 
@@ -10,4 +15,56 @@ export async function stageConflictResolution(api: DesktopApi, request: Reposito
   );
   if (operation.status !== 'succeeded') throw new Error(operation.message);
   return unwrapResult(await api.repository.getConflicts({ id: request.id }));
+}
+
+export interface SavedMerge {
+  readonly operationId: string;
+  /** The name of the tool it was saved in. */
+  readonly tool: string;
+  readonly draft: ExternalMergeDraft;
+}
+
+/** Merges of files that were staged since. A later conflict in the same file does not offer them again. */
+const settledMerges = new Set<string>();
+
+/**
+ * The newest merge a tool saved for the file. The tool may have closed long after its dialog or the conflict
+ * editor was closed; its operation keeps the merge until the window closes.
+ */
+export function savedMerge(
+  operations: readonly RepositoryOperation[],
+  repositoryId: string,
+  path: string,
+): SavedMerge | undefined {
+  let newest: { readonly finishedAt: string; readonly merge: SavedMerge } | undefined;
+  for (const { id, command, finishedAt, result, repositoryId: owner } of operations) {
+    if (owner !== repositoryId || result?.kind !== 'external-merge' || !finishedAt) continue;
+    if (result.value.path !== path || settledMerges.has(id)) continue;
+    if (!newest || newest.finishedAt < finishedAt)
+      newest = { finishedAt, merge: { operationId: id, tool: command, draft: result.value } };
+  }
+  return newest?.merge;
+}
+
+/** The file was staged: the merges saved for it have served their purpose. */
+export function settleMerges(
+  operations: readonly RepositoryOperation[],
+  repositoryId: string,
+  path: string,
+): void {
+  for (const { id, result, repositoryId: owner } of operations)
+    if (owner === repositoryId && result?.kind === 'external-merge' && result.value.path === path)
+      settledMerges.add(id);
+}
+
+/** Where a merge is that the conflict editor cannot show. */
+export function keptMerge(draft: ExternalMergeDraft): string {
+  return draft.keptPath ? ` Until this window closes the merge you saved is ${draft.keptPath}.` : '';
+}
+
+/** What the user has to know before staging a merge that was made from another state of the conflict. */
+export function mergeNotice(draft: ExternalMergeDraft, state: RepositoryConflictState): string | undefined {
+  return draft.snapshot === state.snapshot
+    ? undefined
+    : 'The conflicts of this repository changed after the tool was started. Compare this merge with both sides before you stage it; Reset choices shows the file as it is now.';
 }

@@ -3,7 +3,8 @@
 //! A tool that hands its files to a window that is already open, or goes on in the background,
 //! ends at once while it still shows them. Whether one did cannot be seen from outside, so the
 //! files of every tool that ran stay until its window closes or the application ends: up to
-//! [`KEPT_RUNS`] runs and [`KEPT_BYTES`] bytes, beyond which the oldest go first.
+//! [`KEPT_RUNS`] runs and [`KEPT_BYTES`] bytes, beyond which the oldest go first, copies before
+//! merges the user saved.
 //!
 //! All of them live in one directory per running application, which the application holds locked.
 //! One that nobody holds belongs to an application that was killed; the next start removes it.
@@ -168,6 +169,8 @@ impl Drop for RunDirectory {
 struct Kept {
     owner_id: OwnerId,
     size: u64,
+    /// Whether the user's own work is in it. Such files go last.
+    holds_work: bool,
     /// Removed when this is dropped.
     _directory: RunDirectory,
 }
@@ -244,15 +247,17 @@ impl ToolFiles {
         })
     }
 
-    /// Keeps the files of a run that has ended until its window closes. Files that must go for them
-    /// are removed before this returns.
-    pub(super) async fn keep(self: &Arc<Self>, owner_id: OwnerId, directory: RunDirectory) {
+    /// Keeps the files of a run that has ended until its window closes. `holds_work` says that they are
+    /// more than copies: they stay when copies must go to make room. Files that must go for these are
+    /// removed before this returns.
+    pub(super) async fn keep(self: &Arc<Self>, owner_id: OwnerId, directory: RunDirectory, holds_work: bool) {
         let files = Arc::clone(self);
         let kept = tokio::task::spawn_blocking(move || {
             let size = directory.size();
             files.add(Kept {
                 owner_id,
                 size,
+                holds_work,
                 _directory: directory,
             })
         });
@@ -273,7 +278,15 @@ impl ToolFiles {
             if state.kept.len() <= 1 || (state.kept.len() <= KEPT_RUNS && total <= KEPT_BYTES) {
                 break;
             }
-            removed.extend(state.kept.pop_front());
+            // The run that was just added is the last one and stays.
+            let older = state.kept.len() - 1;
+            let next = state
+                .kept
+                .iter()
+                .take(older)
+                .position(|run| !run.holds_work)
+                .unwrap_or(0);
+            removed.extend(state.kept.remove(next));
         }
         drop(state);
         drop(removed);
@@ -368,7 +381,7 @@ mod tests {
         let mut paths = Vec::new();
         for owner_id in [1, 2, 1, 3] {
             let (directory, path) = run(&files, 10);
-            files.keep(owner_id, directory).await;
+            files.keep(owner_id, directory, false).await;
             paths.push(path);
         }
         let exist = |paths: &[PathBuf]| paths.iter().map(|path| path.exists()).collect::<Vec<_>>();
@@ -379,7 +392,7 @@ mod tests {
         assert_eq!(exist(&paths), [false, true, false, true]);
         // A run that ended just after its window had closed, and one that is dropped.
         let (late, path) = run(&files, 10);
-        files.keep(1, late).await;
+        files.keep(1, late, false).await;
         assert!(!path.exists());
         let (dropped, path) = run(&files, 10);
         drop(dropped);
@@ -390,7 +403,7 @@ mod tests {
         files.settled().await;
         assert_eq!(exist(&paths), [false; 4]);
         assert!(path.exists(), "its tool still runs");
-        files.keep(2, open).await;
+        files.keep(2, open, false).await;
         assert_eq!(roots(base.path()), 0);
     }
 
@@ -401,7 +414,7 @@ mod tests {
         let mut paths = Vec::new();
         for _ in 0..KEPT_RUNS + 3 {
             let (directory, path) = run(&files, 1);
-            files.keep(1, directory).await;
+            files.keep(1, directory, false).await;
             paths.push(path);
         }
         let first = paths.iter().position(|path| path.exists());
@@ -409,14 +422,24 @@ mod tests {
         assert_eq!(paths.iter().filter(|path| path.exists()).count(), KEPT_RUNS);
 
         let (half, half_path) = run(&files, KEPT_BYTES / 2);
-        files.keep(1, half).await;
+        files.keep(1, half, false).await;
         let (rest, rest_path) = run(&files, KEPT_BYTES / 2 - 5);
-        files.keep(1, rest).await;
+        files.keep(1, rest, false).await;
         assert!(half_path.exists() && rest_path.exists());
         assert_eq!(paths.iter().filter(|path| path.exists()).count(), 5);
         let (large, large_path) = run(&files, KEPT_BYTES * 2);
-        files.keep(1, large).await;
+        files.keep(1, large, false).await;
         assert!(large_path.exists() && !rest_path.exists());
+
+        // A merge the user saved outlives copies that are newer.
+        let (merge, merge_path) = run(&files, 1);
+        files.keep(1, merge, true).await;
+        for _ in 0..KEPT_RUNS * 2 {
+            let (directory, _) = run(&files, 1);
+            files.keep(1, directory, false).await;
+        }
+        assert!(merge_path.exists());
+        assert_eq!(files.state().kept.len(), KEPT_RUNS);
     }
 
     #[tokio::test]

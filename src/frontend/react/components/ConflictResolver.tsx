@@ -1,22 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { RepositoryConflictFile, RepositoryConflictState } from '../../../common/ipc/contracts';
+import type {
+  RepositoryConflictFile,
+  RepositoryConflictState,
+  RepositoryOperation,
+} from '../../../common/ipc/contracts';
+import type { ExternalMergeDraft } from '../../../common/ipc/external-tools';
 import { chooseConflictRegion, conflictTextRegions, hasConflictMarkers } from '../../../common/conflict-text';
 import { unwrapResult } from '../../../common/ipc/result';
 import { CodePreview } from './CodePreview';
 import { useExternalTools } from './external-tools-context';
 import { BranchIcon, CloseIcon } from './Icons';
-import { stageConflictResolution } from '../lib/conflicts';
+import { keptMerge, mergeNotice, savedMerge, settleMerges, stageConflictResolution } from '../lib/conflicts';
 
 interface ConflictResolverProps {
   readonly repositoryId: string;
   readonly path: string;
   readonly busy: boolean;
+  readonly operations: readonly RepositoryOperation[];
   readonly onClose: () => void;
   readonly onResolved: () => void;
 }
 type Choice = 'ours' | 'theirs' | 'delete' | 'working';
 
-export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved }: ConflictResolverProps) {
+export function ConflictResolver({
+  repositoryId,
+  path,
+  busy,
+  operations,
+  onClose,
+  onResolved,
+}: ConflictResolverProps) {
   const externalTools = useExternalTools();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
@@ -28,6 +41,7 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const alive = useRef(true);
   useEffect(() => {
@@ -41,6 +55,7 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
     let active = true;
     setLoading(true);
     setError(undefined);
+    setNotice(undefined);
     void window.desktop?.repository
       .getConflicts({ id: repositoryId, path: activePath })
       .then((result) => {
@@ -68,6 +83,7 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
   const total = file?.regions.length ?? 0;
   const textCapable = file?.kind === 'text' && file.result.state === 'text';
   const disabled = busy || saving || loading;
+  const merge = textCapable && file ? savedMerge(operations, repositoryId, file.path) : undefined;
   const canResolve = Boolean(file && !disabled && (choice || (textCapable && !hasConflictMarkers(content))));
   const close = () => {
     dialogRef.current?.close();
@@ -76,6 +92,33 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
     setChoice(side);
     if (file && (side === 'ours' || side === 'theirs') && file[side].state === 'text')
       setContent(file[side].content);
+  };
+  /** Puts a merge that was saved in a tool into the editor, beside the conflict as it is now. */
+  const review = async (draft: ExternalMergeDraft) => {
+    if (!window.desktop) return;
+    setLoading(true);
+    setError(undefined);
+    setNotice(undefined);
+    try {
+      const next = unwrapResult(
+        await window.desktop.repository.getConflicts({ id: repositoryId, path: draft.path }),
+      );
+      if (!alive.current) return;
+      setState(next);
+      setChoice(undefined);
+      setRegionIndex(0);
+      if (next.selected?.result.state === 'text') {
+        setContent(draft.content);
+        setNotice(mergeNotice(draft, next));
+      } else setError(`The file can no longer be edited here.${keptMerge(draft)}`);
+    } catch (reason) {
+      if (alive.current)
+        setError(
+          `${reason instanceof Error ? reason.message : 'The conflict could not be read.'}${keptMerge(draft)}`,
+        );
+    } finally {
+      if (alive.current) setLoading(false);
+    }
   };
   const resolve = async () => {
     if (!state || !file || !canResolve || !window.desktop) return;
@@ -87,7 +130,9 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
         window.desktop,
         choice ? { ...common, choice } : { ...common, content },
       );
+      settleMerges(operations, repositoryId, file.path);
       if (!alive.current) return;
+      setNotice(undefined);
       onResolved();
       if (!next.selected) dialogRef.current?.close();
       else {
@@ -138,6 +183,11 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
             <button className="button button-small" onClick={() => setRefresh((value) => value + 1)}>
               Refresh
             </button>
+          </div>
+        )}
+        {notice && !loading && (
+          <div className="inline-alert" role="alert">
+            <span>{notice}</span>
           </div>
         )}
         {loading ? (
@@ -335,12 +385,7 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
                     .items(
                       repositoryId,
                       { kind: 'conflict', path: file.path, snapshot: state!.snapshot },
-                      (draft) => {
-                        if (alive.current && draft.path === file.path && draft.snapshot === state?.snapshot) {
-                          setContent(draft.content);
-                          setChoice(undefined);
-                        }
-                      },
+                      (draft) => void review(draft),
                     )
                     .map(
                       (item) =>
@@ -355,6 +400,16 @@ export function ConflictResolver({ repositoryId, path, busy, onClose, onResolved
                           </button>
                         ),
                     )}
+                {merge && (
+                  <button
+                    className="button button-small"
+                    disabled={disabled}
+                    title="Replaces the result above by the merge that was saved in the tool"
+                    onClick={() => void review(merge.draft)}
+                  >
+                    Review merge from {merge.tool}
+                  </button>
+                )}
                 <button
                   className="button button-small"
                   disabled={disabled}

@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  RepositoryConflictState,
   RepositoryHistoryDecoration,
   RepositoryHistoryReference,
   RepositoryOperation,
 } from '../../src/common/ipc/contracts';
 import { compactMenu, menuSeparator, planned } from '../../src/frontend/react/components/menu/menu-model';
 import { changeDetail, statusBadge } from '../../src/frontend/react/lib/change-status';
+import { keptMerge, mergeNotice, savedMerge, settleMerges } from '../../src/frontend/react/lib/conflicts';
 import { buildPathTree, flattenPathTree, splitPath } from '../../src/frontend/react/lib/file-tree';
 import {
   emptySelection,
@@ -414,5 +416,48 @@ describe('the operation that has a repository for itself', () => {
     const fetch = operation('fetch', 'running');
     expect(runningOperation([tool, operation('push', 'failed'), fetch], 'repo-a')).toBe(fetch);
     expect(runningOperation([fetch], 'repo-b')).toBeUndefined();
+  });
+});
+
+describe('merges saved in an external tool', () => {
+  const merge = (id: string, path: string, finishedAt: string | null, repositoryId = 'repo-a') =>
+    ({
+      id,
+      repositoryId,
+      command: `Tool ${id}`,
+      finishedAt,
+      result: {
+        kind: 'external-merge',
+        value: { path, snapshot: 'old', content: `merged in ${id}`, keptPath: `/tmp/${id}` },
+      },
+    }) as RepositoryOperation;
+
+  it('offers the newest one of the file until the file is staged', () => {
+    const operations = [
+      merge('one', 'a.txt', '2026-12-29T10:00:00.000Z'),
+      merge('two', 'a.txt', '2026-12-29T11:00:00.000Z'),
+      merge('elsewhere', 'a.txt', '2026-12-29T12:00:00.000Z', 'repo-b'),
+      merge('other', 'b.txt', '2026-12-29T12:00:00.000Z'),
+      merge('running', 'a.txt', null),
+    ];
+    expect(savedMerge(operations, 'repo-a', 'a.txt')).toMatchObject({
+      operationId: 'two',
+      tool: 'Tool two',
+      draft: { content: 'merged in two' },
+    });
+    expect(savedMerge(operations, 'repo-a', 'c.txt')).toBeUndefined();
+    settleMerges(operations, 'repo-a', 'a.txt');
+    expect(savedMerge(operations, 'repo-a', 'a.txt')).toBeUndefined();
+    expect(savedMerge(operations, 'repo-a', 'b.txt')?.operationId).toBe('other');
+    const next = merge('next', 'a.txt', '2026-12-29T13:00:00.000Z');
+    expect(savedMerge([...operations, next], 'repo-a', 'a.txt')?.operationId).toBe('next');
+  });
+
+  it('says when the conflict is another one by now, and where the merge is', () => {
+    const draft = { path: 'a.txt', snapshot: 'old', content: 'merged', keptPath: '/tmp/merge' };
+    expect(mergeNotice(draft, { snapshot: 'old' } as RepositoryConflictState)).toBeUndefined();
+    expect(mergeNotice(draft, { snapshot: 'new' } as RepositoryConflictState)).toMatch(/changed/u);
+    expect(keptMerge(draft)).toContain('/tmp/merge');
+    expect(keptMerge({ path: 'a.txt', snapshot: 'old', content: '' })).toBe('');
   });
 });

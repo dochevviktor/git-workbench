@@ -3407,6 +3407,7 @@ function Workbench({
                     });
                   }}
                   operationBusy={Boolean(activeOperation)}
+                  operations={operations}
                   submodules={submoduleContext?.submodules ?? []}
                   onOpenSubmodule={openSubmodule}
                   onUpdateSubmodule={updateSubmodule}

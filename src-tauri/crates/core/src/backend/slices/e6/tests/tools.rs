@@ -135,7 +135,10 @@ async fn returns_merge_output_for_explicit_review_and_preserves_the_conflict_sna
     assert_eq!(draft.kind, "external-merge");
     assert_eq!(
         draft.value,
-        json!({ "path": h.path, "snapshot": state["snapshot"], "content": "reviewed\r\n" })
+        json!({
+            "path": h.path, "snapshot": state["snapshot"], "content": "reviewed\r\n",
+            "keptPath": draft.value["keptPath"],
+        })
     );
     assert_eq!(std::fs::read(repository.path.join(h.path)).unwrap(), before);
     assert_eq!(repository.git(&["ls-files", "-u"]).await, index);

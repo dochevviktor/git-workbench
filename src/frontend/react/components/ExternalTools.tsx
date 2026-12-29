@@ -364,12 +364,13 @@ function Run({ launch, onClose }: { launch: Launch; onClose(): void }) {
     };
   }, [operationId]);
   const running = starting || operation?.status === 'running';
-  const mustWait = starting || (launch.target.kind === 'conflict' && running);
+  // Also a merge whose conflict changed, and one that was saved before the tool was cancelled.
+  const merge = !running && operation?.result?.kind === 'external-merge' ? operation.result.value : undefined;
   return (
     <Modal
       title={launch.tool.name}
       onClose={() => {
-        if (!mustWait) onClose();
+        if (!starting) onClose();
       }}
     >
       <p>
@@ -378,7 +379,7 @@ function Run({ launch, onClose }: { launch: Launch; onClose(): void }) {
       </p>
       <p className="muted">
         {launch.target.kind === 'conflict'
-          ? 'The tool starts from the working file in a temporary copy. Review Merge Output replaces the editor draft; Resolve writes and stages it. Wait for completion or cancel the tool before closing.'
+          ? 'The tool starts from the working file in a temporary copy. Review Merge Output replaces the editor draft; Resolve writes and stages it. You can close this and go on working: the conflict editor offers the merge when the tool has closed.'
           : launch.target.kind === 'repository'
             ? 'The terminal starts in the repository folder. Commands you enter can change the repository.'
             : launch.target.kind === 'working' && launch.tool.kind === 'editor'
@@ -447,23 +448,19 @@ function Run({ launch, onClose }: { launch: Launch; onClose(): void }) {
             Cancel Tool
           </button>
         )}
-        {operation?.status === 'succeeded' && operation.result?.kind === 'external-merge' && (
+        {merge && launch.onDraft && (
           <button
             className="button primary"
             onClick={() => {
-              if (operation.result?.kind === 'external-merge') launch.onDraft?.(operation.result.value);
+              launch.onDraft?.(merge);
               onClose();
             }}
           >
             Review Merge Output
           </button>
         )}
-        <button className="button" disabled={mustWait} onClick={onClose}>
-          {launch.target.kind === 'conflict' && operation?.result?.kind === 'external-merge'
-            ? 'Discard Merge Output'
-            : running
-              ? 'Close (continues in Activity)'
-              : 'Close'}
+        <button className="button" disabled={starting} onClick={onClose}>
+          {running ? 'Close (continues in Activity)' : 'Close'}
         </button>
       </div>
     </Modal>
