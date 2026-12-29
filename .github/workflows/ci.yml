@@ -144,7 +144,9 @@ jobs:
 
   package:
     name: Linux packages
-    runs-on: ubuntu-latest
+    # Not `ubuntu-latest`: the packages need the glibc of the system they are built on or a newer
+    # one. 24.04 is the oldest Ubuntu whose Git (2.43) the application supports.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       CI_REPORT_DIR: test-results/ci
@@ -183,12 +185,23 @@ jobs:
       - name: Build packages
         id: package
         run: npm run ci:step -- package
+      # Ubuntu denies unprivileged user namespaces to programs without an AppArmor profile, and
+      # WebKitGTK's sandbox needs them. The deb brings the profile, so the installed application
+      # has to start with the restriction in force.
+      - name: Install the deb and start it as a user would
+        id: package-install
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: |
+          test "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" = 1
+          sudo apt-get install --yes ./release/*.deb
+          node scripts/tauri-headless.ts verify --binary /usr/bin/git-workbench --evidence test-results/package/installed-deb
       - name: Check package contents and start each packaged application
         id: package-smoke
         env:
           XDG_RUNTIME_DIR: ${{ runner.temp }}
-        # Ubuntu denies unprivileged user namespaces to programs without an AppArmor profile, and
-        # WebKitGTK's sandbox needs them. This opens them on the disposable runner only.
+        # The unpacked applications run from a temporary directory, which no profile covers. This
+        # lifts the restriction on the disposable runner only.
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           npm run ci:step -- package-smoke

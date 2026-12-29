@@ -1,0 +1,9 @@
+#!/bin/sh
+# Loads the AppArmor profile where AppArmor runs, so the application can start before the next boot.
+# A system whose AppArmor is too old for the profile does not restrict user namespaces either.
+set -e
+
+profile=/etc/apparmor.d/git-workbench
+if [ "$1" = configure ] && [ -f "$profile" ] && aa-enabled --quiet 2>/dev/null; then
+  apparmor_parser --replace --write-cache --skip-bad-cache "$profile" 2>/dev/null || true
+fi

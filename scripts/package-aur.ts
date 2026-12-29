@@ -46,7 +46,8 @@ sha256sums=('${debSha256}'
 
 package() {
   # The Debian package installs under /usr and links the system's WebKitGTK, as an Arch package does.
-  bsdtar -xOf '${deb}' 'data.tar*' | bsdtar -xf - -C "$pkgdir"
+  # Its AppArmor profile is for Ubuntu, which restricts user namespaces; Arch does not.
+  bsdtar -xOf '${deb}' 'data.tar*' | bsdtar -xf - -C "$pkgdir" --exclude 'etc' --exclude 'etc/*'
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
 `;

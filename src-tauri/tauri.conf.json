@@ -61,7 +61,10 @@
         "section": "vcs",
         "depends": ["git (>= 1:2.43.0)", "bubblewrap", "xdg-dbus-proxy"],
         "recommends": ["git-lfs", "gnupg", "xdg-utils"],
-        "desktopTemplate": "linux/git-workbench.desktop.hbs"
+        "desktopTemplate": "linux/git-workbench.desktop.hbs",
+        "files": { "/etc/apparmor.d/git-workbench": "linux/apparmor.profile" },
+        "postInstallScript": "linux/deb/postinst",
+        "preRemoveScript": "linux/deb/prerm"
       },
       "rpm": {
         "depends": ["git >= 2.43.0", "bubblewrap", "xdg-dbus-proxy"],

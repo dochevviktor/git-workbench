@@ -1,0 +1,8 @@
+#!/bin/sh
+# Unloads the AppArmor profile while its file still exists. An upgrade keeps it loaded.
+set -e
+
+profile=/etc/apparmor.d/git-workbench
+if [ "$1" = remove ] && [ -f "$profile" ] && aa-enabled --quiet 2>/dev/null; then
+  apparmor_parser --remove "$profile" 2>/dev/null || true
+fi

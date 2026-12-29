@@ -98,6 +98,13 @@ for (const path of packages) {
     const installed = appImage ? join(root, 'squashfs-root') : root;
     await checkContents(installed, appImage ? undefined : dependencies);
     console.info('ok   contents, desktop entry, icons, notices and dependencies');
+    // Without the profile the application aborts on Ubuntu, whose AppArmor denies the sandbox its
+    // namespaces; the headless start below cannot show that on a system that allows them.
+    if (path.endsWith('.deb')) {
+      const profile = await readFile(join(root, 'etc/apparmor.d/git-workbench'), 'utf8');
+      if (!/^profile git-workbench \/usr\/bin\/git-workbench .*\{\n\s+userns,$/mu.test(profile))
+        throw new Error('The AppArmor profile does not allow user namespaces.');
+    }
     // An AppImage sets up its bundled libraries in its launcher.
     const binary = join(installed, appImage ? 'AppRun' : 'usr/bin/git-workbench');
     const evidence = resolve('test-results/package', basename(path));
