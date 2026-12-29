@@ -53,6 +53,9 @@ export default defineConfig(({ command }) => {
       minify: 'esbuild',
       outDir: resolve('out/tauri'),
       emptyOutDir: true,
+      // One chunk on purpose. It is read from the application's own files, and compiling all of it
+      // takes about 16 ms; loading the dialogs on demand would save less than their delay costs.
+      chunkSizeWarningLimit: 1200,
       rollupOptions: { input: resolve('src/frontend/react/index.html') },
     },
   };
