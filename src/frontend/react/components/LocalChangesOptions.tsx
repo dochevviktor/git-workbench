@@ -4,6 +4,18 @@ import type {
   RepositoryLocalChangesPreview,
 } from '../../../common/ipc/contracts';
 
+/** Names what a stash or discard does not touch, so that nobody counts on it being saved. */
+export function LeftOutNote({ paths }: { readonly paths: readonly string[] | undefined }) {
+  if (!paths?.length) return null;
+  const more = paths.length - 3;
+  return (
+    <p className="dialog-inline-note" data-testid="left-out-note">
+      Not saved, and left as {paths.length === 1 ? 'it is' : 'they are'}: {paths.slice(0, 3).join(', ')}
+      {more > 0 && ` and ${more} more`}. A stash does not hold nested repositories or submodules.
+    </p>
+  );
+}
+
 export function LocalChangesOptions({
   value,
   preview,
@@ -52,6 +64,7 @@ export function LocalChangesOptions({
             </ul>
           </div>
         )}
+        {value !== 'keep' && <LeftOutNote paths={preview?.leftOut} />}
       </dd>
     </>
   );

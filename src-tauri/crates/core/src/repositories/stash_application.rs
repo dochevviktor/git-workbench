@@ -462,6 +462,7 @@ pub async fn abort_stash_application(
             ));
         }
     }
+    let mut directories = HashSet::new();
     // Preflight every affected path before restoring anything. Never traverse a replaced directory.
     for path in journal.paths.iter().chain(&journal.created_paths) {
         let mut parent = cwd.to_owned();
@@ -483,10 +484,14 @@ pub async fn abort_stash_application(
             .await
             .is_ok_and(|details| details.is_dir())
         {
-            return Err(Error::operation_failed(
-                "A directory now occupies an affected stash path. Move its contents before aborting.",
-            ));
+            directories.insert(path.as_str());
         }
+    }
+    let submodules = submodules_among(runner, &journal, &directories, &options).await?;
+    if submodules.len() < directories.len() {
+        return Err(Error::operation_failed(
+            "A directory now occupies an affected stash path. Move its contents before aborting.",
+        ));
     }
     let recorded = journal.paths.iter().chain(&journal.created_paths);
     match hidden_edits(runner, cwd).await.map(|edits| among(edits, recorded)) {
@@ -525,12 +530,51 @@ pub async fn abort_stash_application(
                 options.clone(),
             )
             .await?;
-        remove_if_present(&cwd.join(path)).await?;
+        if submodules.contains(path.as_str()) {
+            // Git created the folder. With something in it, it stays.
+            let _ = tokio::fs::remove_dir(cwd.join(path)).await;
+        } else {
+            remove_if_present(&cwd.join(path)).await?;
+        }
     }
     if !retain_journal {
         finish_stash_application(git_dir).await?;
     }
     Ok(())
+}
+
+/// Those of the `directories` at recorded paths that are submodules: Git restores their index entries
+/// and leaves their folders alone. What the stash created, the stash knows.
+async fn submodules_among<'a>(
+    runner: &dyn GitRun,
+    journal: &'a StashApplication,
+    directories: &HashSet<&str>,
+    options: &RunOptions,
+) -> Result<HashSet<&'a str>> {
+    let mut found = HashSet::new();
+    for (commit, paths) in [
+        (&journal.head, &journal.paths),
+        (&journal.source, &journal.created_paths),
+    ] {
+        let paths = || {
+            paths
+                .iter()
+                .map(String::as_str)
+                .filter(|path| directories.contains(path))
+        };
+        if paths().next().is_none() {
+            continue;
+        }
+        let args = git_args!["ls-tree", "-r", "-z", commit.as_str()];
+        let listing = options.clone().max_output_bytes(HIDDEN_LISTING_LIMIT);
+        let tree = runner.run(&args, listing).await?;
+        let submodules: HashSet<String> = nul_separated(&tree.stdout)
+            .filter(|entry| entry.starts_with("160000 "))
+            .filter_map(|entry| Some(entry.split_once('\t')?.1.to_owned()))
+            .collect();
+        found.extend(paths().filter(|path| submodules.contains(*path)));
+    }
+    Ok(found)
 }
 
 /// Return only to the recorded, unchanged source branch; never force checkout or reset that branch.
@@ -613,7 +657,12 @@ pub async fn return_from_stash_checkout(runner: &dyn GitRun, cwd: &Path, git_dir
     // A failed/restarted return must not apply twice over an already restored or edited worktree.
     let dirty = runner
         .run(
-            &git_args!["status", "--porcelain", "--untracked-files=no"],
+            &git_args![
+                "status",
+                "--porcelain",
+                "--untracked-files=no",
+                "--ignore-submodules=all"
+            ],
             options.clone(),
         )
         .await?;

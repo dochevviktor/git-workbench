@@ -38,7 +38,9 @@ use crate::repositories::reference::{
     read_reference_context, ReferenceContextInput, ReferencePurpose, RepositoryReferenceContext,
     StaleReferenceSnapshotError,
 };
-use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeCounts};
+use crate::repositories::working_tree::{
+    read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeCounts, RepositoryWorkingChanges,
+};
 use crate::{git_args, Error, Result};
 
 #[cfg(test)]
@@ -345,9 +347,9 @@ pub async fn run_merge_rebase(
     }
 
     let plan = create_plan(action, &source_commit, source_label, current_label);
-    let counts = read_counts(runner, input).await?;
-    let has_changes = counts.staged > 0 || counts.unstaged > 0 || counts.untracked > 0;
-    if counts.conflicted > 0 {
+    let changes = read_changes(runner, input).await?;
+    let has_changes = changes.has_changed_files();
+    if changes.counts.conflicted > 0 {
         return Ok(
             OperationOutcome::failed("Resolve the existing conflicted files before merging or rebasing.", "")
                 .reason(FailureReason::Conflict),
@@ -440,8 +442,8 @@ fn joined(parts: &[&str], separator: &str) -> String {
         .join(separator)
 }
 
-async fn read_counts(runner: &dyn GitRun, input: &ReferenceContextInput) -> Result<RepositoryWorkingChangeCounts> {
-    let changes = read_working_changes(
+async fn read_changes(runner: &dyn GitRun, input: &ReferenceContextInput) -> Result<RepositoryWorkingChanges> {
+    read_working_changes(
         runner,
         ReadWorkingChangesInput {
             repository_id: input.repository_id.clone(),
@@ -451,8 +453,7 @@ async fn read_counts(runner: &dyn GitRun, input: &ReferenceContextInput) -> Resu
             cancel: None,
         },
     )
-    .await?;
-    Ok(changes.counts)
+    .await
 }
 
 /// Where the worktree stands, read right before and right after the command.
@@ -464,7 +465,7 @@ struct Position {
 async fn read_position(runner: &dyn GitRun, input: &ReferenceContextInput) -> Result<Position> {
     Ok(Position {
         head: read_line(runner, &input.cwd, &git_args!["rev-parse", "--verify", "HEAD"]).await?,
-        counts: read_counts(runner, input).await?,
+        counts: read_changes(runner, input).await?.counts,
     })
 }
 

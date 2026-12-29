@@ -103,7 +103,16 @@ pub struct RepositoryWorkingChange {
     pub nested_repository: bool,
 }
 
+const SUBMODULE_MODE: &str = "160000";
+
 impl RepositoryWorkingChange {
+    /// What is changed is a submodule, not a file: it was added, moved to another commit or place, or
+    /// removed. One that a file has replaced is a changed file.
+    pub fn is_submodule(&self) -> bool {
+        let is = |mode: &Option<String>| mode.as_deref() == Some(SUBMODULE_MODE);
+        is(&self.new_mode) || is(&self.old_mode) && self.status == RepositoryWorkingChangeStatus::Deleted
+    }
+
     /// The target that names this change in a diff, staging or discard request.
     pub fn target(&self) -> RepositoryWorkingChangeTarget {
         RepositoryWorkingChangeTarget {
@@ -151,6 +160,23 @@ impl RepositoryWorkingChanges {
             RepositoryWorkingChangeArea::Untracked => &self.untracked,
             RepositoryWorkingChangeArea::Ignored => &self.ignored,
         }
+    }
+
+    /// Whether a file of this repository is changed, which a stash can hold. Submodules and nested
+    /// repositories are not: Git saves nothing when only those changed.
+    pub fn has_changed_files(&self) -> bool {
+        self.truncated
+            || self
+                .staged
+                .iter()
+                .chain(&self.unstaged)
+                .any(|change| !change.is_submodule())
+            || self.untracked.iter().any(|change| !change.nested_repository)
+    }
+
+    /// Whether a stash can be applied: nothing is staged, and no tracked file differs.
+    pub fn accepts_stash(&self) -> bool {
+        !self.truncated && self.staged.is_empty() && self.unstaged.iter().all(RepositoryWorkingChange::is_submodule)
     }
 
     /// The change a target names: same area, path and previous path.

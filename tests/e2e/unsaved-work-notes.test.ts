@@ -61,6 +61,39 @@ test('Stage All leaves a nested repository out, says why, and stages every other
   }
 });
 
+test('a checkout saves the files beside a nested repository, and the dialog names what is left out', async () => {
+  const f = await fixture();
+  let application: Application | undefined;
+  try {
+    await f.run(['branch', 'topic']);
+    await f.init(join(f.repository, 'vendored'));
+    await writeFile(join(f.repository, 'base.txt'), 'changed\n');
+    const started = await start(join(f.root, 'profile'));
+    application = started.app;
+    const page = started.page;
+    expect((await page.evaluate(openTrustedFixture, f.repository)).ok).toBe(true);
+    await page.reload();
+    await page.getByRole('treeitem', { name: 'topic', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: "Checkout 'topic'", exact: true }).click();
+    const dialog = page.getByTestId('reference-dialog');
+    await dialog.getByRole('radio', { name: 'Discard', exact: true }).check();
+    await expect(dialog.getByTestId('discard-preview').getByRole('listitem')).toHaveText(['base.txt']);
+    await dialog.getByRole('radio', { name: 'Stash and reapply', exact: true }).check();
+    await expect(dialog.getByTestId('left-out-note')).toHaveText(
+      'Not saved, and left as it is: vendored/. A stash does not hold nested repositories or submodules.',
+    );
+    await page.screenshot({ path: test.info().outputPath('left-out.png') });
+    await dialog.getByTestId('reference-dialog-submit').click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => f.run(['branch', '--show-current'])).toBe('topic\n');
+    await expect.poll(() => f.run(['status', '--porcelain'])).toBe(' M base.txt\n?? vendored/\n');
+    await access(join(f.repository, 'vendored', 'base.txt'));
+  } finally {
+    await application?.close();
+    await rm(f.root, { recursive: true, force: true });
+  }
+});
+
 test('the dialog that removes a worktree lists what would be discarded, hidden edits too', async () => {
   const f = await fixture();
   let application: Application | undefined;

@@ -153,6 +153,92 @@ async fn saves_all_with_a_staged_rename_and_a_staged_deletion() {
     );
 }
 
+/// Git leaves a nested repository where it is. Alone it would give an empty stash.
+#[tokio::test]
+async fn saves_and_applies_beside_a_nested_repository_and_names_it() {
+    let fixture = Fixture::stash().await;
+    let repository = &fixture.repository;
+    let nested = repository.path.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    repository.git_in(&nested, &["init", "--quiet"]).await;
+    repository.write("nested/work.txt", "work\n");
+    let refused = fixture.save_all("Only").await;
+    assert_eq!(refused.status, OperationStatus::Failed);
+    assert_eq!(
+        refused.message,
+        "Only 'nested/' changed. A stash holds the files of this repository, not nested repositories or submodules."
+    );
+    assert_eq!(repository.git(&["stash", "list"]).await, "");
+
+    repository.write("a.txt", "edited\n");
+    let saved = fixture.save_all("Files").await;
+    succeeded(&saved);
+    assert_eq!(
+        saved.message,
+        "Saved stash 'Files'. 'nested/' stayed as it was: a stash does not hold nested repositories or \
+         submodules."
+    );
+    assert_eq!(repository.read("nested/work.txt"), "work\n");
+    let stash = fixture.stashes().await.remove(0).commit_id;
+    let popped = fixture.stash_action(json!({ "kind": "pop", "stashId": stash })).await;
+    succeeded(&popped);
+    assert_eq!(repository.read("a.txt"), "edited\n");
+    assert_eq!(repository.git(&["stash", "list"]).await, "");
+}
+
+/// A submodule at another commit stays there; what is staged of it stays apart from an application.
+#[tokio::test]
+async fn saves_and_applies_beside_a_changed_submodule() {
+    let fixture = Fixture::stash().await;
+    let repository = &fixture.repository;
+    let source = TempRepo::with_commit().await;
+    source.commit_file("file.txt", "two\n", "second").await;
+    let url = source.path.to_str().unwrap();
+    repository
+        .git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            url,
+            "module",
+        ])
+        .await;
+    repository.git(&["commit", "--quiet", "-m", "Submodule"]).await;
+    let module = repository.path.join("module");
+    repository.git_in(&module, &["checkout", "--quiet", "HEAD~1"]).await;
+    let first = repository.git_in(&module, &["rev-parse", "HEAD"]).await;
+    repository.write("a.txt", "edited\n");
+    let selected = fixture
+        .stash_action(json!({
+            "kind": "save", "message": "", "includeUntracked": false, "paths": ["a.txt", "module"]
+        }))
+        .await;
+    assert_eq!(
+        selected.message,
+        "'module' is a submodule, which a stash does not hold. Take it out of the selection."
+    );
+    succeeded(
+        &fixture
+            .stash_action(json!({
+                "kind": "save", "message": "", "includeUntracked": false, "paths": ["a.txt"]
+            }))
+            .await,
+    );
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, " M module");
+    let stash = fixture.stashes().await.remove(0).commit_id;
+    let apply = json!({ "kind": "apply", "stashId": stash });
+
+    repository.git(&["add", "module"]).await;
+    let refused = fixture.stash_action(apply.clone()).await;
+    assert_eq!(refused.failure_reason, Some(FailureReason::LocalChanges));
+    repository.git(&["reset", "--quiet", "module"]).await;
+    succeeded(&fixture.stash_action(apply).await);
+    assert_eq!(repository.read("a.txt"), "edited\n");
+    assert_eq!(repository.git_in(&module, &["rev-parse", "HEAD"]).await, first);
+}
+
 #[tokio::test]
 async fn renames_the_newest_stash() {
     let f = Fixture::stash().await;

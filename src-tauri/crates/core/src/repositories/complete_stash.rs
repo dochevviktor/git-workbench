@@ -62,7 +62,8 @@ pub async fn save_complete_stash(runner: &dyn GitRun, input: CompleteStashInput<
     let tracked: Vec<&RepositoryWorkingChange> = changes.staged.iter().chain(&changes.unstaged).collect();
     let mut new_paths: Vec<&str> = Vec::new();
     if input.new_files != NewFiles::Leave {
-        new_paths.extend(changes.untracked.iter().map(|change| change.path.as_str()));
+        let files = changes.untracked.iter().filter(|change| !change.nested_repository);
+        new_paths.extend(files.map(|change| change.path.as_str()));
     }
     if let Some(refusal) = unsaved_obstacles(input.cwd, changes, input.new_files, &new_paths).await? {
         return refused(refusal);
@@ -142,15 +143,23 @@ pub(super) async fn unsaved_obstacles(
     new_files: NewFiles,
     new: &[&str],
 ) -> Result<Option<String>> {
-    let deleted = |changes: &[RepositoryWorkingChange], staged: bool| -> Vec<(String, bool)> {
+    let deleted = |changes: &[RepositoryWorkingChange], staged: bool| -> Vec<Deleted> {
         changes
             .iter()
-            .filter_map(|change| match change.status {
-                RepositoryWorkingChangeStatus::Deleted => Some(change.path.clone()),
-                RepositoryWorkingChangeStatus::Renamed => change.previous_path.clone(),
-                _ => None,
+            .filter_map(|change| {
+                let path = match change.status {
+                    RepositoryWorkingChangeStatus::Deleted => Some(&change.path),
+                    RepositoryWorkingChangeStatus::Renamed => change.previous_path.as_ref(),
+                    // A repository is where the file was.
+                    RepositoryWorkingChangeStatus::TypeChanged if change.is_submodule() => Some(&change.path),
+                    _ => None,
+                };
+                Some(Deleted {
+                    path: path?.clone(),
+                    staged,
+                    submodule: change.is_submodule() && change.status != RepositoryWorkingChangeStatus::TypeChanged,
+                })
             })
-            .map(|path| (path, staged))
             .collect()
     };
     let deleted = [deleted(&changes.staged, true), deleted(&changes.unstaged, false)].concat();
@@ -172,15 +181,15 @@ pub(super) async fn unsaved_obstacles(
     let obstacles = tokio::task::spawn_blocking(move || {
         let mut known = HashMap::new();
         let mut obstacles: Vec<String> = Vec::new();
-        for (path, staged) in &deleted {
+        for deleted in &deleted {
             // Git does not notice an unstaged deletion while a folder has the name of the file. The
             // stash then has the file, and the untracked files of the folder cannot be put back.
-            let inside = if !staged && new_files == NewFiles::Include {
+            let inside = if !deleted.staged && new_files == NewFiles::Include {
                 &tracked
             } else {
                 &saved
             };
-            if let Some(obstacle) = obstacle(&root, path, &saved, inside, &mut known)? {
+            if let Some(obstacle) = obstacle(&root, deleted, &saved, inside, &mut known)? {
                 if !obstacles.contains(&obstacle) {
                     obstacles.push(obstacle);
                 }
@@ -203,6 +212,14 @@ pub(super) async fn unsaved_obstacles(
          Move {it} elsewhere first.",
         shown_paths(&obstacles)
     )))
+}
+
+#[derive(Clone)]
+struct Deleted {
+    path: String,
+    staged: bool,
+    /// Git puts a submodule back as an empty folder and leaves one that is there alone.
+    submodule: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -228,16 +245,17 @@ fn look(path: &Path) -> std::io::Result<Found> {
     }
 }
 
-/// The first file that is not `saved` and stands where the deleted file `path` is put back; `inside`
+/// The first file that is not `saved` and stands where the `deleted` file is put back; `inside`
 /// are the files that may be in a folder of that name. `known` holds the folders that were looked at
 /// before.
 fn obstacle(
     root: &Path,
-    path: &str,
+    deleted: &Deleted,
     saved: &HashSet<String>,
     inside: &HashSet<String>,
     known: &mut HashMap<String, Found>,
 ) -> std::io::Result<Option<String>> {
+    let path = deleted.path.as_str();
     for (end, _) in path.match_indices('/') {
         let parent = &path[..end];
         let found = match known.get(parent) {
@@ -257,6 +275,7 @@ fn obstacle(
     match look(&root.join(path))? {
         // Whatever is in a file with the very name of the deleted one, the stash has it.
         Found::Nothing | Found::File => Ok(None),
+        Found::Folder if deleted.submodule => Ok(None),
         Found::Folder => first_unsaved(root, path, inside),
     }
 }
@@ -265,6 +284,9 @@ fn first_unsaved(root: &Path, folder: &str, saved: &HashSet<String>) -> std::io:
     for entry in std::fs::read_dir(root.join(folder))? {
         let entry = entry?;
         let name = format!("{folder}/{}", entry.file_name().to_string_lossy());
+        if entry.file_name() == ".git" {
+            return Ok(Some(folder.to_owned()));
+        }
         if entry.file_type()?.is_dir() {
             if let Some(unsaved) = first_unsaved(root, &name, saved)? {
                 return Ok(Some(unsaved));

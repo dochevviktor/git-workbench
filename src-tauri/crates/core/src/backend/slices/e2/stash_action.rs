@@ -21,7 +21,7 @@ use crate::repositories::partial_stash::{
 };
 use crate::repositories::recovery::{preview_local_changes, read_recovery, RecoveryContext};
 use crate::repositories::revision::RevisionPathError;
-use crate::repositories::staging::{StaleWorkingSnapshotError, WorkingChangeActionError};
+use crate::repositories::staging::{shown_paths, StaleWorkingSnapshotError, WorkingChangeActionError};
 use crate::repositories::stash::{
     drop_stash, read_stashes, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
 };
@@ -254,18 +254,39 @@ async fn save_changes(
     }
     let working = read_working_changes(runner, ReadWorkingChangesInput::new(context.id, cwd).untracked(true)).await?;
     let tracked = || working.staged.iter().chain(&working.unstaged);
-    let untracked: HashSet<&str> = working.untracked.iter().map(|change| change.path.as_str()).collect();
+    // Git does not look into a nested repository and leaves it out.
+    let new = || working.untracked.iter().filter(|change| !change.nested_repository);
+    let untracked: HashSet<&str> = new().map(|change| change.path.as_str()).collect();
     let include_new = save.stage_new_files || save.include_untracked;
     let selected: Vec<&str> = if save.paths.is_empty() {
         let current = tracked().map(|change| change.path.as_str());
         if include_new {
-            unique(current.chain(working.untracked.iter().map(|change| change.path.as_str())))
+            unique(current.chain(new().map(|change| change.path.as_str())))
         } else {
             unique(current)
         }
     } else {
         unique(save.paths.iter().map(String::as_str))
     };
+    if save.paths.is_empty() && !working.has_changed_files() && !preview.left_out.is_empty() {
+        return Ok(failed(
+            FailureReason::Other,
+            format!(
+                "Only {} changed. A stash holds the files of this repository, not nested repositories or submodules.",
+                shown_paths(&preview.left_out)
+            ),
+        ));
+    }
+    let submodule = tracked().find(|change| change.is_submodule() && save.paths.contains(&change.path));
+    if let Some(change) = submodule {
+        return Ok(failed(
+            FailureReason::Other,
+            format!(
+                "{} is a submodule, which a stash does not hold. Take it out of the selection.",
+                shown_paths(std::slice::from_ref(&change.path))
+            ),
+        ));
+    }
     if selected.is_empty() {
         return Ok(failed(FailureReason::Other, "There are no local changes to stash."));
     }
@@ -344,11 +365,23 @@ async fn save_changes(
         .unwrap_or_default()
         .into_iter()
         .find(|stash| stash.commit_id == commit_id);
-    Ok(succeeded(match created {
+    let mut message = match created {
         Some(stash) if !stash.message.is_empty() => format!("Saved stash '{}'.", stash.message),
         Some(stash) => format!("Saved stash '{}'.", stash.selector),
         None => "Saved the local changes as a stash.".to_owned(),
-    }))
+    };
+    if save.paths.is_empty() && !preview.left_out.is_empty() {
+        message.push_str(&format!(
+            " {} stayed as {}: a stash does not hold nested repositories or submodules.",
+            shown_paths(&preview.left_out),
+            if preview.left_out.len() == 1 {
+                "it was"
+            } else {
+                "they were"
+            },
+        ));
+    }
+    Ok(succeeded(message))
 }
 
 /// What is done with a stash of the list.
@@ -434,7 +467,12 @@ async fn act_on_stash(
             format!("Finish or abort the {} before applying a stash.", pending.as_str()),
         ));
     }
-    if !preview.paths.is_empty() {
+    let accepts = preview.paths.is_empty()
+        && (preview.left_out.is_empty()
+            || read_working_changes(runner, ReadWorkingChangesInput::new(context.id, cwd))
+                .await?
+                .accepts_stash());
+    if !accepts {
         return Ok(failed(
             FailureReason::LocalChanges,
             "Tracked files have local changes. Save or commit them before applying a stash.",
@@ -467,9 +505,7 @@ async fn act_on_stash(
         let left = read_working_changes(runner, ReadWorkingChangesInput::new(context.id, cwd)).await;
         // Git refuses some stashes before it changes a file. There is nothing to finish then.
         let untouched = match &left {
-            Ok(left) if left.staged.is_empty() && left.unstaged.is_empty() => {
-                forget_refused_stash_application(context.git_dir, cwd).await
-            }
+            Ok(left) if left.accepts_stash() => forget_refused_stash_application(context.git_dir, cwd).await,
             _ => false,
         };
         let failure = match () {

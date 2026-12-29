@@ -9,6 +9,7 @@ import type {
 import type { Platform } from '../lib/platform';
 import { CommitIcon } from './Icons';
 import { DialogShell } from './DialogShell';
+import { LeftOutNote } from './LocalChangesOptions';
 import { IntegrationStatus } from './IntegrationStatus';
 
 export type HistoryOperationDialogRequest = {
@@ -270,6 +271,7 @@ export function HistoryOperationDialog({
                       ? `${preview?.workingChanges.paths.length ?? 0} tracked and ${preview?.workingChanges.untrackedPaths.length ?? 0} untracked path${(preview?.workingChanges.paths.length ?? 0) + (preview?.workingChanges.untrackedPaths.length ?? 0) === 1 ? '' : 's'} will be preserved.`
                       : 'No local changes detected.'}
                 </p>
+                {autostash && <LeftOutNote paths={preview?.workingChanges.leftOut} />}
               </dd>
             </>
           )}

@@ -767,7 +767,7 @@ async fn returning_restores_the_original_branch_with_its_index_and_untracked_fil
             "checkout --no-recurse-submodules main --".to_owned(),
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
-            "status --porcelain --untracked-files=no".to_owned(),
+            "status --porcelain --untracked-files=no --ignore-submodules=all".to_owned(),
             "ls-files -v -z".to_owned(),
             format!("stash apply --index {source}"),
         ]
@@ -931,7 +931,7 @@ async fn resumes_an_interrupted_return_without_rolling_back_twice() {
             "for-each-ref --format=%(refname)%00%(objectname)%00%(worktreepath) refs/heads/main".to_owned(),
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
-            "status --porcelain --untracked-files=no".to_owned(),
+            "status --porcelain --untracked-files=no --ignore-submodules=all".to_owned(),
             "ls-files -v -z".to_owned(),
             format!("stash apply --index {source}"),
         ]

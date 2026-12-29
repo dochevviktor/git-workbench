@@ -201,6 +201,9 @@ pub struct RepositoryHistoryOperationChanges {
     pub snapshot: String,
     pub paths: Vec<String>,
     pub untracked_paths: Vec<String>,
+    /// Untracked nested repositories and changed submodules. Git leaves their folders as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     pub pending_operation: Option<RepositoryCommitPendingOperation>,
     pub conflicted_count: u32,
 }
@@ -536,6 +539,7 @@ pub async fn read_history_operation_preview(
             snapshot: changes.snapshot,
             paths: changes.paths,
             untracked_paths: changes.untracked_paths,
+            left_out: changes.left_out,
             pending_operation: changes.pending_operation,
             conflicted_count: reference.conflicted_count,
         },
@@ -560,6 +564,7 @@ fn conforming(preview: RepositoryHistoryOperationPreview) -> Result<RepositoryHi
         && preview.target_parents.len() <= PARENT_LIMIT
         && listed(&changes.paths)
         && listed(&changes.untracked_paths)
+        && listed(&changes.left_out)
         && changes.conflicted_count <= 100_000
         && (1..=512).contains(&utf16_len(&preview.message));
     if acceptable {
@@ -909,8 +914,7 @@ impl Ending {
     }
 
     fn is_clean(&self) -> bool {
-        let counts = &self.changes.counts;
-        counts.staged + counts.unstaged + counts.untracked == 0
+        !self.changes.has_changed_files() && self.changes.staged.is_empty()
     }
 }
 

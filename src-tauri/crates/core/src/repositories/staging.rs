@@ -368,7 +368,7 @@ pub(super) fn shown_path(path: &str) -> String {
 }
 
 /// `'a', 'b', 'c' and 2 more`.
-pub(super) fn shown_paths(paths: &[String]) -> String {
+pub(crate) fn shown_paths(paths: &[String]) -> String {
     let mut named = paths
         .iter()
         .take(3)

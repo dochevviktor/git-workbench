@@ -9,6 +9,7 @@ import type { Platform } from '../lib/platform';
 import { useRequestPreference } from '../hooks/use-request-preference';
 import { BranchIcon } from './Icons';
 import { DialogShell } from './DialogShell';
+import { LeftOutNote } from './LocalChangesOptions';
 import { IntegrationStatus } from './IntegrationStatus';
 
 type MergeMode = 'default' | 'no-ff' | 'squash' | 'no-commit';
@@ -178,8 +179,9 @@ export function MergeRebaseDialog({
               </p>
             )}
             {preview && hasChanges === false && (
-              <p className="dialog-inline-note">No local changes detected.</p>
+              <p className="dialog-inline-note">No local changes to save.</p>
             )}
+            {autostash && hasChanges === true && <LeftOutNote paths={preview?.leftOut} />}
             {!preview && <p className="dialog-inline-note">Checking the working tree…</p>}
           </dd>
         </>

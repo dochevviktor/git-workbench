@@ -510,28 +510,147 @@ async fn the_preview_lists_each_path_once_and_reacts_to_every_edit() {
     );
 }
 
+/// A repository with the submodules `one` and `two`, each at the first of its two commits, an
+/// untracked nested repository, and the branch `topic`.
+async fn with_repositories() -> TempRepo {
+    let repository = base().await;
+    let source = TempRepo::init().await;
+    source.commit_file("inside.txt", "first\n", "First").await;
+    source.commit_file("inside.txt", "second\n", "Second").await;
+    let url = source.path.to_str().unwrap();
+    for name in ["one", "two"] {
+        repository
+            .git(&[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "--quiet",
+                "add",
+                url,
+                name,
+            ])
+            .await;
+        repository
+            .git_in(&repository.path.join(name), &["checkout", "--quiet", "HEAD~1"])
+            .await;
+    }
+    repository.git(&["add", "one", "two"]).await;
+    repository.git(&["commit", "--quiet", "-m", "Submodules"]).await;
+    repository.git(&["branch", "topic"]).await;
+    let nested = repository.path.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    repository.git_in(&nested, &["init", "--quiet"]).await;
+    repository.write("nested/work.txt", "work\n");
+    repository
+}
+
+#[tokio::test]
+async fn saves_the_files_beside_submodules_and_nested_repositories() {
+    for policy in [Policy::Stash, Policy::Discard] {
+        let repository = with_repositories().await;
+        let bench = Bench::new(&repository);
+        let one = repository.path.join("one");
+        let two = repository.path.join("two");
+        // One is changed and not staged, the other staged and changed again inside.
+        repository.git_in(&one, &["checkout", "--quiet", "-"]).await;
+        repository.git_in(&two, &["checkout", "--quiet", "-"]).await;
+        repository.git(&["add", "two"]).await;
+        repository.write("two/inside.txt", "edited\n");
+        repository.write("base.txt", "edited\n");
+        repository.write("new.txt", "new\n");
+        let preview = bench.preview().await;
+        assert_eq!(preview.paths, ["base.txt"]);
+        assert_eq!(preview.untracked_paths, ["new.txt"]);
+        assert_eq!(preview.left_out, ["two", "one", "nested/"]);
+        // What happens in those folders does not make the review out of date.
+        repository.write("nested/more.txt", "more\n");
+        assert_eq!(bench.preview().await.snapshot, preview.snapshot);
+
+        let before = repository.git(&["status", "--porcelain"]).await;
+        let staged = repository.git(&["ls-files", "--stage", "two"]).await;
+        bench
+            .around(policy, "Checkout topic", &[&["checkout", "--quiet", "topic"]])
+            .await
+            .unwrap();
+        assert_eq!(branch(&repository).await, "topic");
+        assert_eq!(repository.read("one/inside.txt"), "second\n");
+        assert_eq!(repository.read("two/inside.txt"), "edited\n");
+        assert_eq!(repository.read("nested/work.txt"), "work\n");
+        if policy == Policy::Stash {
+            assert_eq!(repository.git(&["status", "--porcelain"]).await, before);
+            assert_eq!(repository.git(&["ls-files", "--stage", "two"]).await, staged);
+            assert!(!bench.state().await.copies[0].pending);
+        } else {
+            assert_eq!(repository.read("base.txt"), "base\n");
+            assert!(!repository.path.join("new.txt").exists());
+            // The saved changes can be applied although the submodules still differ.
+            let copy = bench.state().await.copies[0].id.clone();
+            bench.act(Action::Apply, Some(&copy)).await.unwrap();
+            assert_eq!(repository.git(&["status", "--porcelain"]).await, before);
+        }
+    }
+}
+
+/// Git would make an empty stash for the nested repository and none for the submodule.
+#[tokio::test]
+async fn makes_no_copy_when_only_submodules_and_nested_repositories_changed() {
+    let repository = with_repositories().await;
+    let bench = Bench::new(&repository);
+    let one = repository.path.join("one");
+    repository.git_in(&one, &["checkout", "--quiet", "-"]).await;
+    let preview = bench.preview().await;
+    assert_eq!((preview.paths.len(), preview.untracked_paths.len()), (0, 0));
+    assert_eq!(preview.left_out, ["one", "nested/"]);
+    bench
+        .around(Policy::Stash, "Checkout topic", &[&["checkout", "--quiet", "topic"]])
+        .await
+        .unwrap();
+    assert_eq!(branch(&repository).await, "topic");
+    assert_eq!(repository.read("one/inside.txt"), "second\n");
+    assert_eq!(bench.state().await.copies.len(), 0);
+    assert_eq!(repository.git(&["stash", "list"]).await, "");
+}
+
+/// A deleted submodule whose folder is there again is no obstacle: Git leaves the folder alone.
+#[tokio::test]
+async fn saves_the_removal_of_a_submodule_with_its_folder_in_place() {
+    let repository = with_repositories().await;
+    let bench = Bench::new(&repository);
+    repository.git(&["rm", "--quiet", "--cached", "one"]).await;
+    repository.write("base.txt", "edited\n");
+    let preview = bench.preview().await;
+    assert_eq!(preview.paths, ["one", "base.txt"]);
+    assert_eq!(preview.left_out, ["nested/", "one/"]);
+    let before = repository.git(&["status", "--porcelain"]).await;
+    bench
+        .around(Policy::Stash, "Checkout topic", &[&["checkout", "--quiet", "topic"]])
+        .await
+        .unwrap();
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, before);
+    assert_eq!(repository.read("one/inside.txt"), "first\n");
+}
+
+#[tokio::test]
+async fn aborts_a_conflict_beside_a_staged_submodule() {
+    let repository = with_repositories().await;
+    let bench = Bench::new(&repository);
+    repository.git(&["checkout", "--quiet", "topic"]).await;
+    repository.commit_file("base.txt", "topic\n", "Topic").await;
+    repository.git(&["checkout", "--quiet", "-"]).await;
+    let two = repository.path.join("two");
+    repository.git_in(&two, &["checkout", "--quiet", "-"]).await;
+    repository.git(&["add", "two"]).await;
+    repository.write("base.txt", "local\n");
+    let before = repository.git(&["status", "--porcelain"]).await;
+    assert_eq!(bench.stash_and_checkout("topic").await.unwrap(), "conflicted");
+    bench.act(Action::AbortCheckout, None).await.unwrap();
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, before);
+    assert_eq!(repository.read("two/inside.txt"), "second\n");
+    assert_eq!(repository.read("base.txt"), "local\n");
+}
+
 #[tokio::test]
 async fn refuses_to_preview_what_a_stash_cannot_hold() {
-    let repository = base().await;
-    let bench = Bench::new(&repository);
-    let child = repository.path.join("nested");
-    std::fs::create_dir(&child).unwrap();
-    repository.git_in(&child, &["init", "--quiet"]).await;
-    assert_failure(
-        bench.try_preview().await,
-        ErrorCode::Unavailable,
-        "Save nested repository changes separately before stashing or discarding them.",
-    );
-
-    let commit = repository.head().await;
-    let entry = format!("160000,{commit},module");
-    repository.git(&["update-index", "--add", "--cacheinfo", &entry]).await;
-    assert_failure(
-        bench.try_preview().await,
-        ErrorCode::Unavailable,
-        "Save submodule changes separately before stashing or discarding local changes.",
-    );
-
     let large = base().await;
     let file = std::fs::File::create(large.path.join("large.bin")).unwrap();
     file.set_len(PREVIEW_SIZE_LIMIT + 1).unwrap();

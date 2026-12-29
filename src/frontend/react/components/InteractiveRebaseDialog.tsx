@@ -12,6 +12,7 @@ import { isTextInputEvent } from '../lib/platform';
 import { formatListDate } from '../lib/format';
 import { BranchIcon } from './Icons';
 import { DialogShell } from './DialogShell';
+import { LeftOutNote } from './LocalChangesOptions';
 import { CommitDetails } from './CommitDetails';
 import { MenuButton } from './menu/MenuButton';
 import { useContextMenu } from './menu/context-menu';
@@ -613,6 +614,7 @@ export function InteractiveRebaseDialog({
               Stash and reapply {changedCount} local paths
             </label>
           )}
+          {autostash && <LeftOutNote paths={plan?.workingChanges.leftOut} />}
           {Boolean(plan?.mergeCommitCount) && (
             <span className="dialog-inline-note">
               Merges are preserved. Edit messages or individual commits; order and merge nodes stay fixed.

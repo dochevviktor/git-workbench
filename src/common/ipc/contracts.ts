@@ -2121,6 +2121,8 @@ export const repositoryLocalChangesPreviewSchema = z.strictObject({
   snapshot: repositoryDiffSnapshotSchema,
   paths: z.array(z.string().max(32_768)).max(10_000),
   untrackedPaths: z.array(z.string().max(32_768)).max(10_000),
+  /** Untracked nested repositories and changed submodules. Their folders stay as they are. */
+  leftOut: z.array(z.string().max(32_768)).max(10_000).optional(),
   pendingOperation: repositoryCommitPendingOperationSchema.nullable(),
 });
 
@@ -2152,6 +2154,8 @@ export const repositoryHistoryOperationChangesSchema = z.strictObject({
   snapshot: repositoryDiffSnapshotSchema,
   paths: z.array(z.string().max(32_768)).max(10_000),
   untrackedPaths: z.array(z.string().max(32_768)).max(10_000),
+  /** Untracked nested repositories and changed submodules. Their folders stay as they are. */
+  leftOut: z.array(z.string().max(32_768)).max(10_000).optional(),
   pendingOperation: repositoryCommitPendingOperationSchema.nullable(),
   conflictedCount: z.number().int().nonnegative().max(100_000),
 });

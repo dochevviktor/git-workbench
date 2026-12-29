@@ -14,6 +14,7 @@ import { useRequestPreference } from '../hooks/use-request-preference';
 import { referenceNameProblem } from '../lib/references';
 import type { Platform } from '../lib/platform';
 import { DialogShell } from './DialogShell';
+import { LeftOutNote } from './LocalChangesOptions';
 import { TestConnection } from './TestConnection';
 import { BranchIcon, FetchIcon, PullIcon, PushIcon, RemoteIcon } from './Icons';
 
@@ -168,6 +169,7 @@ function PullDialog({
           />
           Stash and reapply local changes
         </label>
+        {autostash && <LeftOutNote paths={preview?.leftOut} />}
         <details className="p05-options">
           <summary>Options</summary>
           <label className="reference-checkbox">

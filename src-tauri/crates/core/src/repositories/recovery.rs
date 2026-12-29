@@ -45,7 +45,8 @@ use super::stash_application::{
 };
 use super::working_snapshot::create_working_snapshot;
 use super::working_tree::{
-    read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChange, RepositoryWorkingChanges,
+    read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChange, RepositoryWorkingChangeStatus,
+    RepositoryWorkingChanges,
 };
 use crate::clock::now_iso;
 use crate::dto::{HeadState, RepositoryHead};
@@ -125,6 +126,9 @@ pub struct RepositoryLocalChangesPreview {
     /// Tracked paths with staged or unstaged changes, each once; a rename lists both names.
     pub paths: Vec<String>,
     pub untracked_paths: Vec<String>,
+    /// Untracked nested repositories and changed submodules. Git leaves their folders as they are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
     #[serde(deserialize_with = "strict::nullable")]
     pub pending_operation: Option<RepositoryCommitPendingOperation>,
 }
@@ -575,8 +579,11 @@ pub async fn read_recovery(runner: &dyn GitRun, context: RecoveryContext<'_>) ->
 /// Lists the local changes a stash or discard would take away, with a token over their contents.
 /// Nothing is modified.
 ///
+/// Submodules and nested repositories are named apart: Git neither saves nor touches their folders.
+/// A staged change of a submodule is saved together with files, but never alone.
+///
 /// Fails with `UNAVAILABLE` for changes that could not be saved completely: more than 10,000 in
-/// one area or 10,000 tracked paths together, more than 256 MiB, a changed submodule, or an untracked nested repository.
+/// one area or 10,000 tracked paths together, or more than 256 MiB.
 pub async fn preview_local_changes(
     runner: &dyn GitRun,
     context: RecoveryContext<'_>,
@@ -589,13 +596,25 @@ async fn preview_of(
     context: RecoveryContext<'_>,
     changes: &RepositoryWorkingChanges,
 ) -> Result<RepositoryLocalChangesPreview> {
+    let saves = changes.has_changed_files();
+    // Its folder is there, or there is nothing to save it with.
+    let stays = |change: &RepositoryWorkingChange| {
+        change.is_submodule() && (!saves || change.status != RepositoryWorkingChangeStatus::Deleted)
+    };
+    let tracked = || changes.staged.iter().chain(&changes.unstaged);
     let mut seen = HashSet::new();
-    let paths: Vec<String> = changes
-        .staged
-        .iter()
-        .chain(&changes.unstaged)
+    let paths: Vec<String> = tracked()
+        .filter(|change| !stays(change))
         .flat_map(changed_paths)
         .filter(|path| seen.insert(*path))
+        .map(str::to_owned)
+        .collect();
+    let left_out: Vec<String> = tracked()
+        .filter(|change| stays(change))
+        .chain(changes.untracked.iter().filter(|change| change.nested_repository))
+        .map(|change| change.path.as_str())
+        .filter(|path| seen.insert(*path))
+        .take(PREVIEW_PATH_LIMIT)
         .map(str::to_owned)
         .collect();
     // Each area can be within its own limit while staged, unstaged and former names together are not.
@@ -604,21 +623,14 @@ async fn preview_of(
             "There are too many changes to preview safely. Commit or stash them with Git first.",
         ));
     }
-    let selected = || changes.staged.iter().chain(&changes.unstaged).chain(&changes.untracked);
-    let is_gitlink = |mode: &Option<String>| mode.as_deref() == Some("160000");
-    if selected().any(|change| is_gitlink(&change.old_mode) || is_gitlink(&change.new_mode)) {
-        return Err(Error::unavailable(
-            "Save submodule changes separately before stashing or discarding local changes.",
-        ));
-    }
     let mut fingerprints = Vec::new();
     let mut bytes = 0;
-    for change in selected() {
+    for change in tracked().chain(&changes.untracked) {
         let details = tokio::fs::symlink_metadata(context.cwd.join(&change.path)).await.ok();
-        if change.nested_repository {
-            return Err(Error::unavailable(
-                "Save nested repository changes separately before stashing or discarding them.",
-            ));
+        // Not what is in the folder, but that it is there and what is staged for it.
+        if change.nested_repository || change.is_submodule() && details.as_ref().is_none_or(std::fs::Metadata::is_dir) {
+            fingerprints.push(serde_json::to_string(change)?);
+            continue;
         }
         bytes += details.map_or(0, |details| details.len());
         if bytes > PREVIEW_SIZE_LIMIT {
@@ -637,7 +649,13 @@ async fn preview_of(
     Ok(RepositoryLocalChangesPreview {
         snapshot,
         paths,
-        untracked_paths: changes.untracked.iter().map(|change| change.path.clone()).collect(),
+        untracked_paths: changes
+            .untracked
+            .iter()
+            .filter(|change| !change.nested_repository)
+            .map(|change| change.path.clone())
+            .collect(),
+        left_out,
         pending_operation,
     })
 }
@@ -802,7 +820,7 @@ where
     let remaining = working_changes(runner, context, false).await?;
     // No-commit operations leave intentional staged changes. Keep the saved copy pending until
     // those changes have been reviewed and committed, instead of applying over their index.
-    if remaining.counts.staged + remaining.counts.unstaged > 0 {
+    if !remaining.accepts_stash() {
         return Ok(result);
     }
     let outcome = reapply(runner, context, &saved, checkout_recovery.is_some()).await?;
@@ -937,8 +955,7 @@ async fn apply_recorded(
         if !checkout || !refused_index {
             return Err(error);
         }
-        let counts = working_changes(runner, context, false).await?.counts;
-        if counts.staged > 0 || counts.unstaged > 0 || counts.conflicted > 0 {
+        if !working_changes(runner, context, false).await?.accepts_stash() {
             return Err(error);
         }
         runner
@@ -1012,13 +1029,13 @@ pub async fn recover(
     }
     match request.action {
         Action::Apply => {
-            let counts = working_changes(runner, context, true).await?.counts;
-            if counts.conflicted > 0 {
+            let changes = working_changes(runner, context, true).await?;
+            if changes.counts.conflicted > 0 {
                 return Err(Error::operation_failed(
                     "Resolve and stage conflicted files, then mark the saved changes resolved.",
                 ));
             }
-            if counts.staged + counts.unstaged + counts.untracked > 0 {
+            if changes.has_changed_files() || !changes.accepts_stash() {
                 return Err(Error::operation_failed(
                     "Commit or save current changes before applying a recovery copy.",
                 ));

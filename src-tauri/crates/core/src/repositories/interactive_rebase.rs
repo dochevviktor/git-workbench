@@ -741,6 +741,7 @@ fn within_contract(plan: &RepositoryInteractiveRebasePlan) -> bool {
         })
         && paths(&plan.working_changes.paths)
         && paths(&plan.working_changes.untracked_paths)
+        && paths(&plan.working_changes.left_out)
         && plan
             .dependent_branches
             .iter()
