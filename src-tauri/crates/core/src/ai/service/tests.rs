@@ -1586,10 +1586,10 @@ fn requests_are_refused_exactly_where_the_contract_refuses_them() {
 }
 
 #[test]
-fn request_lengths_count_utf16_code_units() {
+fn request_lengths_count_code_points() {
     let prompt = |text: String| accepts::<AiConfigure>(&json!({ "model": "m", "commitPrompt": text }));
     assert!(prompt("x".repeat(3000)) && !prompt("x".repeat(3001)));
-    assert!(prompt("😀".repeat(1500)) && !prompt("😀".repeat(1501)));
+    assert!(prompt("😀".repeat(3000)) && !prompt("😀".repeat(3001)));
     assert!(prompt(format!("{}   ", "x".repeat(3000))), "measured after trimming");
     let id = |text: String| accepts::<AiCancel>(&json!({ "id": text }));
     assert!(id("x".repeat(128)) && !id("x".repeat(129)));

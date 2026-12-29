@@ -40,7 +40,7 @@ pub use read::{parse_tracking, read_reference_context};
 pub use super::recovery::RepositoryLocalChangesPolicy;
 
 const REFERENCE_READ_TIMEOUT_MS: u64 = 15_000;
-/// The longest full reference name the contract carries, in UTF-16 code units.
+/// The longest full reference name the contract carries, in code points.
 const FULL_NAME_LIMIT: usize = 32_768;
 const REMOTE_NAME_LIMIT: usize = 4_096;
 const TAG_MESSAGE_LIMIT: usize = 65_536;

@@ -55,7 +55,7 @@ const ROLLBACK_TIMEOUT_MS: u64 = 120_000;
 const READ_TIMEOUT_MS: u64 = 15_000;
 const READ_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
-/// The longest full reference name the contract carries, in UTF-16 code units.
+/// The longest full reference name the contract carries, in code points.
 const SOURCE_NAME_LIMIT: usize = 32_768;
 
 /// How a merge ends. An absent mode in a request means [`RepositoryMergeMode::Default`].

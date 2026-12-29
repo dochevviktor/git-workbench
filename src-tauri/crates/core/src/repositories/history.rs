@@ -26,7 +26,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_uuid, len_between, Validate, Validation};
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16};
 
 const HISTORY_READ_TIMEOUT_MS: u64 = 15_000;
 const HISTORY_READ_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
@@ -1008,7 +1008,7 @@ fn limit_references(
     raw_references: &[RawReference<'_>],
 ) -> bool {
     let all = references.len();
-    let fits = |name: &str| name.len() <= MAX_FULL_REFERENCE_NAME || utf16_len(name) <= MAX_FULL_REFERENCE_NAME;
+    let fits = |name: &str| name.len() <= MAX_FULL_REFERENCE_NAME || contract_len(name) <= MAX_FULL_REFERENCE_NAME;
     references.retain(|reference| fits(&reference.full_name));
     if references.len() <= MAX_REFERENCES {
         return references.len() < all;

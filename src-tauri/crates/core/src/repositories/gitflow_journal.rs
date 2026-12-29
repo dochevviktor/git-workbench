@@ -16,7 +16,7 @@ use super::stash_application::journal_file::{
 use crate::error::{Error, Result};
 use crate::ipc::strict;
 use crate::ipc::validate::{is_object_id, is_reference_name};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 /// The journal's name inside the Git directory of the worktree that runs the finish.
 pub const GIT_FLOW_JOURNAL_FILE: &str = "git-workbench-gitflow-finish.json";
@@ -59,14 +59,17 @@ impl RepositoryGitFlowConfig {
             && is_git_flow_prefix(&self.feature_prefix)
             && is_git_flow_prefix(&self.release_prefix)
             && is_git_flow_prefix(&self.hotfix_prefix)
-            && self.tag_prefix.as_deref().is_none_or(|prefix| utf16_len(prefix) <= 128)
+            && self
+                .tag_prefix
+                .as_deref()
+                .is_none_or(|prefix| contract_len(prefix) <= 128)
     }
 }
 
-/// `repositoryGitFlowPrefixSchema`: 1 to 128 UTF-16 code units, ending with `/`, not starting with
+/// `repositoryGitFlowPrefixSchema`: 1 to 128 code points, ending with `/`, not starting with
 /// `/` or `-`, and free of control characters.
 pub fn is_git_flow_prefix(value: &str) -> bool {
-    (1..=128).contains(&utf16_len(value))
+    (1..=128).contains(&contract_len(value))
         && value.ends_with('/')
         && !value.starts_with('/')
         && !value.starts_with('-')
@@ -83,7 +86,7 @@ pub struct RepositoryGitFlowBranch {
     pub kind: RepositoryGitFlowType,
     /// The topic's name without its prefix.
     pub name: String,
-    /// `refs/heads/` and the branch name, at most 32,768 UTF-16 code units.
+    /// `refs/heads/` and the branch name, at most 32,768 code points.
     pub full_name: String,
     /// The branch the topic was started from and is finished into.
     pub base_branch: String,
@@ -97,7 +100,7 @@ impl RepositoryGitFlowBranch {
     pub fn is_valid(&self) -> bool {
         is_reference_name(&self.name)
             && self.full_name.starts_with("refs/heads/")
-            && utf16_len(&self.full_name) <= 32_768
+            && contract_len(&self.full_name) <= 32_768
             && is_reference_name(&self.base_branch)
             && is_object_id(&self.target)
     }
@@ -125,7 +128,7 @@ pub struct GitFlowJournal {
     pub source: RepositoryGitFlowBranch,
     pub no_fast_forward: bool,
     pub keep_branch: bool,
-    /// The message of the annotated tag; at most 65,536 UTF-16 code units.
+    /// The message of the annotated tag; at most 65,536 code points.
     pub tag_message: String,
     /// The tag to create on the production merge, if the finish creates one.
     pub tag: Option<String>,
@@ -143,7 +146,7 @@ impl GitFlowJournal {
     pub fn is_valid(&self) -> bool {
         self.config.is_valid()
             && self.source.is_valid()
-            && utf16_len(&self.tag_message) <= 65_536
+            && contract_len(&self.tag_message) <= 65_536
             && self.tag.as_deref().is_none_or(is_reference_name)
             && (1..=2).contains(&self.targets.len())
             && self.targets.iter().all(|target| {

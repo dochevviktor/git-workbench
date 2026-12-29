@@ -31,7 +31,7 @@ use super::stash_application::journal_file::LiteralOne;
 use crate::error::{Error, Result};
 use crate::ipc::strict;
 use crate::ipc::validate::is_ecmascript_whitespace;
-use crate::text::utf16_len;
+use crate::text::{contract_len, utf16_len};
 
 /// The hidden first argument that turns the application binary into the sequence editor. `main`
 /// must test for it before it does anything else; see [`editor_arguments`].
@@ -61,7 +61,7 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct SequenceReplacement {
     /// The full ID (40 or 64 lowercase hexadecimal digits) of a commit Git is expected to list.
     pub commit_id: String,
-    /// At most 8 lines, each at most 32,768 UTF-16 code units, that take the place of Git's line
+    /// At most 8 lines, each at most 32,768 code points, that take the place of Git's line
     /// for the commit. A line equal to [`MERGE_PLACEHOLDER`] is Git's own line.
     pub lines: Vec<String>,
 }
@@ -77,7 +77,7 @@ pub struct SequencePlan {
     /// it is replaced by the reviewed lines of that commit. Git must list every commit named here
     /// exactly once and no other; otherwise nothing is installed. At most 500 entries.
     pub replacements: Option<Vec<SequenceReplacement>>,
-    /// With `replacements`: the `refs/heads/…` names (each at most 4,096 UTF-16 code units, at
+    /// With `replacements`: the `refs/heads/…` names (each at most 4,096 code points, at
     /// most 10,000) whose generated `update-ref` lines are kept. Every other one is removed.
     pub update_refs: Option<Vec<String>>,
 }
@@ -119,14 +119,14 @@ impl SequencePlan {
                 names.len() <= 10_000
                     && names
                         .iter()
-                        .all(|name| name.starts_with("refs/heads/") && utf16_len(name) <= 4_096)
+                        .all(|name| name.starts_with("refs/heads/") && contract_len(name) <= 4_096)
             })
             && self.replacements.as_ref().is_none_or(|rows| {
                 rows.len() <= 500
                     && rows.iter().all(|row| {
                         is_full_commit_id(&row.commit_id)
                             && row.lines.len() <= 8
-                            && row.lines.iter().all(|line| utf16_len(line) <= 32_768)
+                            && row.lines.iter().all(|line| contract_len(line) <= 32_768)
                     })
             })
     }

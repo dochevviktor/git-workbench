@@ -32,7 +32,7 @@ use crate::repositories::gitflow_journal::{
 };
 use crate::repositories::history_operation::{keep_hidden_edits, Threat};
 use crate::repositories::pending_operation::RepositoryCommitPendingOperation;
-use crate::text::{tail_utf16, truncate_utf16, utf16_len};
+use crate::text::{contract_len, tail_utf16, truncate_utf16, utf16_len};
 use crate::{git_args, Error, Result};
 
 /// A merge or a checkout writes the working tree and can run filters and hooks.
@@ -1135,7 +1135,7 @@ fn conforming(result: RepositoryGitFlowActionResult) -> Result<RepositoryGitFlow
     let named = [created_branch, deleted_branch, tag]
         .into_iter()
         .flatten()
-        .all(|name| utf16_len(name) <= FULL_NAME_LIMIT);
+        .all(|name| contract_len(name) <= FULL_NAME_LIMIT);
     if named && !result.message().is_empty() {
         Ok(result)
     } else {

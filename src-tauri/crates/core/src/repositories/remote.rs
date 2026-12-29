@@ -18,7 +18,7 @@ use crate::git::{redact_url_credentials, GitRun, RunOptions};
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_remote_name, is_repository_id, is_snapshot, Validate, Validation,
 };
-use crate::text::{strip_final_newline, utf16_len};
+use crate::text::{contract_len, strip_final_newline};
 use crate::{git_args, Error, Result};
 
 const REMOTE_READ_TIMEOUT_MS: u64 = 10_000;
@@ -96,18 +96,18 @@ pub struct RepositoryRemote {
 impl RepositoryRemote {
     /// Whether the value is within the bounds of `repositoryRemoteSchema`.
     fn within_contract(&self) -> bool {
-        (1..=4_096).contains(&utf16_len(&self.name))
-            && utf16_len(&self.fetch_url) <= 32_768
-            && self.push_url.as_deref().is_none_or(|url| utf16_len(url) <= 32_768)
+        (1..=4_096).contains(&contract_len(&self.name))
+            && contract_len(&self.fetch_url) <= 32_768
+            && self.push_url.as_deref().is_none_or(|url| contract_len(url) <= 32_768)
             && self.branch_count <= 100_000
             && self.snapshot.as_deref().is_none_or(is_snapshot)
     }
 }
 
-/// `repositoryRemoteUrlSchema`: 1 to 32,768 code units, no leading dash, no control characters.
+/// `repositoryRemoteUrlSchema`: 1 to 32,768 code points, no leading dash, no control characters.
 /// Whether the transport is acceptable is decided by [`is_allowed_remote_url`].
 pub fn is_remote_url(value: &str) -> bool {
-    (1..=32_768).contains(&utf16_len(value))
+    (1..=32_768).contains(&contract_len(value))
         && !value.starts_with('-')
         && !value
             .chars()
@@ -379,7 +379,7 @@ fn blocked(
 fn conforming(result: RepositoryRemoteActionResult) -> Result<RepositoryRemoteActionResult> {
     let remotes = result.remotes();
     let acceptable = is_repository_id(result.repository_id())
-        && (1..=512).contains(&utf16_len(result.message()))
+        && (1..=512).contains(&contract_len(result.message()))
         && remotes.len() <= REMOTE_LIMIT
         && remotes.iter().all(RepositoryRemote::within_contract);
     if acceptable {

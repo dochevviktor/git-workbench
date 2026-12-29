@@ -42,7 +42,7 @@ pub async fn read_command_file(path: &Path) -> Result<Value> {
     Ok(serde_json::from_str(&String::from_utf8_lossy(&bytes))?)
 }
 
-/// A text of 1 to `max` UTF-16 code units without NUL.
+/// A text of 1 to `max` code points without NUL.
 fn is_filled_text(value: &str, max: usize) -> bool {
     !value.is_empty() && is_text(value, max)
 }

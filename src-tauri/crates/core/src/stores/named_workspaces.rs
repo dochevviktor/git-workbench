@@ -15,7 +15,7 @@ use super::support::{integral_numbers, trim, trimmed, MAX_SAFE_INTEGER};
 use crate::error::{Error, Result};
 use crate::ipc::validate::{check, is_repository_id, is_uuid, items_between, len_between, Validate, Validation};
 use crate::storage::JsonFile;
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 /// The workspace every profile has and that cannot be removed.
 pub const DEFAULT_WORKSPACE_ID: &str = "default";
@@ -25,10 +25,10 @@ pub fn is_workspace_id(value: &str) -> bool {
     value == DEFAULT_WORKSPACE_ID || is_uuid(value)
 }
 
-/// `workspaceNameSchema`: after trimming, 1 to 60 UTF-16 code units and no control character.
+/// `workspaceNameSchema`: after trimming, 1 to 60 code points and no control character.
 pub fn is_workspace_name(value: &str) -> bool {
     let name = trim(value);
-    (1..=60).contains(&utf16_len(name)) && !name.chars().any(char::is_control)
+    (1..=60).contains(&contract_len(name)) && !name.chars().any(char::is_control)
 }
 
 /// `workspaceColorSchema`.

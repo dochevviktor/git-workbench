@@ -868,10 +868,10 @@ fn refuses_results_the_contract_would_reject() {
     assert!(broken(&|statistics| statistics.files[0].commits = vec![1]));
     assert!(broken(&|statistics| statistics.files[0].path = String::new()));
     assert!(!broken(
-        &|statistics| statistics.commits[0].subject = "\u{1F600}".repeat(2048)
+        &|statistics| statistics.commits[0].subject = "\u{1F600}".repeat(4096)
     ));
     assert!(broken(
-        &|statistics| statistics.commits[0].subject = "\u{1F600}".repeat(2049)
+        &|statistics| statistics.commits[0].subject = "\u{1F600}".repeat(4097)
     ));
 }
 

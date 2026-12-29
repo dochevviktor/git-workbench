@@ -25,7 +25,7 @@ use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, int_between, is_object_id, is_repository_id, is_snapshot, Validate, Validation};
 use crate::operations::{OperationHandle, OperationOutcome};
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16, utf16_len};
 
 use super::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, RepositoryIntegrationPreview,
@@ -553,20 +553,20 @@ pub async fn read_history_operation_preview(
 fn conforming(preview: RepositoryHistoryOperationPreview) -> Result<RepositoryHistoryOperationPreview> {
     let changes = &preview.working_changes;
     let listed =
-        |paths: &[String]| paths.len() <= PATH_COUNT_LIMIT && paths.iter().all(|path| utf16_len(path) <= 32_768);
+        |paths: &[String]| paths.len() <= PATH_COUNT_LIMIT && paths.iter().all(|path| contract_len(path) <= 32_768);
     let acceptable = is_repository_id(&preview.repository_id)
         && preview.current_head.commit.as_deref().is_none_or(is_object_id)
         && preview
             .current_branch
             .as_deref()
-            .is_none_or(|name| utf16_len(name) <= 4_096)
-        && utf16_len(&preview.target_subject) <= 16_384
+            .is_none_or(|name| contract_len(name) <= 4_096)
+        && contract_len(&preview.target_subject) <= 16_384
         && preview.target_parents.len() <= PARENT_LIMIT
         && listed(&changes.paths)
         && listed(&changes.untracked_paths)
         && listed(&changes.left_out)
         && changes.conflicted_count <= 100_000
-        && (1..=512).contains(&utf16_len(&preview.message));
+        && (1..=512).contains(&contract_len(&preview.message));
     if acceptable {
         Ok(preview)
     } else {

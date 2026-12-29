@@ -20,7 +20,7 @@ use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::validate::{check, is_ecmascript_whitespace, is_repository_id, is_uuid, Validate, Validation};
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16};
 
 #[cfg(test)]
 mod tests;
@@ -921,7 +921,7 @@ async fn scan_author_dates(output: &[u8], cancel: &CancellationToken) -> Result<
 /// answer is a backend failure and never reaches the renderer.
 fn check_contract(statistics: &Statistics) -> Result<()> {
     let oid = |value: &str| is_statistics_oid(value.as_bytes());
-    let text = |value: &str| utf16_len(value) <= 4096;
+    let text = |value: &str| contract_len(value) <= 4096;
     let shape = statistics.head.as_deref().is_none_or(oid)
         && statistics.from.as_deref().is_none_or(is_day)
         && statistics.to.as_deref().is_none_or(is_day)

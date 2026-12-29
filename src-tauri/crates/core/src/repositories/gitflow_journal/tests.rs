@@ -373,9 +373,9 @@ fn validates_prefixes_like_the_contract() {
     for prefix in ["", "/", "feature", "/feature/", "-feature/", "fea\tture/", "del\u{7f}/"] {
         assert!(!is_git_flow_prefix(prefix), "{prefix:?}");
     }
-    // The bound is in UTF-16 code units.
-    assert!(is_git_flow_prefix(&format!("{}/", "😀".repeat(63))));
-    assert!(!is_git_flow_prefix(&format!("{}/", "😀".repeat(64))));
+    // The bound is in code points.
+    assert!(is_git_flow_prefix(&format!("{}/", "😀".repeat(127))));
+    assert!(!is_git_flow_prefix(&format!("{}/", "😀".repeat(128))));
 }
 
 #[test]

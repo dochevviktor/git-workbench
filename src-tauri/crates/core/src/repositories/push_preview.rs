@@ -22,7 +22,7 @@ use crate::ipc::validate::{
     Validate, Validation,
 };
 use crate::operations::registry::OwnerId;
-use crate::text::utf16_len;
+use crate::text::contract_len;
 use crate::{git_args, Error, Result};
 
 const PREVIEW_DEADLINE: Duration = Duration::from_secs(10);
@@ -362,7 +362,7 @@ fn conforming(preview: RepositoryPushPreview) -> Result<RepositoryPushPreview> {
         && (1..=50).contains(&preview.targets.len())
         && preview.targets.iter().all(|target| {
             target.full_name.starts_with(LOCAL_BRANCH_PREFIX)
-                && utf16_len(&target.full_name) <= 32_768
+                && contract_len(&target.full_name) <= 32_768
                 && is_reference_name(&target.remote_branch)
                 && is_object_id(&target.local_id)
                 && target.remote_id.as_deref().is_none_or(is_object_id)

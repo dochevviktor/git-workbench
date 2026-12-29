@@ -7,9 +7,9 @@ use crate::ai::ollama_provider::is_ai_model;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_ecmascript_whitespace, is_object_id, is_uuid, len_between, Validate, Validation};
 use crate::stores::support::trimmed;
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
-/// Longest custom prompt, in UTF-16 code units.
+/// Longest custom prompt, in code points.
 const PROMPT_LIMIT: usize = 3000;
 
 /// `defaultAiPrompts.commit`.
@@ -32,7 +32,7 @@ fn enabled() -> bool {
 
 /// A prompt is trimmed when it is read, so its length is that of the trimmed text.
 fn is_prompt(value: &str) -> bool {
-    (1..=PROMPT_LIMIT).contains(&utf16_len(value)) && !value.contains('\0')
+    (1..=PROMPT_LIMIT).contains(&contract_len(value)) && !value.contains('\0')
 }
 
 fn request_id(value: &str) -> Validation {
@@ -195,7 +195,7 @@ pub enum AiTarget {
 /// A full object ID or a full branch reference. Anything Git could read as an option or as a
 /// revision expression by itself is refused here.
 fn is_revision(value: &str) -> bool {
-    let length = utf16_len(value);
+    let length = contract_len(value);
     let branch = ["refs/heads/", "refs/remotes/"]
         .iter()
         .find_map(|prefix| value.strip_prefix(prefix));

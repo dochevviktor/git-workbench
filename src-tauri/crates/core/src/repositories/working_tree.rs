@@ -17,7 +17,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, Validate, Validation};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 const WORKING_TREE_READ_TIMEOUT_MS: u64 = 10_000;
 const WORKING_TREE_READ_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -28,7 +28,7 @@ pub const WORKING_CHANGE_LIMIT: usize = 10_000;
 /// The largest count a [`RepositoryWorkingChangeCounts`] field reports.
 pub const WORKING_CHANGE_COUNT_LIMIT: usize = 100_000;
 
-/// The longest path the contract accepts, in UTF-16 code units.
+/// The longest path the contract accepts, in code points.
 const PATH_LIMIT: usize = 32_768;
 
 /// `repositoryWorkingChangeAreaSchema`: the list a change is shown in.
@@ -228,11 +228,11 @@ impl Validate for RepositoryWorkingChangeTarget {
     }
 }
 
-/// `repositoryRevisionPathSchema`: at most 32,768 UTF-16 code units, no NUL, and either empty or a
+/// `repositoryRevisionPathSchema`: at most 32,768 code points, no NUL, and either empty or a
 /// relative, normalized, `/`-separated path (no leading or trailing slash, no empty, `.` or `..`
 /// component). Schemas that need a non-empty path add that rule themselves.
 pub fn is_revision_path(value: &str) -> bool {
-    utf16_len(value) <= PATH_LIMIT
+    contract_len(value) <= PATH_LIMIT
         && !value.contains('\0')
         && (value.is_empty()
             || (!value.starts_with('/')
@@ -435,7 +435,7 @@ fn ensure_contract(response: &RepositoryWorkingChanges) -> Result<()> {
             "The working-tree response names an invalid repository.",
         ));
     }
-    let within_limit = |path: &str| (1..=PATH_LIMIT).contains(&utf16_len(path));
+    let within_limit = |path: &str| (1..=PATH_LIMIT).contains(&contract_len(path));
     let valid = [
         &response.staged,
         &response.unstaged,

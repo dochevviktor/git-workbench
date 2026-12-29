@@ -21,7 +21,7 @@ use crate::ipc::validate::{
 };
 use crate::operations::{OperationHandle, OperationOutcome, CANCELLED};
 use crate::process::ChunkCallback;
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16, utf16_len};
 use crate::{git_args, Error, Result};
 
 /// Network work waits on a remote host, so it gets its own long bound rather than a read timeout.
@@ -187,7 +187,7 @@ pub enum RepositoryNetworkRequest {
 
 /// `z.string().startsWith('refs/heads/').max(32_768)`.
 fn is_local_branch_name(value: &str) -> bool {
-    value.starts_with(LOCAL_BRANCH_PREFIX) && utf16_len(value) <= 32_768
+    value.starts_with(LOCAL_BRANCH_PREFIX) && contract_len(value) <= 32_768
 }
 
 impl Validate for NetworkFetchRequest {

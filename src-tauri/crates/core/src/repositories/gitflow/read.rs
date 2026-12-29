@@ -24,7 +24,7 @@ use crate::repositories::pending_operation::RepositoryCommitPendingOperation;
 use crate::repositories::reference::{
     read_reference_context, ReferenceContextInput, ReferencePurpose, RepositoryBranch, RepositoryReferenceContext,
 };
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16, utf16_len};
 use crate::{git_args, Error, Result};
 
 const READ_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
@@ -116,7 +116,7 @@ impl StoredConfiguration {
             && self
                 .tag
                 .as_deref()
-                .is_none_or(|prefix| utf16_len(prefix) <= 128 && is_reference_name(&format!("{prefix}sample")))
+                .is_none_or(|prefix| contract_len(prefix) <= 128 && is_reference_name(&format!("{prefix}sample")))
             && distinct(&self.production, &self.develop)
             && distinct(&self.feature, &self.release)
             && distinct(&self.feature, &self.hotfix)
@@ -172,8 +172,8 @@ pub(super) struct CommonBlock {
 /// Reads the native `gitflow.*` configuration, the topic branches it governs, and the finish that
 /// is saved in this worktree.
 ///
-/// A branch whose name the contract does not carry (a leading dash, more than 255 UTF-16 code
-/// units) and the topics beyond the first 1,000 are left out, and `message` says so: one such
+/// A branch whose name the contract does not carry (a leading dash, more than 255 code
+/// points) and the topics beyond the first 1,000 are left out, and `message` says so: one such
 /// branch must not take Git-flow away from the rest of the repository. `Err` when Git fails and
 /// when the saved finish cannot be read.
 pub async fn read_git_flow_context(
@@ -286,7 +286,7 @@ fn pending_finish(journal: &GitFlowJournal) -> RepositoryGitFlowPendingFinish {
 
 /// Refuses a context the renderer's schema would reject, here where the cause is known.
 fn conforming(context: RepositoryGitFlowContext) -> Result<RepositoryGitFlowContext> {
-    let short = |value: &str| utf16_len(value) <= MESSAGE_LIMIT;
+    let short = |value: &str| contract_len(value) <= MESSAGE_LIMIT;
     let reason = |value: &Option<String>| value.as_deref().is_none_or(short);
     let acceptable = is_repository_id(&context.repository_id)
         && context.config.as_ref().is_none_or(RepositoryGitFlowConfig::is_valid)
@@ -305,7 +305,7 @@ fn conforming(context: RepositoryGitFlowContext) -> Result<RepositoryGitFlowCont
         && reason(&context.capabilities.finish_reason)
         && context.pending_finish.as_ref().is_none_or(|finish| {
             is_reference_name(&finish.name)
-                && utf16_len(&finish.source_full_name) <= FULL_NAME_LIMIT
+                && contract_len(&finish.source_full_name) <= FULL_NAME_LIMIT
                 && short(&finish.step)
         })
         && short(&context.message);

@@ -17,7 +17,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::ipc::validate::{is_ecmascript_whitespace, is_object_id, is_repository_id};
 use crate::repositories::pending_operation::detect_pending_operation;
 use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput};
-use crate::text::{strip_final_newline, truncate_utf16, utf16_len};
+use crate::text::{contract_len, strip_final_newline, truncate_utf16};
 use crate::{git_args, Error, Result};
 
 /// The budget of each read. Branches, tags and remote-tracking branches have one each, so a
@@ -165,9 +165,10 @@ pub async fn read_reference_context(
 /// Refuses a listing the renderer's schema would reject, here where the cause is known.
 fn conforming(context: RepositoryReferenceContext) -> Result<RepositoryReferenceContext> {
     let named = |name: &str, full_name: &str| {
-        (1..=4_096).contains(&utf16_len(name)) && (1..=FULL_NAME_LIMIT).contains(&utf16_len(full_name))
+        (1..=4_096).contains(&contract_len(name)) && (1..=FULL_NAME_LIMIT).contains(&contract_len(full_name))
     };
-    let within = |value: &Option<String>, limit: usize| value.as_deref().is_none_or(|value| utf16_len(value) <= limit);
+    let within =
+        |value: &Option<String>, limit: usize| value.as_deref().is_none_or(|value| contract_len(value) <= limit);
     let counted = |value: Option<u64>| value.is_none_or(|value| value <= 1_000_000_000);
     let acceptable = is_repository_id(&context.repository_id)
         && conforming_head(&context.head)
@@ -188,11 +189,11 @@ fn conforming(context: RepositoryReferenceContext) -> Result<RepositoryReference
         && context
             .remotes
             .iter()
-            .all(|remote| utf16_len(remote) <= REMOTE_NAME_LIMIT)
+            .all(|remote| contract_len(remote) <= REMOTE_NAME_LIMIT)
         && context
             .remote_branches
             .iter()
-            .all(|name| (1..=FULL_NAME_LIMIT).contains(&utf16_len(name)))
+            .all(|name| (1..=FULL_NAME_LIMIT).contains(&contract_len(name)))
         && context.untracked_count <= 100_000
         && context.conflicted_count <= 100_000;
     if acceptable {

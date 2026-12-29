@@ -22,7 +22,7 @@ use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_uuid, Invalid, Validate, Validation,
 };
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 const FILE_HISTORY_READ_TIMEOUT_MS: u64 = 20_000;
 const FILE_HISTORY_READ_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
@@ -493,8 +493,8 @@ fn within(condition: bool, what: &str) -> Result<()> {
 }
 
 fn check_person(person: &RepositoryHistoryPerson) -> Result<()> {
-    within(utf16_len(&person.name) <= 4_096, "person name")?;
-    within(utf16_len(&person.email) <= 4_096, "person email")?;
+    within(contract_len(&person.name) <= 4_096, "person name")?;
+    within(contract_len(&person.email) <= 4_096, "person email")?;
     within(is_contract_datetime(&person.date), "person date")
 }
 
@@ -506,13 +506,13 @@ fn check_commit(commit: &RepositoryHistoryCommit) -> Result<()> {
     )?;
     check_person(&commit.author)?;
     check_person(&commit.committer)?;
-    within(utf16_len(&commit.subject) <= 16_384, "commit subject")?;
-    within(utf16_len(&commit.body) <= 262_144, "commit body")?;
+    within(contract_len(&commit.subject) <= 16_384, "commit subject")?;
+    within(contract_len(&commit.body) <= 262_144, "commit body")?;
     within(commit.decorations.len() <= 10_000, "commit decorations")?;
     for decoration in &commit.decorations {
-        within((1..=4_096).contains(&utf16_len(&decoration.name)), "decoration name")?;
+        within((1..=4_096).contains(&contract_len(&decoration.name)), "decoration name")?;
         within(
-            (1..=32_768).contains(&utf16_len(&decoration.full_name)),
+            (1..=32_768).contains(&contract_len(&decoration.full_name)),
             "decoration full name",
         )?;
         within(is_object_id(&decoration.target), "decoration target")?;
@@ -571,12 +571,15 @@ fn check_blame(blame: &RepositoryBlame) -> Result<()> {
     for line in &blame.lines {
         within((1..=1_000_000).contains(&line.line), "blame line number")?;
         within(is_object_id(&line.commit_id), "blame line commit")?;
-        within(utf16_len(&line.content) <= 262_144, "blame line content")?;
+        within(contract_len(&line.content) <= 262_144, "blame line content")?;
         within(is_historical_file_path(&line.original_path), "blame original path")?;
         within((1..=1_000_000).contains(&line.original_line), "blame original line")?;
     }
     within(
-        blame.message.as_deref().is_none_or(|message| utf16_len(message) <= 512),
+        blame
+            .message
+            .as_deref()
+            .is_none_or(|message| contract_len(message) <= 512),
         "blame message",
     )
 }

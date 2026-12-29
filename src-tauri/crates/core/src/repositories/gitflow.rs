@@ -35,7 +35,7 @@ pub use read::read_git_flow_context;
 const READ_TIMEOUT_MS: u64 = 15_000;
 const MESSAGE_LIMIT: usize = 512;
 const TAG_MESSAGE_LIMIT: usize = 65_536;
-/// The longest full reference name the contract carries, in UTF-16 code units.
+/// The longest full reference name the contract carries, in code points.
 const FULL_NAME_LIMIT: usize = 32_768;
 /// How every branch's full name begins.
 const BRANCH_NAMESPACE: &str = "refs/heads/";

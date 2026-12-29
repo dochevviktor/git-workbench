@@ -19,7 +19,7 @@ use crate::git_args;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, Validate, Validation,
 };
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -264,12 +264,12 @@ pub async fn read_signing_settings(
         snapshot,
     };
     let within_contract = is_repository_id(&settings.repository_id)
-        && settings.key.as_deref().is_none_or(|value| utf16_len(value) <= 4096)
+        && settings.key.as_deref().is_none_or(|value| contract_len(value) <= 4096)
         && settings
             .local_key
             .as_deref()
-            .is_none_or(|value| utf16_len(value) <= 4096)
-        && utf16_len(&settings.format) <= 128;
+            .is_none_or(|value| contract_len(value) <= 4096)
+        && contract_len(&settings.format) <= 128;
     if !within_contract {
         return Err(Error::internal("Signing settings exceed the bounds of the contract."));
     }

@@ -1334,9 +1334,9 @@ fn revision_paths_follow_the_contract() {
     assert!(!is_revision_path("a/./b"));
     assert!(!is_revision_path("a\\..\\b/.."));
     assert!(is_revision_path("a\\..\\b"));
-    // The bound is in UTF-16 code units: an emoji counts twice.
-    assert!(is_revision_path(&"😀".repeat(16_384)));
-    assert!(!is_revision_path(&"😀".repeat(16_385)));
+    // The bound is in code points: an emoji counts once.
+    assert!(is_revision_path(&"😀".repeat(32_768)));
+    assert!(!is_revision_path(&"😀".repeat(32_769)));
 }
 
 #[test]

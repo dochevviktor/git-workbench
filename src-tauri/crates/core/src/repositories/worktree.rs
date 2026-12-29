@@ -24,7 +24,7 @@ use crate::ipc::validate::{
     check, is_object_id, is_reference_name, is_repository_id, is_repository_path, is_snapshot, max_len, Validate,
     Validation,
 };
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16};
 use crate::{git_args, Error, Result};
 
 mod actions;
@@ -196,7 +196,7 @@ impl RepositoryWorktreeAction {
 
 /// `repositoryWorktreeSourceSchema`.
 fn is_worktree_source(value: &str) -> bool {
-    utf16_len(value) <= PATH_LIMIT
+    contract_len(value) <= PATH_LIMIT
         && (value.starts_with("refs/heads/") || value.starts_with("refs/remotes/"))
         && !value
             .chars()
@@ -376,8 +376,8 @@ impl RepositoryWorktreeActionResult {
         };
         own_fields
             && is_repository_id(repository_id)
-            && (1..=MESSAGE_LIMIT).contains(&utf16_len(self.message()))
-            && utf16_len(self.output()) <= OUTPUT_LIMIT
+            && (1..=MESSAGE_LIMIT).contains(&contract_len(self.message()))
+            && contract_len(self.output()) <= OUTPUT_LIMIT
             && self.worktree_id().is_none_or(is_worktree_id)
     }
 }
@@ -601,7 +601,7 @@ fn context_within_contract(context: &RepositoryWorktreeContext) -> bool {
                 && worktree
                     .branch_full_name
                     .as_deref()
-                    .is_none_or(|name| utf16_len(name) <= PATH_LIMIT)
+                    .is_none_or(|name| contract_len(name) <= PATH_LIMIT)
         })
 }
 

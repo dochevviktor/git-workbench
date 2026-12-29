@@ -24,7 +24,7 @@ use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, Validate, Validation,
 };
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16};
 
 const STATE_BYTE_LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
@@ -250,7 +250,7 @@ fn check_context(context: &RepositoryBisectContext) -> Result<()> {
         && context
             .original
             .as_deref()
-            .is_none_or(|original| utf16_len(original) <= 4_096)
+            .is_none_or(|original| contract_len(original) <= 4_096)
         && one(&context.head)
         && one(&context.bad)
         && one(&context.first_bad)

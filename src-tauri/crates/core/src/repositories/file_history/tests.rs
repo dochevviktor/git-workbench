@@ -780,9 +780,9 @@ async fn rejects_paths_the_contract_does_not_allow_before_running_git() {
         assert_eq!(path_failure(&error), "The historical file path is not valid.");
     }
     assert!(runner.commands().is_empty());
-    // The limit counts UTF-16 code units: 16,384 astral characters are exactly 32,768.
-    assert!(is_revision_path(&"𝄞".repeat(16_384)));
-    assert!(!is_revision_path(&"𝄞".repeat(16_385)));
+    // The limit counts code points, as the contract does.
+    assert!(is_revision_path(&"𝄞".repeat(32_768)));
+    assert!(!is_revision_path(&"𝄞".repeat(32_769)));
     assert!(is_revision_path("") && !is_historical_file_path(""));
     assert!(is_historical_file_path(".git/config") && is_historical_file_path("a/.../b"));
     assert_eq!(

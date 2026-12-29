@@ -56,7 +56,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, is_uuid, Validate, Validation};
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16};
 
 /// The document in the worktree's Git directory that lists the saved copies.
 pub const RECOVERY_FILE: &str = "git-workbench-recovery.json";
@@ -154,7 +154,7 @@ impl RepositoryRecoveryCopy {
     pub fn is_valid(&self) -> bool {
         is_uuid(&self.id)
             && self.commit_id.as_deref().is_none_or(is_object_id)
-            && utf16_len(&self.title) <= RECOVERY_TITLE_LIMIT
+            && contract_len(&self.title) <= RECOVERY_TITLE_LIMIT
             && is_utc_datetime(&self.created_at)
     }
 }

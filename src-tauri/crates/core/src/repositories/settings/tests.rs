@@ -861,7 +861,7 @@ fn issue_rules_are_https_links_with_one_placeholder() {
         assert!(rule("BUG-", url).is_err(), "{url:?}");
     }
     let longest = format!("https://example.test/{}{{id}}", "p".repeat(2048 - 25));
-    assert_eq!(utf16_len(&longest), 2048);
+    assert_eq!(crate::text::utf16_len(&longest), 2048);
     assert!(rule("BUG-", &longest).is_ok());
     assert!(rule("BUG-", &format!("{longest}x")).is_err());
     // A rule stored by hand is read with the same rules, the last of a repeated key counting.

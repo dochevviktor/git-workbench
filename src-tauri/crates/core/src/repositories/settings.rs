@@ -18,7 +18,7 @@ use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_snapshot, len_between, max_items, max_len, Invalid, Validate, Validation,
 };
 use crate::process::canonicalize;
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 #[cfg(test)]
 mod tests;
@@ -552,9 +552,9 @@ async fn read(runner: &dyn GitRun, id: Option<&str>, cwd: &Path, destination: &P
 /// Refuses a reading the contract's schema would reject: a value longer than the dialog accepts
 /// is a backend failure and never reaches the renderer.
 fn check_contract(settings: &GitSettings) -> Result<()> {
-    let text = |value: &Option<String>| value.as_deref().is_none_or(|value| utf16_len(value) <= MAX_TEXT);
+    let text = |value: &Option<String>| value.as_deref().is_none_or(|value| contract_len(value) <= MAX_TEXT);
     let field = |field: &GitSettingsField| text(&field.value) && text(&field.origin) && text(&field.scope);
-    let within = utf16_len(&settings.path) <= MAX_TEXT
+    let within = contract_len(&settings.path) <= MAX_TEXT
         && text(&settings.name)
         && text(&settings.email)
         && field(&settings.effective_name)

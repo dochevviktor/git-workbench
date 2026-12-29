@@ -40,7 +40,7 @@ use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, max_len, Validate, Validation,
 };
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16, utf16_len};
 
 const COMMIT_READ_TIMEOUT_MS: u64 = 10_000;
 const COMMIT_READ_OUTPUT_LIMIT: usize = 1024 * 1024;
@@ -399,11 +399,11 @@ pub async fn read_amend_changes(runner: &dyn GitRun, input: &CommitContextInput)
     within(is_repository_id(&input.repository_id), "repository id")?;
     within(
         changes.iter().all(|change| {
-            utf16_len(&change.path) <= PATH_LIMIT
+            contract_len(&change.path) <= PATH_LIMIT
                 && change
                     .previous_path
                     .as_deref()
-                    .is_none_or(|path| utf16_len(path) <= PATH_LIMIT)
+                    .is_none_or(|path| contract_len(path) <= PATH_LIMIT)
         }),
         "changed path",
     )?;
@@ -925,7 +925,7 @@ fn parse_recent_messages(raw: &str) -> Vec<RepositoryCommitMessage> {
     let mut fields = raw.split('\0');
     while let (Some(subject), Some(body)) = (fields.next(), fields.next()) {
         let (subject, body) = (trim(subject), body.trim_end_matches('\n'));
-        if subject.is_empty() || utf16_len(subject) > SUBJECT_LIMIT || utf16_len(body) > BODY_LIMIT {
+        if subject.is_empty() || contract_len(subject) > SUBJECT_LIMIT || contract_len(body) > BODY_LIMIT {
             continue;
         }
         if !seen.insert((subject, body)) {
@@ -1095,16 +1095,17 @@ fn check_context(context: &RepositoryCommitContext) -> Result<()> {
     within(is_repository_id(&context.repository_id), "repository id")?;
     within(context.head.commit.as_deref().is_none_or(is_object_id), "HEAD")?;
     within(
-        utf16_len(&context.identity.name) <= IDENTITY_LIMIT && utf16_len(&context.identity.email) <= IDENTITY_LIMIT,
+        contract_len(&context.identity.name) <= IDENTITY_LIMIT
+            && contract_len(&context.identity.email) <= IDENTITY_LIMIT,
         "identity",
     )?;
     if let Some(amend) = &context.amend {
         within(
-            utf16_len(&amend.subject) <= SUBJECT_LIMIT && utf16_len(&amend.body) <= BODY_LIMIT,
+            contract_len(&amend.subject) <= SUBJECT_LIMIT && contract_len(&amend.body) <= BODY_LIMIT,
             "message of the current commit",
         )?;
         within(
-            utf16_len(&amend.author.name) <= IDENTITY_LIMIT && utf16_len(&amend.author.email) <= IDENTITY_LIMIT,
+            contract_len(&amend.author.name) <= IDENTITY_LIMIT && contract_len(&amend.author.email) <= IDENTITY_LIMIT,
             "author of the current commit",
         )?;
         within(
@@ -1113,7 +1114,7 @@ fn check_context(context: &RepositoryCommitContext) -> Result<()> {
         )?;
         within(amend.parent_count <= 128, "parents of the current commit")?;
         within(
-            amend.published_refs.iter().all(|name| utf16_len(name) <= PATH_LIMIT),
+            amend.published_refs.iter().all(|name| contract_len(name) <= PATH_LIMIT),
             "remote-tracking reference",
         )?;
     }

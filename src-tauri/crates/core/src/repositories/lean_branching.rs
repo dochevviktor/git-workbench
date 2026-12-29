@@ -36,7 +36,7 @@ use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, len_between, Validate, Validation,
 };
 use crate::operations::{OperationHandle, OperationOutcome};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 use crate::{git_args, Error, Result};
 
 #[cfg(test)]
@@ -390,14 +390,14 @@ async fn read_state(runner: &dyn GitRun, input: &LeanInput, base: Option<&str>) 
 
 /// Refuses a context the renderer's schema would reject, here where the cause is known.
 fn conforming(context: RepositoryLeanContext) -> Result<RepositoryLeanContext> {
-    let within = |value: &Option<String>| value.as_deref().is_none_or(|value| utf16_len(value) <= NAME_LIMIT);
+    let within = |value: &Option<String>| value.as_deref().is_none_or(|value| contract_len(value) <= NAME_LIMIT);
     let identified = |value: &Option<String>| value.as_deref().is_none_or(is_object_id);
     let acceptable = is_repository_id(&context.repository_id)
         && context.branches.len() <= BRANCH_COUNT_LIMIT
         && context
             .branches
             .iter()
-            .all(|name| (1..=NAME_LIMIT).contains(&utf16_len(name)))
+            .all(|name| (1..=NAME_LIMIT).contains(&contract_len(name)))
         && within(&context.current)
         && within(&context.base)
         && within(&context.upstream)

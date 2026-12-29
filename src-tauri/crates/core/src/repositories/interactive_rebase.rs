@@ -41,7 +41,7 @@ use crate::ipc::validate::{
     check, is_object_id, is_repository_id, is_snapshot, items_between, max_len, Validate, Validation,
 };
 use crate::operations::{OperationHandle, OperationOutcome};
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16};
 
 mod plan;
 
@@ -725,7 +725,7 @@ pub async fn read_interactive_rebase_plan(
 
 /// The bounds of the plan's schema that repository contents can exceed.
 fn within_contract(plan: &RepositoryInteractiveRebasePlan) -> bool {
-    let short = |value: &str, limit: usize| utf16_len(value) <= limit;
+    let short = |value: &str, limit: usize| contract_len(value) <= limit;
     let person = |person: &RepositoryHistoryPerson| short(&person.name, NAME_LIMIT) && short(&person.email, NAME_LIMIT);
     let paths = |paths: &[String]| paths.len() <= 10_000 && paths.iter().all(|path| short(path, 32_768));
     is_repository_id(&plan.repository_id)

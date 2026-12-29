@@ -23,7 +23,7 @@ use crate::repositories::branch_deletion::{
 use crate::repositories::network::{classify_network_failure, last_fetched_commit, ProgressCollector};
 use crate::repositories::remote::is_allowed_remote_url;
 use crate::repositories::signing::RepositorySigningMode;
-use crate::text::{truncate_utf16, utf16_len};
+use crate::text::{contract_len, truncate_utf16, utf16_len};
 use crate::{git_args, Error, Result};
 
 /// A checkout writes the working tree and can run filters and post-checkout hooks.
@@ -1124,7 +1124,8 @@ fn blocked(input: &ReferenceActionInput, refusal: ActionRefusal) -> Result<Repos
 
 /// Refuses a result the renderer's schema would reject, here where the cause is known.
 fn conforming(result: RepositoryReferenceActionResult) -> Result<RepositoryReferenceActionResult> {
-    let texts = (1..=MESSAGE_LIMIT).contains(&utf16_len(result.message())) && utf16_len(result.output()) <= 65_536;
+    let texts =
+        (1..=MESSAGE_LIMIT).contains(&contract_len(result.message())) && contract_len(result.output()) <= 65_536;
     let acceptable = texts
         && match &result {
             RepositoryReferenceActionResult::Applied {
@@ -1132,7 +1133,7 @@ fn conforming(result: RepositoryReferenceActionResult) -> Result<RepositoryRefer
             } => is_repository_id(repository_id) && conforming_head(head),
             RepositoryReferenceActionResult::Blocked {
                 repository_id, paths, ..
-            } => is_repository_id(repository_id) && paths.iter().all(|path| utf16_len(path) <= 32_768),
+            } => is_repository_id(repository_id) && paths.iter().all(|path| contract_len(path) <= 32_768),
         };
     if acceptable {
         Ok(result)

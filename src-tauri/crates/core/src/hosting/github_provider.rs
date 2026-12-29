@@ -20,7 +20,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::http::{HttpError, HttpRequest, HttpResponse, SharedHttp};
 use crate::ipc::strict;
 use crate::ipc::validate::{check, max_items, Validate, Validation};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 use super::http::{
     array, boolean, encode_uri_component, epoch_millis, field, has_next_relation, header, integer, is_iso_datetime,
@@ -133,7 +133,7 @@ static SERVER_URL: LazyLock<Regex> = LazyLock::new(|| {
 /// segments cannot be `.` or `..`. Canonical form and destination policy are decided by
 /// [`hosting_server`](super::server_provider::hosting_server).
 pub fn is_hosting_server_url(value: &str) -> bool {
-    utf16_len(value) <= 500 && SERVER_URL.is_match(value)
+    contract_len(value) <= 500 && SERVER_URL.is_match(value)
 }
 
 /// `hostedRepositorySchema.shape.fullName`: two or more `/`-separated segments of
@@ -291,7 +291,7 @@ impl Validate for HostingActivitySearch {
         check(is_login_filter(&self.author), "hosting activity author")?;
         check(is_login_filter(&self.assignee), "hosting activity assignee")?;
         check(
-            utf16_len(&self.text) <= 200
+            contract_len(&self.text) <= 200
                 && !self
                     .text
                     .chars()
@@ -352,14 +352,14 @@ impl Validate for HostingActivityItem {
             is_hosted_repository_name(&self.repository),
             "hosting activity repository",
         )?;
-        check(utf16_len(&self.title) <= 1024, "hosting activity title")?;
+        check(contract_len(&self.title) <= 1024, "hosting activity title")?;
         check(
             self.number
                 .is_none_or(|number| number >= 1 && number <= MAX_SAFE_INTEGER as u64),
             "hosting activity number",
         )?;
         check(is_iso_datetime(&self.updated_at), "hosting activity time")?;
-        check(utf16_len(&self.reason) <= 100, "hosting activity reason")
+        check(contract_len(&self.reason) <= 100, "hosting activity reason")
     }
 }
 
@@ -395,14 +395,14 @@ impl Validate for HostingActivityPage {
         if let Some(searches) = &self.recent_searches {
             max_items(searches, 10, "hosting recent searches")?;
             check(
-                searches.iter().all(|search| utf16_len(search) <= 200),
+                searches.iter().all(|search| contract_len(search) <= 200),
                 "hosting recent search",
             )?;
         }
         check(
             self.preferences_error
                 .as_deref()
-                .is_none_or(|message| utf16_len(message) <= 500),
+                .is_none_or(|message| contract_len(message) <= 500),
             "hosting preferences error",
         )
     }
@@ -619,14 +619,14 @@ impl GitHubProvider {
                 require(!id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))?;
                 let unread = boolean(item, "unread")?;
                 let reason = string(item, "reason")?;
-                require(utf16_len(reason) <= 100)?;
+                require(contract_len(reason) <= 100)?;
                 let updated_at = string(item, "updated_at")?;
                 require(is_iso_datetime(updated_at))?;
                 let repository = string(object(field(item, "repository")?)?, "full_name")?;
                 require(is_hosted_repository_name(repository))?;
                 let subject = object(field(item, "subject")?)?;
                 let title = string(subject, "title")?;
-                require(utf16_len(title) <= 1024)?;
+                require(contract_len(title) <= 1024)?;
                 let subject_type = string(subject, "type")?;
                 let subject_url = nullable_string(subject, "url")?;
 
@@ -729,7 +729,7 @@ impl GitHubProvider {
                 let id = positive_integer(item, "id")?;
                 let number = positive_integer(item, "number")?;
                 let title = string(item, "title")?;
-                require(utf16_len(title) <= 1024)?;
+                require(contract_len(title) <= 1024)?;
                 let state = match string(item, "state")? {
                     "open" => HostingActivityState::Open,
                     "closed" => HostingActivityState::Closed,

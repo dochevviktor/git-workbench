@@ -16,21 +16,21 @@ use crate::ipc::validate::{
     max_len, Validate, Validation,
 };
 use crate::storage::JsonFile;
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 /// The most folders a configuration holds.
 const MAX_GROUPS: usize = 200;
 /// The most repositories a configuration lists.
 const MAX_REPOSITORIES: usize = 5_000;
 
-/// A saved path: 1 to 32,768 UTF-16 code units, absolute, no NUL.
+/// A saved path: 1 to 32,768 code points, absolute, no NUL.
 fn is_saved_path(path: &str) -> bool {
     is_repository_path(path) && is_absolute_path(path)
 }
 
-/// A folder name: after trimming, 1 to 100 UTF-16 code units.
+/// A folder name: after trimming, 1 to 100 code points.
 fn is_group_name(name: &str) -> bool {
-    (1..=100).contains(&utf16_len(trim(name)))
+    (1..=100).contains(&contract_len(trim(name)))
 }
 
 /// A directory that is scanned for repositories.

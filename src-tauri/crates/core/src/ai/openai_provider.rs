@@ -16,12 +16,12 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::http::{HttpError, HttpRequest, HttpResponse, HttpTransport, SharedHttp};
 use crate::ipc::validate::is_ecmascript_whitespace;
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 /// Largest response body accepted from an AI endpoint.
 pub const AI_RESPONSE_LIMIT: usize = 512 * 1024;
 
-/// Longest generated text that crosses IPC, in UTF-16 code units (`aiResultSchema`).
+/// Longest generated text that crosses IPC, in code points (`aiResultSchema`).
 pub const AI_RESULT_LIMIT: usize = 32_768;
 
 /// Deadline of one generation request, the same limit the AI service puts on sending a preview.
@@ -56,11 +56,11 @@ pub struct AiResult {
 }
 
 impl AiResult {
-    /// Accepts text of 1 to 32,768 UTF-16 code units. Anything else is an internal error: the
+    /// Accepts text of 1 to 32,768 code points. Anything else is an internal error: the
     /// caller decides which fixed message the user sees.
     pub fn new(text: impl Into<String>) -> Result<Self> {
         let text = text.into();
-        if text.is_empty() || utf16_len(&text) > AI_RESULT_LIMIT {
+        if text.is_empty() || contract_len(&text) > AI_RESULT_LIMIT {
             return Err(Error::internal("The AI result is empty or exceeds the text limit."));
         }
         Ok(Self { text })
@@ -514,14 +514,14 @@ mod tests {
     }
 
     #[test]
-    fn a_result_holds_one_to_32768_utf16_code_units() {
+    fn a_result_holds_one_to_32768_code_points() {
         assert!(AiResult::new("").is_err());
         assert_eq!(AiResult::new("x").unwrap().text, "x");
         assert!(AiResult::new("x".repeat(32_768)).is_ok());
         assert!(AiResult::new("x".repeat(32_769)).is_err());
-        // One astral character is two code units.
-        assert!(AiResult::new("😀".repeat(16_384)).is_ok());
-        assert!(AiResult::new("😀".repeat(16_385)).is_err());
+        // One astral character is one code point.
+        assert!(AiResult::new("😀".repeat(32_768)).is_ok());
+        assert!(AiResult::new("😀".repeat(32_769)).is_err());
         assert_eq!(
             serde_json::to_value(AiResult::new("Draft").unwrap()).unwrap(),
             json!({ "text": "Draft" })

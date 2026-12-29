@@ -2390,7 +2390,7 @@ async fn continuing_never_starts_a_configured_editor() {
 /// 2,000 characters, with a two-unit character across the 512-unit bound.
 fn long_title() -> (String, String) {
     let kept = format!("Cherry-pick 'é{}", "x".repeat(511 - 14));
-    assert_eq!(utf16_len(&kept), 511);
+    assert_eq!(crate::text::utf16_len(&kept), 511);
     (format!("{kept}{}", "😀ü".repeat(750)), kept)
 }
 

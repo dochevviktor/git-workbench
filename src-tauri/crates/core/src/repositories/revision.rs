@@ -19,7 +19,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_ecmascript_whitespace, is_object_id, is_repository_id, Validate, Validation};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 const REVISION_READ_TIMEOUT_MS: u64 = 15_000;
 const REVISION_READ_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
@@ -35,9 +35,9 @@ pub const REVISION_TREE_OFFSET_LIMIT: u32 = 100_000;
 pub const REVISION_BLOB_PREVIEW_LIMIT: u64 = 1_048_576;
 /// The largest blob size the contract carries.
 const MAXIMUM_BLOB_SIZE: u64 = 1_000_000_000_000;
-/// The longest name of a tree entry the contract accepts, in UTF-16 code units.
+/// The longest name of a tree entry the contract accepts, in code points.
 const NAME_LIMIT: usize = 4_096;
-/// The longest path the contract accepts, in UTF-16 code units.
+/// The longest path the contract accepts, in code points.
 const PATH_LIMIT: usize = 32_768;
 
 /// The selected path cannot be read as asked at the selected revision. The message is written for
@@ -310,7 +310,7 @@ pub async fn read_commit_changes(runner: &dyn GitRun, input: ReadRevisionInput) 
     changes.truncate(COMMIT_CHANGE_LIMIT);
 
     check_identity(&input.repository_id, &input.commit_id)?;
-    let too_long = |path: &str| utf16_len(path) > PATH_LIMIT;
+    let too_long = |path: &str| contract_len(path) > PATH_LIMIT;
     if changes
         .iter()
         .any(|change| too_long(&change.path) || change.previous_path.as_deref().is_some_and(too_long))
@@ -362,7 +362,7 @@ pub async fn read_revision_tree(runner: &dyn GitRun, input: ReadRevisionTreeInpu
         .collect();
 
     check_identity(&input.repository_id, &input.commit_id)?;
-    if entries.iter().any(|entry| utf16_len(&entry.name) > NAME_LIMIT) {
+    if entries.iter().any(|entry| contract_len(&entry.name) > NAME_LIMIT) {
         return Err(Error::internal("Git returned a revision-tree name that is too long."));
     }
     Ok(RepositoryRevisionTree {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ipc::strict;
 use crate::ipc::validate::{check, max_items, max_len, Validate, Validation};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 use super::super::account_store::HostingAccount;
 use super::super::github_provider::{
@@ -59,7 +59,7 @@ impl Validate for HostingAccounts {
         check(
             self.preferences_error
                 .as_deref()
-                .is_none_or(|message| utf16_len(message) <= 500),
+                .is_none_or(|message| contract_len(message) <= 500),
             "hosting preferences error",
         )
     }
@@ -367,7 +367,7 @@ impl Validate for HostingNotificationSnapshot {
         check(
             self.preferences_error
                 .as_deref()
-                .is_none_or(|message| utf16_len(message) <= 500),
+                .is_none_or(|message| contract_len(message) <= 500),
             "hosting preferences error",
         )?;
         max_items(&self.accounts, 20, "hosting notification accounts")?;

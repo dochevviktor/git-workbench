@@ -19,7 +19,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{is_object_id, is_uuid};
-use crate::text::utf16_len;
+use crate::text::contract_len;
 
 /// The directory inside the Git directory that holds one subdirectory per interactive rebase.
 pub const INTERACTIVE_REBASE_ARTIFACT_ROOT: &str = "git-workbench-interactive-rebase";
@@ -46,7 +46,7 @@ pub struct RepositoryRebaseBackup {
     pub id: String,
     /// The commit the branch pointed at before the rebase.
     pub commit_id: String,
-    /// The short name of the rebased branch (1 to 4,096 UTF-16 code units).
+    /// The short name of the rebased branch (1 to 4,096 code points).
     pub branch_name: String,
     /// The visible branch created at the original commit, when the user asked for one.
     #[serde(deserialize_with = "strict::nullable")]
@@ -58,7 +58,7 @@ pub struct RepositoryRebaseBackup {
 impl RepositoryRebaseBackup {
     /// Whether the value satisfies every bound of `repositoryRebaseBackupSchema`.
     pub fn is_valid(&self) -> bool {
-        let name = |value: &str| (1..=4_096).contains(&utf16_len(value));
+        let name = |value: &str| (1..=4_096).contains(&contract_len(value));
         is_uuid(&self.id)
             && is_object_id(&self.commit_id)
             && name(&self.branch_name)
