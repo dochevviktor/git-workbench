@@ -421,6 +421,14 @@ async fn distinguishes_staged_and_unstaged_versions_additions_deletions_and_rena
             .parts(),
         ["index\n", "working\n"]
     );
+    std::fs::remove_file(f.repository.path.join(&f.path)).unwrap();
+    assert_eq!(
+        f.execute(reader(), working(&f.path, ExternalWorkingArea::Unstaged))
+            .await
+            .parts(),
+        ["index\n", ""]
+    );
+    f.repository.write(&f.path, "working\n");
     f.repository.write("new.txt", "new\n");
     assert_eq!(
         f.execute(reader(), working("new.txt", ExternalWorkingArea::Untracked))
@@ -452,6 +460,50 @@ async fn distinguishes_staged_and_unstaged_versions_additions_deletions_and_rena
             .parts(),
         ["working\n", ""]
     );
+}
+
+/// The person comparing corrects a line in the diff tool: that must reach the working file.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_working_side_of_a_diff_is_the_working_file_itself() {
+    let f = Fixture::new("file.txt").await;
+    let edit = || {
+        tool(
+            ExternalToolKind::Diff,
+            "printf '%s' \"$2\"; echo edited >> \"$1\"; echo edited >> \"$2\"",
+            &["$REMOTE", "$LOCAL"],
+        )
+    };
+    f.repository.write("file.txt", "working\n");
+    f.repository.write("new.txt", "new\n");
+    for (path, area, expected) in [
+        ("file.txt", ExternalWorkingArea::Unstaged, "working\nedited\n"),
+        ("new.txt", ExternalWorkingArea::Untracked, "new\nedited\n"),
+    ] {
+        let run = f.execute(edit(), working(path, area)).await;
+        assert_eq!(run.record.status, OperationStatus::Succeeded);
+        assert_eq!(run.output(), format!("{}/{path}", f.cwd()));
+        assert_eq!(f.repository.read(path), expected);
+    }
+
+    // The two sides of a staged diff are in the object database: copies, which change nothing.
+    f.repository.git(&["add", "--", "file.txt"]).await;
+    let index = f.repository.git(&["write-tree"]).await;
+    let run = f
+        .execute(edit(), working("file.txt", ExternalWorkingArea::Staged))
+        .await;
+    assert_eq!(run.record.status, OperationStatus::Succeeded);
+    assert!(run.output().contains("git-workbench-tool-"), "{}", run.output());
+    assert_eq!(f.repository.read("file.txt"), "working\nedited\n");
+    assert_eq!(f.repository.git(&["write-tree"]).await, index);
+
+    // A link in the place of an untracked file is not followed.
+    std::os::unix::fs::symlink(f.beside("outside"), f.repository.path.join("link")).unwrap();
+    std::fs::write(f.beside("outside"), "outside\n").unwrap();
+    let run = f.execute(edit(), working("link", ExternalWorkingArea::Untracked)).await;
+    assert_eq!(run.record.status, OperationStatus::Failed);
+    assert_eq!(run.record.message, "External tools do not follow repository symlinks.");
+    assert_eq!(std::fs::read_to_string(f.beside("outside")).unwrap(), "outside\n");
 }
 
 #[cfg(unix)]

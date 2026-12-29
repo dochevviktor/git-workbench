@@ -4,8 +4,9 @@
 //! The tool never works on Git's own data. Versions that only exist in the object database, and
 //! the sides of a conflict, are written to a temporary directory of their own. It is removed when
 //! the run was cancelled or never started a tool, and otherwise kept until the window closes,
-//! because a tool can end while a window it handed its files to still shows them. An editor on a
-//! working file is the one exception: it is given the file itself. A merge tool works on a copy of
+//! because a tool can end while a window it handed its files to still shows them. The exception is a
+//! working file in an editor or on the working side of a diff: there the tool is given the file
+//! itself, and what it saves is the user's edit. A merge tool works on a copy of
 //! the conflicted file; what it leaves there is returned as a draft for review, and nothing is
 //! written to the working tree or staged.
 //!
@@ -670,19 +671,22 @@ impl ExternalToolService {
                         )
                         .await?;
                     files.write("REMOTE", &old).await?;
-                    let new = if *area == ExternalWorkingArea::Staged {
-                        self.blob(
-                            &options,
-                            change.and_then(|change| change.new_object_id.as_deref()),
-                            change.and_then(|change| change.new_mode.as_deref()),
-                        )
-                        .await?
+                    if *area == ExternalWorkingArea::Staged {
+                        let new = self
+                            .blob(
+                                &options,
+                                change.and_then(|change| change.new_object_id.as_deref()),
+                                change.and_then(|change| change.new_mode.as_deref()),
+                            )
+                            .await?;
+                        files.write("LOCAL", &new).await?;
                     } else if change.is_some_and(|change| change.status == RepositoryCommitChangeStatus::Deleted) {
-                        Vec::new()
+                        files.write("LOCAL", &[]).await?;
                     } else {
-                        regular_bytes(&working_path(worktree, path).await?, LIMIT).await?
-                    };
-                    files.write("LOCAL", &new).await?;
+                        // The working file itself, as `git difftool` gives it: whoever takes a line over
+                        // or corrects one while comparing edits the file and not a copy that goes away.
+                        files.set("LOCAL", path_text(&working_path(worktree, path).await?));
+                    }
                 }
             }
             ExternalTarget::Conflict { path, snapshot } => {

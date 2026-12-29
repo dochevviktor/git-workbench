@@ -272,9 +272,9 @@ function Settings({
               {' · $REPO is the repository folder.'}
             </p>
             <p className="muted">
-              Use the tool’s wait option (for example, Code: ["--wait", "$LOCAL"]). Historical and diff files
-              are temporary copies, removed when the window closes. Tools run with your permissions until you
-              close or cancel them.
+              Use the tool’s wait option (for example, Code: ["--wait", "$LOCAL"]). Historical and staged
+              files are temporary copies, removed when the window closes; working files are opened themselves.
+              Tools run with your permissions until you close or cancel them.
             </p>
             {definition.kind === 'terminal' && (
               <p className="muted">
@@ -384,7 +384,9 @@ function Run({ launch, onClose }: { launch: Launch; onClose(): void }) {
             ? 'The terminal starts in the repository folder. Commands you enter can change the repository.'
             : launch.target.kind === 'working' && launch.tool.kind === 'editor'
               ? 'The editor opens the current working file. Changes made there affect your working tree.'
-              : 'Temporary revision and diff copies never replace the working file.'}
+              : launch.target.kind === 'working' && launch.target.area !== 'staged'
+                ? 'The working side is your working file: changes made there affect your working tree. The other side is a temporary copy.'
+                : 'Temporary revision and diff copies never replace the working file.'}
       </p>
       <p>
         <code>{launch.tool.executable}</code>
