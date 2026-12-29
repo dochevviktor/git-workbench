@@ -10,10 +10,11 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use git_workbench_core::dto::RepositorySummary;
+use git_workbench_core::ipc::strict;
 use git_workbench_core::ipc::validate::{check, is_object_id, is_repository_id, is_uuid, Validate, Validation};
 use git_workbench_core::ipc::{InspectorKind, OwnerId};
 use git_workbench_core::{Error, Result};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// `DEFAULT_WORKSPACE_ID` is the workspace every profile has: a window shows it when nothing else is
@@ -206,9 +207,17 @@ pub enum HistoryScope {
 #[serde(deny_unknown_fields)]
 struct ScopeFields {
     kind: String,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     start: Option<u32>,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     end: Option<u32>,
 }
 
@@ -264,7 +273,7 @@ pub struct CommitDetailsRequest {
     pub commit_id: String,
     pub tab: CommitDetailsTab,
     /// The file to select, when the window opens on one.
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "strict::optional")]
     pub path: Option<String>,
     pub theme: Theme,
 }
@@ -284,10 +293,10 @@ pub struct FileHistoryRequest {
     pub id: String,
     pub commit_id: String,
     pub path: String,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "strict::optional")]
     pub scope: Option<HistoryScope>,
     /// Lets the opening window cancel the validating read.
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "strict::optional")]
     pub read_id: Option<String>,
     pub theme: Theme,
 }
@@ -306,7 +315,7 @@ pub struct BlameRequest {
     pub id: String,
     pub commit_id: String,
     pub path: String,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default, deserialize_with = "strict::optional")]
     pub read_id: Option<String>,
     pub theme: Theme,
 }
@@ -334,15 +343,6 @@ pub fn is_revision_path(value: &str) -> bool {
                 && !value.ends_with('/')
                 && !value.contains("//")
                 && !value.split('/').any(|part| part == "." || part == "..")))
-}
-
-/// An optional field that may be absent but not `null`, as zod's `.optional()` reads it.
-fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 /// A validated request to open an inspector window.

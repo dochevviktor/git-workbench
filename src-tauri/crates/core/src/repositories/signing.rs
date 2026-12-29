@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
+use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, Validate, Validation,
 };
@@ -67,19 +68,19 @@ pub struct RepositorySigningSettingsRequest {
     pub id: String,
     pub snapshot: String,
     /// The repository-local key; `None` removes it so the inherited key applies.
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub key: Option<String>,
     /// Absent leaves `commit.gpgsign` alone, `Some(None)` removes the local value.
     #[serde(
         default,
-        deserialize_with = "nullable_optional",
+        deserialize_with = "strict::nullable_optional",
         skip_serializing_if = "Option::is_none"
     )]
     pub commits: Option<Option<bool>>,
     /// Absent leaves `tag.gpgsign` alone, `Some(None)` removes the local value.
     #[serde(
         default,
-        deserialize_with = "nullable_optional",
+        deserialize_with = "strict::nullable_optional",
         skip_serializing_if = "Option::is_none"
     )]
     pub tags: Option<Option<bool>>,
@@ -150,24 +151,6 @@ pub struct RepositorySignature {
     pub status: RepositorySignatureStatus,
     /// The fingerprint of the key that made a good signature.
     pub fingerprint: Option<String>,
-}
-
-/// A field the schema requires but allows to be `null`: an absent key is an error.
-fn required_nullable<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-/// A `.nullable().optional()` field whose absence and `null` mean different things.
-fn nullable_optional<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// A 16, 40 or 64 digit hexadecimal key ID or fingerprint, optionally forced with a final `!`.

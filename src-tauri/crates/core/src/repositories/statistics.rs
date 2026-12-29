@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
+use crate::ipc::strict;
 use crate::ipc::validate::{check, is_ecmascript_whitespace, is_repository_id, is_uuid, Validate, Validation};
 use crate::text::{contract_len, truncate_utf16};
 
@@ -141,14 +142,18 @@ pub struct StatisticsRequest {
     /// Names this read so that the window which started it can cancel it.
     pub read_id: String,
     /// The first author date (UTC, `YYYY-MM-DD`) to include.
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub from: Option<String>,
     /// The last author date (UTC, `YYYY-MM-DD`) to include.
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub to: Option<String>,
     /// Discards what earlier reads of this history kept.
     pub refresh: bool,
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub limit_scale: Option<StatisticsLimitScale>,
 }
 
@@ -246,24 +251,6 @@ pub struct StatisticsEntry {
     pub subject: String,
     /// The changed paths, relative to the first parent.
     pub paths: Vec<String>,
-}
-
-/// A field the schema requires but allows to be `null`: an absent key is an error.
-fn required_nullable<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-/// An optional field that may be absent but not `null`.
-fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 /// A calendar date as the contract's `z.iso.date()` accepts it, leap years included.

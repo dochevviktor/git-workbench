@@ -127,7 +127,7 @@ struct Document {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "journal_file::nullable_optional"
+        deserialize_with = "strict::nullable_optional"
     )]
     checkout_branch: Option<Option<String>>,
     #[serde(

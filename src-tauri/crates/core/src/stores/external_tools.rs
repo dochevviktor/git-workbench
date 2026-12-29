@@ -12,10 +12,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::custom_commands::{read_command_file, MAX_COMMAND_FILE_BYTES};
-use super::support::{
-    integral_numbers, is_absolute_path, is_text, optional, replace_through_new_file, trim, trimmed_name,
-};
+use super::support::{integral_numbers, is_absolute_path, is_text, replace_through_new_file, trim, trimmed_name};
 use crate::error::{Error, Result};
+use crate::ipc::strict;
 use crate::ipc::validate::{check, is_uuid, max_items, Validate, Validation};
 
 /// The most external tools a profile holds.
@@ -94,7 +93,11 @@ fn validate_definition(name: &str, executable: &str, args: &[String]) -> Validat
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExternalToolDefinition {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub is_default: Option<bool>,
     pub kind: ExternalToolKind,
     #[serde(deserialize_with = "trimmed_name")]
@@ -114,7 +117,11 @@ impl Validate for ExternalToolDefinition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExternalTool {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub is_default: Option<bool>,
     pub kind: ExternalToolKind,
     #[serde(deserialize_with = "trimmed_name")]
@@ -137,9 +144,17 @@ impl Validate for ExternalTool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExternalToolSave {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub revision: Option<String>,
     pub definition: ExternalToolDefinition,
 }

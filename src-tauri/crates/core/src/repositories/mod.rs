@@ -25,6 +25,7 @@ pub mod file_history;
 pub mod patch;
 
 pub mod pending_operation;
+pub mod person;
 pub mod raw_changes;
 
 pub mod additional_image_formats;

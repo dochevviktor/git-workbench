@@ -10,7 +10,7 @@ use crate::error::Result;
 use crate::git::GitRun;
 use crate::git_args;
 use crate::ipc::validate::is_object_id;
-use crate::repositories::history::{contract_date, RAW_DATES};
+use crate::repositories::person::{contract_date, RAW_DATES};
 use crate::text::truncate_utf16;
 
 /// The date is printed as [`RAW_DATES`] says: for some commits `%aI` ends the whole command.

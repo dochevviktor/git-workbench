@@ -11,10 +11,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
-use super::remote::strict;
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
 use crate::error::ErrorCode;
 use crate::git::{redact_url_credentials, AuthPolicy, CommandResult, GitRun, RunOptions};
+use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_reference_name, is_remote_name, is_repository_id, is_snapshot,
     is_uuid, items_between, len_between, Validate, Validation,

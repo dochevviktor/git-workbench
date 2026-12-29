@@ -19,14 +19,13 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::file_history::RepositoryHistoryPerson;
-use super::history::{contract_date, RAW_DATES};
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, create_interactive_rebase_artifacts, read_rebase_backups, rebase_backup_ref,
     write_rebase_plan, RepositoryRebaseBackup, INTERACTIVE_REBASE_ARTIFACT_ROOT,
 };
 use super::network::display_output;
 use super::pending_operation::{detect_pending_operation, is_javascript_whitespace, RepositoryCommitPendingOperation};
+use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
 use super::recovery::{
     preview_local_changes, read_recovery, with_local_changes, LocalChangesInput, RecoveryContext,
     RepositoryLocalChangesPolicy, RepositoryLocalChangesPreview,

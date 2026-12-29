@@ -22,13 +22,13 @@ pub use super::lfs_payload::{locate_payload, parse_lfs_pointer, LfsPayload, Repo
 
 use super::lfs_management::{resolve_lfs_remote, run_lfs_transfer, TransferDirection, TransferExtra};
 use super::lfs_payload::{inside, parse_payload_size, read_options, MAX_PAYLOAD_SIZE, POINTER_LIMIT};
-use super::remote::strict;
 use super::signing::resolve;
 use super::working_tree::is_revision_path;
 use crate::dto::OperationProgress;
 use crate::error::{Error, GitError, Result};
 use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::git_args;
+use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, len_between, Validate, Validation};
 use crate::operations::OperationHandle;
 use crate::process::canonicalize;

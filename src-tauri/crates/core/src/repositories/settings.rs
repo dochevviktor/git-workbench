@@ -7,13 +7,14 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::signing::{lexically_normal, lock_path_of, resolve, write_private_copy, ConfigLock, FilePermissions};
 use crate::error::{Error, Result};
 use crate::git::{Environment, GitRun, RunOptions};
 use crate::git_args;
+use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_snapshot, len_between, max_items, max_len, Invalid, Validate, Validation,
 };
@@ -66,7 +67,7 @@ impl GitOptionKey {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsTarget {
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub id: Option<String>,
 }
 
@@ -196,7 +197,7 @@ pub struct GitSettings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GitOption {
     pub key: GitOptionKey,
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub value: Option<String>,
 }
 
@@ -218,18 +219,22 @@ impl Validate for GitOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveGitSettings {
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub id: Option<String>,
     /// The snapshot of the reading the user edited.
     pub snapshot: String,
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub name: Option<String>,
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub email: Option<String>,
-    #[serde(deserialize_with = "required_nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub issue_rule: Option<IssueRule>,
     /// Options that are not listed keep their value.
-    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub options: Option<Vec<GitOption>>,
 }
 
@@ -295,24 +300,6 @@ impl Validate for OpenIssue {
             "issue number",
         )
     }
-}
-
-/// A field the schema requires but allows to be `null`: an absent key is an error.
-fn required_nullable<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-/// An optional field that may be absent but not `null`.
-fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 /// A name or an email address for Git's identity: trimmed, 1 to 256 characters, no control

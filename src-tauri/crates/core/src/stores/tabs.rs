@@ -13,9 +13,10 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use super::support::{
-    basename, integral_numbers, is_absolute_path, nullable, quarantine_document, read_text_lossy, replace_document,
+    basename, integral_numbers, is_absolute_path, quarantine_document, read_text_lossy, replace_document,
 };
 use crate::error::{Error, Result};
+use crate::ipc::strict;
 use crate::ipc::validate::{check, is_repository_id, is_repository_path, len_between, max_items, Validate, Validation};
 
 /// The most tabs a workspace keeps, open or recently closed.
@@ -72,7 +73,7 @@ impl Validate for RepositoryClosedTab {
 pub struct RepositoryTabPreferences {
     /// Legacy orientation mirrors repository-list visibility; horizontal tabs always remain visible.
     pub tab_orientation: RepositoryTabOrientation,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub active_repository_id: Option<String>,
     #[serde(default)]
     pub repository_list_visible: bool,
@@ -97,7 +98,7 @@ impl Validate for RepositoryTabPreferences {
 struct TabFile {
     version: u32,
     repository_list_visible: bool,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     active_repository_id: Option<String>,
     tabs: Vec<RepositoryTabRecord>,
     recently_closed: Vec<RepositoryTabRecord>,
@@ -124,7 +125,7 @@ impl Validate for TabFile {
 struct LegacyTabFile {
     version: u32,
     tab_orientation: RepositoryTabOrientation,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     active_repository_id: Option<String>,
     tabs: Vec<RepositoryTabRecord>,
 }

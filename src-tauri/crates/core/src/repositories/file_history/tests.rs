@@ -2210,45 +2210,6 @@ fn chooses_the_change_that_belongs_to_the_followed_file() {
     assert!(choose_file_history_change(Vec::new(), "wanted.txt").is_none());
 }
 
-#[test]
-fn accepts_the_dates_the_contract_accepts() {
-    for valid in [
-        "2026-12-27T18:33:41+01:00",
-        "2026-12-27T18:33:41Z",
-        "2026-12-27T18:33:41-00:00",
-        "2026-12-27T18:33:41.123+01:00",
-        "0000-01-01T00:00:00Z",
-        "2024-02-29T23:59:59+23:59",
-        "2000-02-29T00:00:00Z",
-        "1969-12-31T23:59:59-11:30",
-    ] {
-        assert!(is_contract_datetime(valid), "{valid}");
-    }
-    for invalid in [
-        "",
-        "2026-12-27T18:33:41",
-        "2026-12-27T18:33:41+24:00",
-        "2026-12-27T18:33:41+0100",
-        "2026-12-27 18:33:41 +0100",
-        "2026-12-27T18:33:60Z",
-        "2026-12-27T18:33:41z",
-        "2026-12-27t18:33:41Z",
-        "2026-02-30T18:33:41Z",
-        "2026-02-29T18:33:41Z",
-        "1900-02-29T00:00:00Z",
-        "2026-13-01T00:00:00Z",
-        "2026-12-27T24:00:00Z",
-        "2026-12-27T18:33Z",
-        "2026-12-27T18:33:41Z\n",
-        " 2026-12-27T18:33:41Z",
-        "12026-12-27T18:33:41Z",
-        "٢٠٢٦-12-27T18:33:41Z",
-        "2026-12-27T18:33:41.Z",
-    ] {
-        assert!(!is_contract_datetime(invalid), "{invalid:?}");
-    }
-}
-
 fn blame_failure(output: &str) -> String {
     let error = parse_blame_porcelain(output).unwrap_err();
     assert!(!error.is_expected());

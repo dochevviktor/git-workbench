@@ -4,6 +4,10 @@
 //! identifier formats, cross-field rules) are checked here, so a payload the renderer's schema
 //! would reject is rejected by the backend too, whatever sent it.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::text::contract_len;
 
 /// Why a payload was refused. The reason is for logs and tests; the renderer only ever sees
@@ -133,6 +137,23 @@ pub fn is_uuid(value: &str) -> bool {
             || value == "ffffffff-ffff-ffff-ffff-ffffffffffff")
 }
 
+/// `z.string().datetime({ offset: true })`: an RFC 3339 date and time with seconds, an optional
+/// fraction, and `Z` or a numeric offset. The calendar date has to exist.
+pub fn is_offset_datetime(value: &str) -> bool {
+    static DATETIME: LazyLock<Regex> = LazyLock::new(|| {
+        let date = concat!(
+            r"(?:(?:[0-9][0-9][2468][048]|[0-9][0-9][13579][26]|[0-9][0-9]0[48]|[02468][048]00|[13579][26]00)-02-29",
+            r"|[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])",
+            r"|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)",
+            r"|(?:02)-(?:0[1-9]|1[0-9]|2[0-8])))"
+        );
+        let time = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?";
+        let zone = r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])";
+        Regex::new(&format!("^{date}T{time}{zone}$")).expect("the date-time pattern is valid")
+    });
+    DATETIME.is_match(value)
+}
+
 /// `repositoryPathSchema`: 1 to 32,768 code points and no NUL. Whether the path is absolute
 /// and exists is decided by the service that uses it.
 pub fn is_repository_path(value: &str) -> bool {
@@ -254,5 +275,44 @@ mod tests {
         assert!(!is_uuid("123e4567-e89b-12d3-a456-42661417400g"));
         assert!(!is_uuid("123e4567-e89b-12d3-a456-426614174000\n"));
         assert!(!is_uuid("default"));
+    }
+
+    #[test]
+    fn accepts_the_dates_the_contract_accepts() {
+        for valid in [
+            "2026-12-27T18:33:41+01:00",
+            "2026-12-27T18:33:41Z",
+            "2026-12-27T18:33:41-00:00",
+            "2026-12-27T18:33:41.123+01:00",
+            "0000-01-01T00:00:00Z",
+            "2024-02-29T23:59:59+23:59",
+            "2000-02-29T00:00:00Z",
+            "1969-12-31T23:59:59-11:30",
+        ] {
+            assert!(is_offset_datetime(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "2026-12-27T18:33:41",
+            "2026-12-27T18:33:41+24:00",
+            "2026-12-27T18:33:41+0100",
+            "2026-12-27 18:33:41 +0100",
+            "2026-12-27T18:33:60Z",
+            "2026-12-27T18:33:41z",
+            "2026-12-27t18:33:41Z",
+            "2026-02-30T18:33:41Z",
+            "2026-02-29T18:33:41Z",
+            "1900-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-12-27T24:00:00Z",
+            "2026-12-27T18:33Z",
+            "2026-12-27T18:33:41Z\n",
+            " 2026-12-27T18:33:41Z",
+            "12026-12-27T18:33:41Z",
+            "٢٠٢٦-12-27T18:33:41Z",
+            "2026-12-27T18:33:41.Z",
+        ] {
+            assert!(!is_offset_datetime(invalid), "{invalid:?}");
+        }
     }
 }

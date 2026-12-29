@@ -10,8 +10,9 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
-use super::support::{integral_numbers, is_text, optional, replace_through_new_file, trim, trimmed_name};
+use super::support::{integral_numbers, is_text, replace_through_new_file, trim, trimmed_name};
 use crate::error::{Error, Result};
+use crate::ipc::strict;
 use crate::ipc::validate::{check, is_uuid, items_between, max_items, Validate, Validation};
 
 /// The largest command or tool document that is read or written, in bytes.
@@ -126,9 +127,17 @@ fn validate_definition(name: &str, action: &CustomAction, fields: &[CustomField]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomDefinition {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub wait_for_exit: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub show_output: Option<CustomShowOutput>,
     #[serde(deserialize_with = "trimmed_name")]
     pub name: String,
@@ -148,9 +157,17 @@ impl Validate for CustomDefinition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustomCommand {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub wait_for_exit: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub show_output: Option<CustomShowOutput>,
     #[serde(deserialize_with = "trimmed_name")]
     pub name: String,
@@ -190,9 +207,17 @@ impl Validate for CustomCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomSave {
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "optional")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
     pub revision: Option<String>,
     pub definition: CustomDefinition,
     pub enabled: bool,

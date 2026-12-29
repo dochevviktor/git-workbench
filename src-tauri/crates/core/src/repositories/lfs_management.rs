@@ -21,12 +21,12 @@ use tempfile::TempDir;
 use super::lfs::{has_lfs_filter, open_without_following, probe_git_lfs, LfsProgressHandle, SignalledRunner};
 use super::lfs_payload::inside;
 use super::network::classify_network_failure;
-use super::remote::strict;
 use super::signing::resolve;
 use crate::dto::{FailureReason, OperationKind, OperationProgress, OperationResult};
 use crate::error::{Error, GitCommandError, GitError, Result};
 use crate::git::{sanitize_git_output, AuthPolicy, CommandResult, GitRun, RunOptions};
 use crate::git_args;
+use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, len_between, max_items, max_len,
     Validate, Validation,

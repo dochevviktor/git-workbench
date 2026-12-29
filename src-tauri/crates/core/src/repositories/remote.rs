@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::git::{redact_url_credentials, GitRun, RunOptions};
+use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_remote_name, is_repository_id, is_snapshot, Validate, Validation,
 };
@@ -43,32 +44,6 @@ static SCP_LIKE: LazyLock<Regex> =
     LazyLock::new(|| pattern(&format!(r"^[^{ECMASCRIPT_SPACE}/:]+@[^{ECMASCRIPT_SPACE}/:]+:[^:]")));
 static ALREADY_EXISTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)already exists"));
 static NO_SUCH_REMOTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)no such remote|does not exist"));
-
-/// Deserialization that tells an absent key from a `null`, as the renderer's strict schemas do.
-///
-/// serde reads a missing `Option` field as `None` and accepts `null` for it. A `.nullable()` field
-/// must be present, and an `.optional()` one must not be `null`.
-pub(crate) mod strict {
-    use serde::{Deserialize, Deserializer};
-
-    /// `.nullable()`: use without `default`, so that a missing key is an error.
-    pub fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de>,
-    {
-        Option::<T>::deserialize(deserializer)
-    }
-
-    /// `.optional()`: use with `default`, so that only an absent key is `None`.
-    pub fn optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-    where
-        D: Deserializer<'de>,
-        T: Deserialize<'de>,
-    {
-        T::deserialize(deserializer).map(Some)
-    }
-}
 
 fn enabled() -> bool {
     true

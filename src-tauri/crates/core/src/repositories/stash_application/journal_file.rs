@@ -64,17 +64,6 @@ impl<'de> Deserialize<'de> for LiteralOne {
     }
 }
 
-/// Deserializes a field that may be absent, `null` or a value, when all three mean something
-/// different: absent is `None`, `null` is `Some(None)`. serde alone reads `null` as absent. Use it
-/// with `default`.
-pub(crate) fn nullable_optional<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
 /// Reads a document as text. Fails with `NotFound` when it does not exist and with `InvalidData`
 /// when it is not a regular file or is larger than `limit` bytes. Bytes that are not UTF-8 become
 /// U+FFFD, which the document's own validation then accepts or rejects.

@@ -4,36 +4,14 @@
 //! repository again moves its record to the front.
 
 use std::path::PathBuf;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::ipc::validate::{check, is_repository_id, len_between, max_items, Validate, Validation};
+use crate::ipc::validate::{check, is_offset_datetime, is_repository_id, len_between, max_items, Validate, Validation};
 use crate::storage::JsonFile;
 
 use super::support::{integral_numbers, is_absolute_path, path_key};
-
-/// `z.string().datetime({ offset: true })`: a calendar date, a time with seconds and an optional
-/// fraction, and `Z` or a numeric offset.
-static OFFSET_DATETIME: LazyLock<Regex> = LazyLock::new(|| {
-    let date = concat!(
-        "(?:(?:[0-9][0-9][2468][048]|[0-9][0-9][13579][26]|[0-9][0-9]0[48]|[02468][048]00|[13579][26]00)-02-29",
-        "|[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])",
-        "|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)",
-        "|(?:02)-(?:0[1-9]|1[0-9]|2[0-8])))",
-    );
-    let time = "(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]+)?";
-    let zone = "(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])";
-    Regex::new(&format!("^{date}T{time}{zone}$")).expect("the date-time pattern is valid")
-});
-
-/// Whether `value` is an ISO 8601 date-time with a zone, as the contract's `datetime({ offset: true })`
-/// reads it.
-pub fn is_offset_datetime(value: &str) -> bool {
-    OFFSET_DATETIME.is_match(value)
-}
 
 /// One remembered repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

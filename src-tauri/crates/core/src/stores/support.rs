@@ -55,26 +55,6 @@ fn integral(number: Number) -> Number {
     }
 }
 
-/// A `.nullable()` field: the key must be present, and `null` is a value. Without this, serde reads
-/// a missing `Option` field as `None`, which the schema refuses.
-pub fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer)
-}
-
-/// An `.optional()` field: the key may be absent, but `null` is not a value. Use with
-/// `#[serde(default)]`.
-pub fn optional<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
 /// A `z.string().trim()` field whose other checks all follow the trim: the value is what the schema
 /// would hand on.
 pub fn trimmed<'de, D>(deserializer: D) -> Result<String, D::Error>
@@ -604,9 +584,9 @@ mod tests {
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fields {
-        #[serde(deserialize_with = "nullable")]
+        #[serde(deserialize_with = "crate::ipc::strict::nullable")]
         required: Option<String>,
-        #[serde(default, deserialize_with = "optional")]
+        #[serde(default, deserialize_with = "crate::ipc::strict::optional")]
         extra: Option<bool>,
         #[serde(deserialize_with = "trimmed")]
         label: String,

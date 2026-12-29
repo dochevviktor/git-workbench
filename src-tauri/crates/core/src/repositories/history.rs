@@ -13,12 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
-use time::{OffsetDateTime, UtcOffset};
 
 use super::file_history::{
-    js_trim, RepositoryHistoryCommit, RepositoryHistoryDecoration, RepositoryHistoryPerson,
-    RepositoryHistoryReferenceKind,
+    js_trim, RepositoryHistoryCommit, RepositoryHistoryDecoration, RepositoryHistoryReferenceKind,
 };
+use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
 use super::stash::{non_blank, outside_contract, read_stashes, RepositoryStashEntry};
 use crate::dto::{HeadState, RepositoryHead};
 use crate::error::{Error, Result};
@@ -44,10 +43,6 @@ const REFERENCE_FIELD_COUNT: usize = 6;
 /// Dates are printed as seconds and offset (see `RAW_DATES`), because Git's own ISO form of an unusual
 /// date is not always a date.
 const COMMIT_PRETTY: &str = "--pretty=format:%H%x00%P%x00%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%s%x00%b%x00";
-/// Makes `%ad` and `%cd` print `<seconds> <offset>`, whatever `log.date` says.
-pub(crate) const RAW_DATES: &str = "--date=raw";
-/// What Git shows for a date it cannot interpret.
-const EPOCH: &str = "1970-01-01T00:00:00Z";
 /// The limits of the shared contract for one item. An item beyond a limit is cut, never refused:
 /// one unusual commit or reference must not hide the history.
 pub(super) const MAX_PERSON_TEXT: usize = 4_096;
@@ -733,67 +728,6 @@ pub(super) fn clip(mut value: String, max_units: usize) -> String {
         value.truncate(truncate_utf16(&value, max_units).len());
     }
     value
-}
-
-/// The contract's text of a raw Git date: strict ISO 8601 with the person's own offset, as `%aI`
-/// prints an ordinary date.
-///
-/// `raw` is `<seconds> <offset>`, which `%ad` and `%cd` print with [`RAW_DATES`]. Commands that read
-/// commits use that form, because for some dates `%aI` prints no date or ends the whole command.
-///
-/// The contract knows years of four digits and offsets below 24 hours. A date outside those years,
-/// or one Git finds none in, becomes the epoch, which is also what `git log` shows when it cannot
-/// interpret a date. An offset that is no time of day leaves the instant, shown in UTC.
-pub(crate) fn contract_date(raw: &str) -> String {
-    let in_contract = |date: &OffsetDateTime| (0..=9_999).contains(&date.year());
-    let parse = || {
-        let (seconds, offset) = raw.split_once(' ')?;
-        let instant = OffsetDateTime::from_unix_timestamp(seconds.parse().ok()?).ok()?;
-        parse_offset(offset)
-            .and_then(|offset| instant.checked_to_offset(offset))
-            .filter(in_contract)
-            .or(Some(instant).filter(in_contract))
-    };
-    let Some(date) = parse() else {
-        return EPOCH.to_owned();
-    };
-    let mut text = format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        date.year(),
-        u8::from(date.month()),
-        date.day(),
-        date.hour(),
-        date.minute(),
-        date.second()
-    );
-    let offset = date.offset();
-    if offset.is_utc() {
-        text.push('Z');
-    } else {
-        let sign = if offset.is_negative() { '-' } else { '+' };
-        let (hours, minutes, _) = offset.as_hms();
-        text.push_str(&format!(
-            "{sign}{:02}:{:02}",
-            hours.unsigned_abs(),
-            minutes.unsigned_abs()
-        ));
-    }
-    text
-}
-
-/// `+hhmm` or `-hhmm`, if that is less than a day.
-fn parse_offset(value: &str) -> Option<UtcOffset> {
-    let (sign, digits) = match value.split_at_checked(1)? {
-        ("+", digits) => (1, digits),
-        ("-", digits) => (-1, digits),
-        _ => return None,
-    };
-    let number: i32 = digits.parse().ok()?;
-    let (hours, minutes) = (number / 100, number % 100);
-    if !(0..24).contains(&hours) || !(0..60).contains(&minutes) {
-        return None;
-    }
-    UtcOffset::from_whole_seconds(sign * (hours * 60 + minutes) * 60).ok()
 }
 
 /// One commit as Git printed it: its IDs are checked, its dates and free text still undecoded.

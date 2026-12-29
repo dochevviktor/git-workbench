@@ -1,4 +1,4 @@
-//! serde helpers for the two kinds of "may be missing" the contract distinguishes.
+//! serde helpers for the kinds of "may be missing" the contract distinguishes.
 //!
 //! A plain `Option<T>` field accepts both an absent key and `null`. The zod schemas do not:
 //! `.nullable()` requires the key and allows `null`; `.optional()` allows an absent key and refuses
@@ -30,6 +30,16 @@ where
     T: Deserialize<'de>,
 {
     T::deserialize(deserializer).map(Some)
+}
+
+/// `.nullable().optional()`, where absent, `null` and a value mean three things: absent is `None` and
+/// `null` is `Some(None)`. Use with `default`.
+pub fn nullable_optional<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]

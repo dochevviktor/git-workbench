@@ -210,7 +210,8 @@ fn is_zero_id(object_id: &str) -> bool {
     object_id.bytes().all(|byte| byte == b'0')
 }
 
-fn change_status(code: char) -> RepositoryCommitChangeStatus {
+/// The letter Git prints for a changed file.
+pub(super) fn change_status(code: char) -> RepositoryCommitChangeStatus {
     match code {
         'A' => RepositoryCommitChangeStatus::Added,
         'C' => RepositoryCommitChangeStatus::Copied,

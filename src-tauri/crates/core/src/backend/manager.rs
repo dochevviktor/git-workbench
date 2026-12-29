@@ -19,7 +19,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::git_args;
 use crate::ipc::validate::is_ecmascript_whitespace;
 use crate::ipc::OwnerId;
-use crate::repositories::history::{contract_date, RAW_DATES};
+use crate::repositories::person::{contract_date, RAW_DATES};
 use crate::repositories::remote::read_remotes;
 use crate::stores::manager::{
     RepositoryGroup, RepositoryManagerAction, RepositoryManagerLocation, SourceDirectoryRecord,

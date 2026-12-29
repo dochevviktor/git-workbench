@@ -9,8 +9,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::support::{integral_numbers, is_absolute_path, nullable, path_key, trim, trimmed};
+use super::support::{integral_numbers, is_absolute_path, path_key, trim, trimmed};
 use crate::error::{Error, Result};
+use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_manager_repository_id, is_repository_id, is_repository_path, is_source_directory_id, is_uuid, max_items,
     max_len, Validate, Validation,
@@ -55,7 +56,7 @@ pub struct RepositoryGroup {
     pub id: String,
     #[serde(deserialize_with = "trimmed")]
     pub name: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub parent_id: Option<String>,
 }
 
@@ -73,7 +74,7 @@ impl Validate for RepositoryGroup {
 pub struct ManagedRepository {
     pub path: String,
     pub name: String,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub group_id: Option<String>,
 }
 
@@ -91,7 +92,7 @@ impl Validate for ManagedRepository {
 pub struct RepositoryManagerConfiguration {
     pub version: u32,
     pub source_directories: Vec<SourceDirectoryRecord>,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     pub default_source_id: Option<String>,
     pub groups: Vec<RepositoryGroup>,
     pub repositories: Vec<ManagedRepository>,
@@ -218,7 +219,7 @@ pub enum RepositoryManagerAction {
     AddGroup {
         #[serde(deserialize_with = "trimmed")]
         name: String,
-        #[serde(deserialize_with = "nullable")]
+        #[serde(deserialize_with = "strict::nullable")]
         parent_id: Option<String>,
     },
     RenameGroup {
@@ -228,7 +229,7 @@ pub enum RepositoryManagerAction {
     },
     MoveGroup {
         id: String,
-        #[serde(deserialize_with = "nullable")]
+        #[serde(deserialize_with = "strict::nullable")]
         parent_id: Option<String>,
     },
     RemoveGroup {
@@ -240,11 +241,11 @@ pub enum RepositoryManagerAction {
         location: RepositoryManagerLocation,
         #[serde(deserialize_with = "trimmed")]
         name: String,
-        #[serde(deserialize_with = "nullable")]
+        #[serde(deserialize_with = "strict::nullable")]
         group_id: Option<String>,
     },
     SetDefaultSource {
-        #[serde(deserialize_with = "nullable")]
+        #[serde(deserialize_with = "strict::nullable")]
         id: Option<String>,
     },
 }

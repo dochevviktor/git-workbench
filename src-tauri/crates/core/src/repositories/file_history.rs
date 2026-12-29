@@ -13,14 +13,17 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::history::{clip, contract_date, MAX_BODY, MAX_PARENTS, MAX_PERSON_TEXT, MAX_SUBJECT, RAW_DATES};
+use super::history::{clip, MAX_BODY, MAX_PARENTS, MAX_PERSON_TEXT, MAX_SUBJECT};
 use super::patch::{decode_c_string, CEscapes};
+use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
+use super::raw_changes::change_status;
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{
-    check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_uuid, Invalid, Validate, Validation,
+    check, is_ecmascript_whitespace, is_object_id, is_offset_datetime, is_repository_id, is_uuid, Invalid, Validate,
+    Validation,
 };
 use crate::text::contract_len;
 
@@ -55,23 +58,6 @@ pub fn is_historical_file_path(value: &str) -> bool {
     !value.is_empty() && is_revision_path(value)
 }
 
-/// `z.string().datetime({ offset: true })`: an RFC 3339 date and time with seconds, an optional
-/// fraction, and `Z` or a numeric offset. The calendar date has to exist.
-pub fn is_contract_datetime(value: &str) -> bool {
-    static DATETIME: LazyLock<Regex> = LazyLock::new(|| {
-        let date = concat!(
-            r"(?:(?:[0-9][0-9][2468][048]|[0-9][0-9][13579][26]|[0-9][0-9]0[48]|[02468][048]00|[13579][26]00)-02-29",
-            r"|[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])",
-            r"|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)",
-            r"|(?:02)-(?:0[1-9]|1[0-9]|2[0-8])))"
-        );
-        let time = r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?";
-        let zone = r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])";
-        pattern(&format!("^{date}T{time}{zone}$"))
-    });
-    DATETIME.is_match(value)
-}
-
 /// `repositoryHistoryReferenceKindSchema`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -93,15 +79,6 @@ pub struct RepositoryHistoryDecoration {
     pub kind: RepositoryHistoryReferenceKind,
     pub target: String,
     pub is_head: bool,
-}
-
-/// `repositoryHistoryPersonSchema`. The date is strict ISO 8601 with the person's own offset.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RepositoryHistoryPerson {
-    pub name: String,
-    pub email: String,
-    pub date: String,
 }
 
 /// `repositoryHistoryCommitSchema`. File history and blame never decorate commits.
@@ -495,7 +472,7 @@ fn within(condition: bool, what: &str) -> Result<()> {
 fn check_person(person: &RepositoryHistoryPerson) -> Result<()> {
     within(contract_len(&person.name) <= 4_096, "person name")?;
     within(contract_len(&person.email) <= 4_096, "person email")?;
-    within(is_contract_datetime(&person.date), "person date")
+    within(is_offset_datetime(&person.date), "person date")
 }
 
 fn check_commit(commit: &RepositoryHistoryCommit) -> Result<()> {
@@ -1207,18 +1184,6 @@ fn parse_similarity(status: &str) -> Option<u8> {
         return None;
     }
     digits.parse::<u8>().ok().filter(|value| *value <= 100)
-}
-
-fn change_status(code: char) -> RepositoryCommitChangeStatus {
-    match code {
-        'A' => RepositoryCommitChangeStatus::Added,
-        'D' => RepositoryCommitChangeStatus::Deleted,
-        'M' => RepositoryCommitChangeStatus::Modified,
-        'R' => RepositoryCommitChangeStatus::Renamed,
-        'T' => RepositoryCommitChangeStatus::TypeChanged,
-        'U' => RepositoryCommitChangeStatus::Unmerged,
-        _ => RepositoryCommitChangeStatus::Unknown,
-    }
 }
 
 #[cfg(test)]

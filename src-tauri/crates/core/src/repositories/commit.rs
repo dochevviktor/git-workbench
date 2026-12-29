@@ -22,12 +22,11 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
-use super::file_history::{is_contract_datetime, RepositoryHistoryPerson};
-use super::history::{contract_date, RAW_DATES};
 use super::pending_operation::{
     detect_pending_operation, optional_output, pending_operation_label, read_git_dir_text, read_rebase_edit_state,
     read_single_no_commit_operation, RebaseEditState, RepositoryCommitPendingOperation,
 };
+use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
 use super::raw_changes::{parse_raw_changes, resolve_amend_base, RepositoryCommitChange};
 use super::signing::RepositorySigningMode;
 use super::stash_application::finish_stash_application;
@@ -38,7 +37,8 @@ use crate::git::{redact_url_credentials, GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{
-    check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, max_len, Validate, Validation,
+    check, is_ecmascript_whitespace, is_object_id, is_offset_datetime, is_repository_id, is_snapshot, max_len,
+    Validate, Validation,
 };
 use crate::text::{contract_len, truncate_utf16, utf16_len};
 
@@ -1109,7 +1109,7 @@ fn check_context(context: &RepositoryCommitContext) -> Result<()> {
             "author of the current commit",
         )?;
         within(
-            is_contract_datetime(&amend.author.date),
+            is_offset_datetime(&amend.author.date),
             "author date of the current commit",
         )?;
         within(amend.parent_count <= 128, "parents of the current commit")?;

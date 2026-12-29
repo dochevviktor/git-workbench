@@ -33,10 +33,11 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::hosting::credential_file::read_credential_file;
 use crate::http::SharedHttp;
+use crate::ipc::strict;
 use crate::ipc::validate::{is_object_id, max_len, Validate};
 use crate::operations::OwnerId;
 use crate::storage::JsonFile;
-use crate::stores::support::{integral_numbers, nullable};
+use crate::stores::support::integral_numbers;
 
 pub use types::{
     AiCancel, AiConfiguration, AiConfigure, AiListModelsRequest, AiPreview, AiPreviewRequest, AiSend, AiSettings,
@@ -138,9 +139,9 @@ impl AiProviders {
 #[serde(deny_unknown_fields)]
 struct Saved {
     version: u32,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     configuration: Option<AiConfiguration>,
-    #[serde(deserialize_with = "nullable")]
+    #[serde(deserialize_with = "strict::nullable")]
     executable: Option<String>,
 }
 
