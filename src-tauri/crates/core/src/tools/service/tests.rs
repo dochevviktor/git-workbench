@@ -453,6 +453,31 @@ async fn distinguishes_staged_and_unstaged_versions_additions_deletions_and_rena
         ["working\n", "working\n"]
     );
     f.repository.git(&["rm", "-q", "--", "renamed.txt"]).await;
+    assert_eq!(
+        f.execute(reader(), working("renamed.txt", ExternalWorkingArea::Staged))
+            .await
+            .parts(),
+        ["working\n", ""]
+    );
+    // There is nothing to edit, and no other side has the change.
+    for (kind, area, message) in [
+        (
+            ExternalToolKind::Editor,
+            ExternalWorkingArea::Staged,
+            "The selected file is no longer available.",
+        ),
+        (
+            ExternalToolKind::Diff,
+            ExternalWorkingArea::Unstaged,
+            "This file changed or is conflicted. Refresh Local Changes or use the conflict editor.",
+        ),
+    ] {
+        let run = f
+            .execute(tool(kind, "echo opened", &["$LOCAL"]), working("renamed.txt", area))
+            .await;
+        assert_eq!(run.record.status, OperationStatus::Failed);
+        assert_eq!(run.record.message, message);
+    }
     f.repository.git(&["commit", "-qm", "Delete"]).await;
     assert_eq!(
         f.execute(reader(), revision("renamed.txt", &f.repository.head().await))

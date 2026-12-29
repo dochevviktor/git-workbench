@@ -601,29 +601,30 @@ impl ExternalToolService {
                 let Some(worktree) = summary.worktree_path.as_deref() else {
                     return Err(unavailable("This tool requires a working tree."));
                 };
-                let listing = git
-                    .run(
-                        &git_args![
-                            "--literal-pathspecs",
-                            "ls-files",
-                            "--cached",
-                            "--others",
-                            "--exclude-standard",
-                            "-z",
-                            "--",
-                            path.as_str()
-                        ],
-                        options.clone(),
-                    )
-                    .await?
-                    .text();
-                if !listing.split('\0').any(|listed| listed == path.as_str()) {
-                    return Err(unavailable("The selected file is no longer available."));
-                }
                 if tool.kind == ExternalToolKind::Editor {
+                    let listing = git
+                        .run(
+                            &git_args![
+                                "--literal-pathspecs",
+                                "ls-files",
+                                "--cached",
+                                "--others",
+                                "--exclude-standard",
+                                "-z",
+                                "--",
+                                path.as_str()
+                            ],
+                            options.clone(),
+                        )
+                        .await?
+                        .text();
+                    if !listing.split('\0').any(|listed| listed == path.as_str()) {
+                        return Err(unavailable("The selected file is no longer available."));
+                    }
                     // An editor is given the working file itself: what it saves is the user's edit.
                     files.set("LOCAL", path_text(&working_path(worktree, path).await?));
                 } else {
+                    // A deletion that is staged is in no list of files, only among the changes.
                     let state = read_working_changes(
                         git,
                         ReadWorkingChangesInput::new(summary.id.clone(), worktree).untracked(true),
