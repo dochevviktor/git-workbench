@@ -85,6 +85,14 @@ export interface ApplicationProcess {
   readonly exitCode: number | null;
 }
 
+export interface ProcessMemory {
+  readonly pid: number;
+  /** The kernel's name of the program, cut off after 15 characters. */
+  readonly name: string;
+  readonly proportional: number;
+  readonly private: number;
+}
+
 export class TauriApplication implements PageOwner {
   readonly session: WebDriverSession;
   /** The control channel of the test build: dialogs, opened links, clipboard, windows, HTTP. */
@@ -380,6 +388,31 @@ export class TauriApplication implements PageOwner {
         return false;
       }
     });
+  }
+
+  /**
+   * The memory of the application and of every process below it (Linux), in MiB. Pages that several
+   * processes map are divided among them, so the numbers can be added up. `private` is what the
+   * process alone holds, which for a web process follows the heap of its page.
+   */
+  memory(): ProcessMemory[] {
+    const measured: ProcessMemory[] = [];
+    for (const pid of [this.pid, ...descendantsOf(this.pid)]) {
+      try {
+        const rollup = readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8');
+        const kibibytes = (field: string) =>
+          Number(new RegExp(`^${field}:\\s+(\\d+) kB`, 'mu').exec(rollup)?.[1] ?? 0);
+        measured.push({
+          pid,
+          name: readFileSync(`/proc/${pid}/comm`, 'utf8').trim(),
+          proportional: kibibytes('Pss') / 1024,
+          private: (kibibytes('Private_Clean') + kibibytes('Private_Dirty')) / 1024,
+        });
+      } catch {
+        // It ended meanwhile: a Git command, for one.
+      }
+    }
+    return measured;
   }
 
   evaluate(): never {
