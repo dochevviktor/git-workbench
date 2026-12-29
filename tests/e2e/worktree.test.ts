@@ -2,26 +2,16 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
-
-function environment(): Record<string, string> {
-  const result = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  result.ELECTRON_RENDERER_URL = '';
-  return result;
-}
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F22 creates, opens, labels, and removes a linked worktree', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-f22-e2e-'));
   const repository = join(root, 'repository');
   const linked = join(root, 'linked-worktree');
   const git = new GitRunner();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(repository);
     await git.run(['init', '--quiet', '--initial-branch=main'], { cwd: repository });
@@ -30,11 +20,7 @@ test('F22 creates, opens, labels, and removes a linked worktree', async () => {
     await git.run(['commit', '--quiet', '--allow-empty', '-m', 'base'], { cwd: repository });
     await git.run(['branch', 'feature'], { cwd: repository });
 
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await application.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, repository);

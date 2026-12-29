@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
-import { auditFixture } from './p14-fixture';
+import { expect, test } from './support';
+import { auditFixture } from './fixture';
 import { installIpcGate } from './ipc-gate';
 
 test('hunk staging and unstaging retain a pressed action through an unchanged diff refresh', async () => {

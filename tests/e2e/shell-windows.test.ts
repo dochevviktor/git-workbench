@@ -1,14 +1,14 @@
 // The windows of the shell as a whole: the title bar that follows the window, a launch on a running
 // profile, inspector windows with their rights and their limit, a second workspace window, and what
-// closing and quitting take with them. The Electron suite has no file of this name; single steps of
-// it are in window-lifecycle, file-history and p12-productivity.
+// closing and quitting take with them. Single steps of it are in window-lifecycle, file-history and
+// p12-productivity.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { GitRunner } from '../../helpers/git';
-import { expect, launchSecondInstance, test } from '../support';
-import { openTrustedFixture } from '../trusted-fixture';
+import { GitRunner } from '../helpers/git';
+import { expect, launchSecondInstance, test } from './support';
+import { openTrustedFixture } from './trusted-fixture';
 import { start } from './fixture';
 
 async function repositories(...names: string[]) {

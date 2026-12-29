@@ -1,10 +1,12 @@
+// The JPEG comes from a canvas of the page. WebKit reads half-transparent pixels back a little darker,
+// so those are compared with a plain decode of the same file.
 import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 import { pngChunk, pngFixture } from '../helpers/image-fixture';
 
 // eslint-disable-next-line no-empty-pattern
@@ -14,7 +16,7 @@ test('F27 image modes, alpha, fallback, historical switching and popup share a b
   await mkdir(repository);
   const git = new GitRunner();
   const run = (args: string[]) => git.run(args, { cwd: repository });
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await run(['init', '-q', '--initial-branch=main']);
     await run(['config', 'user.name', 'Image Test']);
@@ -42,34 +44,32 @@ test('F27 image modes, alpha, fallback, historical switching and popup share a b
     const huge = Buffer.from(png);
     huge.writeUInt32BE(9000, 16);
     await writeFile(join(repository, 'large.png'), huge);
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    const jpeg = await application.evaluate(
-      ({ nativeImage }, encoded) =>
-        nativeImage.createFromBuffer(Buffer.from(encoded, 'base64')).toJPEG(90).toString('base64'),
-      png.toString('base64'),
-    );
-    await writeFile(join(repository, 'photo.jpg'), Buffer.from(jpeg, 'base64'));
+    application = await launch({ profile: join(root, 'profile') });
+    const page = await application.firstWindow();
+    const jpeg = await page.evaluate(async (encoded) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${encoded}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      canvas.getContext('2d')!.drawImage(image, 0, 0);
+      return canvas.toDataURL('image/jpeg', 0.9).split(',')[1]!;
+    }, png.toString('base64'));
+    const photo = Buffer.from(jpeg, 'base64');
+    // A web view that cannot encode JPEG answers with a PNG instead.
+    expect([...photo.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+    await writeFile(join(repository, 'photo.jpg'), photo);
     const baseline = await Promise.all([
       run(['status', '--porcelain=v2']),
       run(['ls-files', '--stage']),
       run(['show-ref']),
       run(['reflog', '--all']),
     ]);
-    const page = await application.firstWindow();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1400, 900));
+    await application.control.send('window.set-bounds', { width: 1400, height: 900 });
     const opened = await page.evaluate(openTrustedFixture, repository);
     expect(opened.ok).toBe(true);
     await page.reload();
@@ -95,13 +95,33 @@ test('F27 image modes, alpha, fallback, historical switching and popup share a b
         .evaluate((element) =>
           Array.from((element as HTMLCanvasElement).getContext('2d')!.getImageData(40, 40, 1, 1).data),
         );
+    // The old image is half transparent there. WebKit keeps such a colour multiplied by its alpha and
+    // rounds it down, so its [225, 90, 70, 128] reads [223, 90, 70, 128] from any canvas: the frame
+    // must show exactly what a plain decoding of the file gives, and that must be the file's colour.
+    const oldPixel = await page.evaluate(
+      async (encoded) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${encoded}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return Array.from(context.getImageData(40, 40, 1, 1).data);
+      },
+      pngFixture(160, 120, true).toString('base64'),
+    );
+    expect(oldPixel[3]).toBe(128);
+    for (const [index, channel] of [225, 90, 70].entries())
+      expect(Math.abs(oldPixel[index]! - channel)).toBeLessThanOrEqual(2);
     await viewer.getByRole('button', { name: 'Swipe', exact: true }).click();
     const divider = viewer.getByRole('button', { name: 'Drag swipe divider' });
     await divider.focus();
     await page.keyboard.press('Home');
     await expect.poll(pixel).toEqual([195, 25, 90, 255]);
     await page.keyboard.press('End');
-    await expect.poll(pixel).toEqual([225, 90, 70, 128]);
+    await expect.poll(pixel).toEqual(oldPixel);
     const bounds = await viewer.locator('.image-composite-frame').boundingBox();
     if (!bounds) throw new Error('Missing image frame');
     await divider.hover();
@@ -113,7 +133,7 @@ test('F27 image modes, alpha, fallback, historical switching and popup share a b
     await viewer.getByRole('button', { name: 'Onion Skin', exact: true }).click();
     const opacity = viewer.getByRole('slider', { name: 'New image opacity' });
     await opacity.fill('0');
-    await expect.poll(pixel).toEqual([225, 90, 70, 128]);
+    await expect.poll(pixel).toEqual(oldPixel);
     await opacity.fill('100');
     await expect.poll(pixel).toEqual([195, 25, 90, 255]);
     await opacity.fill('50');
@@ -159,7 +179,7 @@ test('F27 image modes, alpha, fallback, historical switching and popup share a b
     await expect(viewer).not.toContainText('160 × 120 px');
     await viewer.getByRole('button', { name: 'Pixel', exact: true }).click();
     await expect(viewer.locator('.image-pixel-summary')).toContainText('changed pixels');
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1000, 700));
+    await application.control.send('window.set-bounds', { width: 1000, height: 700 });
     await page.screenshot({ path: testInfo.outputPath('f27-dimensions-small-window.png') });
     expect(errors).toEqual([]);
     const after = await Promise.all([

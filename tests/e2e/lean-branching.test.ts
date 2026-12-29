@@ -2,14 +2,15 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F38 reviews, cancels, starts, syncs and finishes with independently checked Git history', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workbench-f38-e2e-'));
   const cwd = join(root, 'repository');
   const git = new GitRunner();
-  let application: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let application: Application | undefined;
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
   const commit = async (file: string, value: string) => {
     await writeFile(join(cwd, file), value);
@@ -23,16 +24,7 @@ test('F38 reviews, cancels, starts, syncs and finishes with independently checke
     await run('config', 'user.name', 'F38 Author');
     await run('config', 'user.email', 'f38@example.test');
     const initial = await commit('README.md', 'baseline');
-    const environment = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: { ...environment, ELECTRON_RENDERER_URL: '' },
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await application.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, cwd);
@@ -47,11 +39,11 @@ test('F38 reviews, cancels, starts, syncs and finishes with independently checke
     await expect(
       page.getByRole('menuitem', { name: "Finish (Merge into 'main')…", exact: true }),
     ).toHaveAttribute('aria-disabled', 'true');
-    await page.screenshot({ path: 'test-results/f38-menu.png' });
+    await page.screenshot({ path: test.info().outputPath('f38-menu.png') });
     await page.getByRole('menuitem', { name: "Start Branch on 'main'…", exact: true }).click();
     await expect(page.getByLabel('Base branch:')).toHaveValue('main');
     await page.getByLabel('New branch:').fill('topic/ui');
-    await page.screenshot({ path: 'test-results/f38-start.png' });
+    await page.screenshot({ path: test.info().outputPath('f38-start.png') });
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await run('rev-parse', 'HEAD')).toBe(initial);
     expect(await run('branch', '--format=%(refname:short)')).toBe('main');
@@ -68,7 +60,7 @@ test('F38 reviews, cancels, starts, syncs and finishes with independently checke
     await page.getByRole('menuitem', { name: "Start Branch on 'main'…", exact: true }).click();
     await page.getByLabel('New branch:').fill('topic/ui');
     await expect(page.getByRole('button', { name: 'Start Branch', exact: true })).toBeEnabled();
-    await page.screenshot({ path: 'test-results/f38-start-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('f38-start-dark.png') });
     await run('branch', 'independent');
     await page.getByRole('button', { name: 'Start Branch', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('changed');
@@ -92,7 +84,7 @@ test('F38 reviews, cancels, starts, syncs and finishes with independently checke
     await page.getByRole('menuitem', { name: "Finish (Merge into 'main')…", exact: true }).click();
     await expect(page.getByRole('dialog')).toContainText('fast-forward 1 commit');
     await page.setViewportSize({ width: 780, height: 650 });
-    await page.screenshot({ path: 'test-results/f38-finish-narrow.png' });
+    await page.screenshot({ path: test.info().outputPath('f38-finish-narrow.png') });
     await page.getByRole('button', { name: 'Finish Branch', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(await run('symbolic-ref', '--short', 'HEAD')).toBe('main');
@@ -123,7 +115,7 @@ test('F38 reviews, cancels, starts, syncs and finishes with independently checke
       .getByRole('button', { name: 'Close', exact: true })
       .click();
     await branchMenu();
-    await page.screenshot({ path: 'test-results/f38-dirty-main-menu-light.png' });
+    await page.screenshot({ path: test.info().outputPath('f38-dirty-main-menu-light.png') });
     await page.getByRole('menuitem', { name: "Start Branch on 'main'…", exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('Commit or stash');
     await expect(page.getByRole('button', { name: 'Start Branch', exact: true })).toBeDisabled();

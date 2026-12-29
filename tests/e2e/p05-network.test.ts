@@ -1,12 +1,12 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
-async function launch() {
+async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-p05-ui-'));
   const cwd = join(root, 'repository');
   const bare = join(root, 'hub.git');
@@ -25,25 +25,15 @@ async function launch() {
   await git(['branch', 'topic']);
   await git(['tag', 'lightweight']);
   await git(['tag', '-a', '-m', '', 'annotated']);
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  let app: ElectronApplication;
+  let app: Application;
   try {
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(root, 'profile') });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     await page.evaluate(() => window.desktop!.repository.setAutomaticFetch({ enabled: false }));
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
     await page.reload();
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1280, 820));
+    await app.control.send('window.set-bounds', { width: 1280, height: 820 });
     await expect(page.getByTestId('history-commit').first()).toBeVisible();
     return {
       root,
@@ -64,7 +54,7 @@ async function launch() {
 }
 
 test('P05 compact Fetch/Push, optional tracking, all tags, combined remote edit and empty-message tag push', async () => {
-  const f = await launch();
+  const f = await fixture();
   const { page } = f;
   try {
     const dialog = page.getByTestId('reference-dialog');
@@ -73,8 +63,6 @@ test('P05 compact Fetch/Push, optional tracking, all tags, combined remote edit 
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByTestId('toolbar-push').click();
     await page.screenshot({ path: test.info().outputPath('p05-push-light.png') });
-    // Reproducible visual audit of the previously built app before rebuilding this change.
-    if (process.env.P05_BASELINE === '1') return;
     expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(500);
     const icon = (await dialog.locator('.reference-dialog-mark').boundingBox())!;
     const title = (await dialog.getByRole('heading', { name: 'Push', exact: true }).boundingBox())!;
@@ -158,7 +146,7 @@ test('P05 compact Fetch/Push, optional tracking, all tags, combined remote edit 
     await page.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
     await page.getByTestId('toolbar-fetch').click();
     await page.screenshot({ path: test.info().outputPath('p05-fetch-dark.png') });
-    await f.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(880, 600));
+    await f.app.control.send('window.set-bounds', { width: 880, height: 600 });
     await page.screenshot({ path: test.info().outputPath('p05-fetch-small.png') });
     const bounds = (await dialog.boundingBox())!;
     expect(bounds.x).toBeGreaterThanOrEqual(0);
@@ -170,8 +158,7 @@ test('P05 compact Fetch/Push, optional tracking, all tags, combined remote edit 
 });
 
 test('P05 fast-forward-only refusal and dirty rebase Pull keep recoverable work and explicit destinations', async () => {
-  test.skip(process.env.P05_BASELINE === '1', 'Capture the original dialogs only.');
-  const f = await launch();
+  const f = await fixture();
   const { page } = f;
   try {
     await f.git(['branch', '--set-upstream-to=origin/main', 'main']);
@@ -230,8 +217,7 @@ test('P05 fast-forward-only refusal and dirty rebase Pull keep recoverable work 
 });
 
 test('P05 force preview refuses a moved remote after fetch, and stale-branch batch review protects current branch', async () => {
-  test.skip(process.env.P05_BASELINE === '1', 'Capture the original dialogs only.');
-  const f = await launch();
+  const f = await fixture();
   const { page } = f;
   try {
     await f.git(['commit', '--allow-empty', '-m', 'Local work']);

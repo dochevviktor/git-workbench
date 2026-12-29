@@ -1,12 +1,15 @@
+// The AI provider is a function of this test behind the loopback route of the test build (`fakeHttp`).
 import { openTrustedFixture } from './trusted-fixture';
 import { join } from 'node:path';
 import { writeFile, readFile } from 'node:fs/promises';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, fakeHttp, test } from './support';
+import type { Application } from './support';
+import { start } from './fixture';
 import { statisticsFixture } from '../statistics-fixture';
 
 test('F37 opt-in setup, exact preview, editable draft, range review, cancellation and disable', async () => {
   const f = await statisticsFixture();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await f.populate();
     await writeFile(join(f.cwd, 'README.md'), 'staged change\n');
@@ -16,63 +19,41 @@ test('F37 opt-in setup, exact preview, editable draft, range review, cancellatio
     await writeFile(keyPath, 'sk-synthetic-test-key');
     const beforeRefs = await f.run('show-ref');
     const beforeIndex = await readFile(join(f.cwd, '.git/index'));
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      const state = globalThis as unknown as {
-        aiRequests: string[];
-        aiWait: boolean;
-        aiAborted: boolean;
-        aiFailure: boolean;
-      };
-      state.aiRequests = [];
-      state.aiWait = false;
-      state.aiAborted = false;
-      state.aiFailure = false;
-      globalThis.fetch = async (input, init) => {
-        if (String(input) !== 'https://api.openai.com/v1/responses') throw new Error('Unexpected origin');
-        state.aiRequests.push(String(init?.body));
-        if (state.aiWait)
-          await new Promise<void>((_resolve, reject) =>
-            init?.signal?.addEventListener(
-              'abort',
-              () => {
-                state.aiAborted = true;
-                reject(new Error('cancelled'));
-              },
-              { once: true },
-            ),
-          );
-        if (state.aiFailure) return new Response('must-not-leak-provider-secret', { status: 401 });
-        return Response.json({
-          status: 'completed',
-          output: [
-            {
-              type: 'message',
-              role: 'assistant',
-              content: [
-                {
-                  type: 'output_text',
-                  text: 'Improve README\n\nGenerated draft with <script>inert text</script>.',
-                },
-              ],
+    const ai = { wait: false, aborted: false, failure: false };
+    const launched = await start(join(f.root, 'profile'));
+    app = launched.app;
+    const page = launched.page;
+    await app.desktop.scriptDialogs([{ kind: 'open', answer: { paths: [keyPath] } }]);
+    const http = await fakeHttp(app, async ({ url, signal }) => {
+      if (url.href !== 'https://api.openai.com/v1/responses') throw new Error('Unexpected origin');
+      if (ai.wait)
+        await new Promise<void>((_resolve, reject) =>
+          signal.addEventListener(
+            'abort',
+            () => {
+              ai.aborted = true;
+              reject(new Error('cancelled'));
             },
-          ],
-        });
-      };
-    }, keyPath);
-    const page = await app.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
+            { once: true },
+          ),
+        );
+      if (ai.failure) return new Response('must-not-leak-provider-secret', { status: 401 });
+      return Response.json({
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: 'Improve README\n\nGenerated draft with <script>inert text</script>.',
+              },
+            ],
+          },
+        ],
+      });
+    });
     const menu = async (name: string, item: string) => {
       await page.getByRole('menubar').getByRole('menuitem', { name, exact: true }).click();
       await page.getByRole('menuitem', { name: item, exact: true }).click();
@@ -97,9 +78,7 @@ test('F37 opt-in setup, exact preview, editable draft, range review, cancellatio
     await generated.getByRole('button', { name: 'Preview material' }).click();
     await expect(generated.getByLabel('Material to send')).toContainText('+staged change');
     await expect(generated.getByLabel('Material to send')).not.toContainText('unstaged private content');
-    expect(
-      await app.evaluate(() => (globalThis as unknown as { aiRequests: string[] }).aiRequests.length),
-    ).toBe(0);
+    expect(http.requests).toHaveLength(0);
     await expect(generated.getByRole('button', { name: 'Send to OpenAI' })).toBeDisabled();
     await page.screenshot({ path: test.info().outputPath('f37-preview-light.png') });
     await generated.getByRole('checkbox', { name: /I reviewed this material/u }).check();
@@ -110,9 +89,11 @@ test('F37 opt-in setup, exact preview, editable draft, range review, cancellatio
     await generated.getByRole('button', { name: 'Replace commit draft' }).click();
     await expect(page.getByTestId('commit-subject')).toHaveValue('Edited message');
     await expect(page.getByTestId('commit-description')).toHaveValue('Human-reviewed body');
-    const request = JSON.parse(
-      await app.evaluate(() => (globalThis as unknown as { aiRequests: string[] }).aiRequests[0]!),
-    ) as { input: string; store: boolean; tools: unknown[] };
+    const request = JSON.parse(http.requests[0]!.body!) as {
+      input: string;
+      store: boolean;
+      tools: unknown[];
+    };
     expect(request.input).toContain('+staged change');
     expect(request.store).toBe(false);
     expect(request.tools).toEqual([]);
@@ -150,20 +131,13 @@ test('F37 opt-in setup, exact preview, editable draft, range review, cancellatio
     await page.screenshot({ path: test.info().outputPath('f37-review-narrow.png') });
     await review.getByRole('button', { name: 'New preview' }).click();
     await review.getByRole('checkbox', { name: /I reviewed this material/u }).check();
-    await app.evaluate(() => {
-      (globalThis as unknown as { aiWait: boolean }).aiWait = true;
-    });
+    ai.wait = true;
     await review.getByRole('button', { name: 'Send to OpenAI' }).click();
     await expect(review.getByRole('status')).toHaveText('Waiting for OpenAI…');
     await review.getByRole('button', { name: 'Cancel request and close' }).click();
-    await expect
-      .poll(async () => app!.evaluate(() => (globalThis as unknown as { aiAborted: boolean }).aiAborted))
-      .toBe(true);
-    await app.evaluate(() => {
-      const state = globalThis as unknown as { aiWait: boolean; aiFailure: boolean };
-      state.aiWait = false;
-      state.aiFailure = true;
-    });
+    await expect.poll(() => ai.aborted).toBe(true);
+    ai.wait = false;
+    ai.failure = true;
     await menu('Repository', 'AI Code Review…');
     await review.getByLabel('Review base').fill(base);
     await review.getByRole('button', { name: 'Preview material' }).click();

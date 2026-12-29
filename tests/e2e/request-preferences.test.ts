@@ -1,10 +1,11 @@
+// "Discard" is deliberately not remembered (useLocalChangesPolicy, 2026-12-29).
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
-import { launchOptions } from './launch-options';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import type { Page } from '@playwright/test';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
 async function preferenceFixture() {
@@ -14,7 +15,7 @@ async function preferenceFixture() {
   const bare = join(root, 'origin.git');
   const git = new GitRunner();
   const run = async (cwd: string, ...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   const close = async () => {
     await app?.close();
     await rm(root, { recursive: true, force: true });
@@ -45,14 +46,8 @@ async function preferenceFixture() {
       await run(repo, 'add', 'value.txt');
       await writeFile(join(repo, 'draft.txt'), 'untracked draft\n');
     }
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    const launch = async () => {
-      app = await electron.launch(launchOptions(join(root, 'profile'), env));
+    const relaunch = async () => {
+      app = await launch({ profile: join(root, 'profile') });
       const page = await app.firstWindow();
       await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
       await page.evaluate(() => window.desktop!.repository.setAutomaticFetch({ enabled: false }));
@@ -63,7 +58,7 @@ async function preferenceFixture() {
       await page.reload();
       await expect(page.getByTestId('history-commit').first()).toBeVisible();
     };
-    const launched = await launch();
+    const launched = await relaunch();
     await open(launched.page, first);
     return {
       ...launched,
@@ -77,7 +72,7 @@ async function preferenceFixture() {
       restart: async () => {
         await app?.close();
         app = undefined;
-        return launch();
+        return relaunch();
       },
       close,
     };
@@ -121,8 +116,10 @@ test('request choices survive cancel, repository changes, workspace windows and 
     await page.screenshot({ path: test.info().outputPath('remembered-create-branch.png') });
     await dialog.getByRole('radio', { name: 'Discard', exact: true }).check();
     await page.keyboard.press('Escape');
+    // Discarding work holds for the dialog it was chosen in. The next one opens on the last safe choice.
     dialog = await newBranch(page);
-    await expect(dialog.getByRole('radio', { name: 'Discard', exact: true })).toBeChecked();
+    await expect(dialog.getByRole('radio', { name: 'Discard', exact: true })).not.toBeChecked();
+    await expect(dialog.getByRole('radio', { name: 'Stash and reapply', exact: true })).toBeChecked();
     await dialog.getByRole('radio', { name: 'Stash and reapply', exact: true }).check();
     await checkout().uncheck();
     await page.keyboard.press('Escape');
@@ -175,7 +172,7 @@ test('request choices survive cancel, repository changes, workspace windows and 
       if (!entry) throw new Error('Missing created workspace');
       return entry.id;
     });
-    const nextWindow = f.app.waitForEvent('window');
+    const nextWindow = f.app.waitForWindow();
     expect(
       await page.evaluate((id) => window.desktop!.workspace.open({ id, newWindow: true }), workspace),
     ).toMatchObject({ ok: true });
@@ -344,7 +341,7 @@ test('switching another window to single-branch push cannot submit hidden branch
       if (!entry) throw new Error('Missing created workspace');
       return entry.id;
     });
-    const nextWindow = f.app.waitForEvent('window');
+    const nextWindow = f.app.waitForWindow();
     expect(
       await page.evaluate((id) => window.desktop!.workspace.open({ id, newWindow: true }), workspace),
     ).toMatchObject({ ok: true });

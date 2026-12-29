@@ -1,8 +1,12 @@
+// File pickers are answered by the script of the test build, and the clipboard is that of the private
+// desktop the test runs on.
 import { openTrustedFixture } from './trusted-fixture';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { _electron as electron, expect as baseExpect, test } from '@playwright/test';
+import { expect as baseExpect, test } from './support';
+import type { Application } from './support';
 import { patchFixture } from '../patch-fixture';
+import { start } from './fixture';
 import { installIpcGate } from './ipc-gate';
 
 // Preflight performs bounded real Git reads before the reviewed patch can be applied.
@@ -10,29 +14,17 @@ const expect = baseExpect.configure({ timeout: 15000 });
 
 test('F36 file and clipboard patch preview, Cancel, staged apply, invalid input and export', async () => {
   const f = await patchFixture();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   let gate: Awaited<ReturnType<typeof installIpcGate>> | undefined;
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    const page = await app.firstWindow();
+    const launched = await start(join(f.root, 'profile'));
+    app = launched.app;
+    const page = launched.page;
     gate = await installIpcGate(app, [{ channel: 'repository:get-diff', phase: 'after' }]);
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, f.cwd);
     if (!opened.ok) throw new Error(opened.error.message);
     await page.reload();
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-    }, f.path);
+    await app.desktop.scriptDialogs([{ kind: 'open', answer: { paths: [f.path] } }]);
     const menu = async (name: string) => {
       await page.getByRole('menubar').getByRole('menuitem', { name: 'Repository', exact: true }).click();
       await page.getByRole('menuitem', { name, exact: true }).click();
@@ -86,9 +78,13 @@ test('F36 file and clipboard patch preview, Cancel, staged apply, invalid input 
       const copy = page.getByRole('menuitem', { name: 'Copy as Patch', exact: true });
       await expect(copy).toBeEnabled();
       await copy.click();
-      await expect
-        .poll(() => app!.evaluate(({ clipboard }) => clipboard.readText()))
-        .toBe(displayed.value.content);
+      await expect.poll(() => app!.desktop.readClipboard()).toBe(displayed.value.content);
+      // Another program gets the same bytes, with the carriage returns of the patch and no others.
+      expect(await app.control.send('clipboard.offered')).toEqual({
+        UTF8_STRING: displayed.value.content,
+        'text/plain;charset=utf-8': displayed.value.content,
+        'text/plain': displayed.value.content,
+      });
     } finally {
       await gate.release();
     }
@@ -96,9 +92,7 @@ test('F36 file and clipboard patch preview, Cancel, staged apply, invalid input 
     await page.getByRole('button', { name: 'All Commits', exact: true }).click();
 
     await f.run('reset', '--hard', 'HEAD');
-    await app.evaluate(async ({ clipboard }, content) => {
-      await clipboard.writeText(content);
-    }, f.bytes.toString('utf8'));
+    await app.desktop.writeClipboard(f.bytes.toString('utf8'));
     await page.locator('.app').click({ position: { x: 550, y: 12 } });
     await page.keyboard.press('ControlOrMeta+v');
     await expect(dialog.getByRole('status')).toContainText('without conflicts');
@@ -106,9 +100,7 @@ test('F36 file and clipboard patch preview, Cancel, staged apply, invalid input 
     await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     expect(await f.run('ls-files', '--stage')).toBe(f.index);
-    await app.evaluate(async ({ clipboard }) => {
-      await clipboard.writeText('not a patch');
-    });
+    await app.desktop.writeClipboard('not a patch');
     await menu('Apply Patch from Clipboard…');
     await expect(dialog.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
     await expect(dialog.getByRole('alert')).toContainText(/valid patches|valid patch/i);
@@ -132,13 +124,11 @@ test('F36 file and clipboard patch preview, Cancel, staged apply, invalid input 
     await exporting.getByLabel('Patch destination').selectOption('clipboard');
     await exporting.getByRole('button', { name: 'Copy', exact: true }).click();
     await expect(exporting).toHaveCount(0);
-    const copied = await app.evaluate(async ({ clipboard }) => clipboard.readText());
+    const copied = await app.desktop.readClipboard();
     expect(copied).toContain('Subject: [PATCH] Mixed changes');
     expect(copied).toContain('rename from old name.txt');
     const destination = join(f.root, 'export.patch');
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
-    }, destination);
+    await app.desktop.scriptDialogs([{ kind: 'save', answer: { path: destination } }]);
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Save as Patch…', exact: true }).click();
     await expect(exporting.getByLabel('Patch destination')).toHaveValue('clipboard');

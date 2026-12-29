@@ -1,9 +1,13 @@
+// WebKitGTK does not tell the size of a page's heap. What the web process took for itself since the
+// launch stands for it: the heap, and with it the layers, the compiled code and the freed pages it has
+// not returned. 280 to 300 MiB were measured when that limit was set. The growth of all processes is
+// measured by their proportional share of the memory.
 import { writeFile } from 'node:fs/promises';
 import { cpus, release, totalmem } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
-import { auditFixture } from './p14-fixture';
+import { expect, test } from './support';
 import { openTrustedFixture } from './trusted-fixture';
+import { auditFixture } from './fixture';
 
 test('P14 browser startup, six concurrent worktree tabs and huge diff budgets', async () => {
   test.skip(process.env.P14_BENCHMARK !== '1', 'Explicit scale run: P14_BENCHMARK=1.');
@@ -15,9 +19,9 @@ test('P14 browser startup, six concurrent worktree tabs and huge diff budgets', 
       () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
     );
   try {
-    const baselineMemory = await app.evaluate(({ app: application }) =>
-      application.getAppMetrics().reduce((sum, item) => sum + item.memory.workingSetSize, 0),
-    );
+    const total = () => app.tauri.memory().reduce((sum, item) => sum + item.proportional, 0);
+    const renderer = () => app.tauri.memory().find(({ name }) => name.startsWith('WebKitWebProces'))!.private;
+    const baseline = { total: total(), renderer: renderer() };
     await writeFile(join(f.repo, 'huge.txt'), 'base\n');
     await f.run('add', '.');
     await f.run('commit', '-qm', 'Large diff base');
@@ -62,14 +66,9 @@ test('P14 browser startup, six concurrent worktree tabs and huge diff budgets', 
     await expect(page.locator('.history-full-hash')).toHaveText(head);
     await painted();
     const tabSwitchMs = performance.now() - tabStart;
-    const cdp = await page.context().newCDPSession(page);
-    const heap = await cdp.send('Runtime.getHeapUsage');
-    await cdp.detach();
-    const memory = await app.evaluate(({ app: application }) =>
-      application
-        .getAppMetrics()
-        .map((item) => ({ type: item.type, workingSetMiB: item.memory.workingSetSize / 1024 })),
-    );
+    const memory = app.tauri.memory();
+    const rendererGrowthMiB = renderer() - baseline.renderer;
+    const processGrowthMiB = total() - baseline.total;
     const report = {
       cpu: cpus()[0]?.model,
       cpus: cpus().length,
@@ -83,8 +82,8 @@ test('P14 browser startup, six concurrent worktree tabs and huge diff budgets', 
       diffLines: 60_000,
       tabs: 6,
       renderedRows,
-      rendererHeapMiB: heap.usedSize / 1024 ** 2,
-      processGrowthMiB: memory.reduce((sum, item) => sum + item.workingSetMiB, 0) - baselineMemory / 1024,
+      rendererGrowthMiB,
+      processGrowthMiB,
       memory,
     };
     await writeFile(test.info().outputPath('browser-performance.json'), JSON.stringify(report, null, 2));
@@ -97,7 +96,7 @@ test('P14 browser startup, six concurrent worktree tabs and huge diff budgets', 
     expect(diffScrollMs).toBeLessThan(750);
     expect(tabSwitchMs).toBeLessThan(1_000);
     expect(renderedRows).toBeLessThan(700);
-    expect(report.rendererHeapMiB).toBeLessThan(192);
+    expect(report.rendererGrowthMiB).toBeLessThan(384);
     expect(report.processGrowthMiB).toBeLessThan(512);
   } finally {
     await f.close();

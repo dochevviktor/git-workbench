@@ -1,9 +1,11 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, test } from './support';
+import type { Application } from './support';
+import type { Page } from '@playwright/test';
+import { GitRunner } from '../helpers/git';
+import { start } from './fixture';
 
 const author = ['-c', 'user.name=History Author', '-c', 'user.email=history@example.test'];
 
@@ -11,26 +13,6 @@ async function commitFile(git: GitRunner, repository: string, file: string, mess
   await writeFile(join(repository, file), `${message}\n`, { encoding: 'utf8', flag: 'a' });
   await git.run(['add', '--', file], { cwd: repository });
   await git.run([...author, 'commit', '--quiet', '-m', message], { cwd: repository });
-}
-
-/**
- * On Linux the Electron test runs on Ozone's headless platform by default and needs no display server.
- * Windows and macOS use native windows. Set `ELECTRON_TEST_OZONE_PLATFORM` to `x11` or `wayland` to
- * watch it on a real display, and `ELECTRON_TEST_DISABLE_GPU=1` there when that display is software
- * rendered.
- */
-const ozonePlatform = process.env.ELECTRON_TEST_OZONE_PLATFORM || 'headless';
-const headless = process.platform === 'linux' && ozonePlatform === 'headless';
-
-function launchEnvironment(): Record<string, string> {
-  // Without a display in the environment, no fallback can put a window on a real screen.
-  const withheld = headless ? ['DISPLAY', 'WAYLAND_DISPLAY'] : [];
-  const environment: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !withheld.includes(key)) environment[key] = value;
-  }
-  environment.ELECTRON_RENDERER_URL = '';
-  return environment;
 }
 
 /** Reads Git state for an assertion; a command that cannot answer yet reports an empty string. */
@@ -56,7 +38,7 @@ async function chooseMenu(
   await page.getByRole(role, { name: item, exact: true }).click();
 }
 
-test('production build loads its isolated preload and renderer', async () => {
+test('production build loads its isolated bridge and renderer', async () => {
   // This aggregate workflow was still progressing through remote setup at 90s on hosted Windows.
   test.setTimeout(process.platform === 'win32' ? 180_000 : 90_000);
   const profile = await mkdtemp(join(tmpdir(), 'git-workbench-test-'));
@@ -68,22 +50,11 @@ test('production build loads its isolated preload and renderer', async () => {
   const secondRepository = join(secondRoot, 'second');
   await mkdir(fixtureRepository);
   await mkdir(secondRepository);
-  const executablePath = process.env.ELECTRON_TEST_EXECUTABLE;
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
-    application = await electron.launch({
-      chromiumSandbox: true,
-      ...(executablePath ? { executablePath } : {}),
-      args: [
-        ...(executablePath ? [] : ['.']),
-        `--user-data-dir=${profile}`,
-        ...(process.platform === 'linux' ? [`--ozone-platform=${ozonePlatform}`] : []),
-        ...(headless || process.env.ELECTRON_TEST_DISABLE_GPU === '1' ? ['--disable-gpu'] : []),
-      ],
-      env: launchEnvironment(),
-    });
-
-    const page = await application.firstWindow();
+    const launched = await start(profile);
+    application = launched.app;
+    const { page } = launched;
     const pageErrors: string[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
     await waitForDesktop(page);
@@ -119,30 +90,27 @@ test('production build loads its isolated preload and renderer', async () => {
     expect(gitInfo).toMatchObject({ ok: true, value: { status: 'available' } });
 
     // The renderer draws the window chrome: title-bar menus and window controls.
-    const platform = await application.evaluate(() => process.platform);
+    const { platform } = process;
     await expect(page.getByTestId('titlebar')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Repository Manager' })).toBeVisible();
     if (platform !== 'darwin') {
       await expect(
         page.getByRole('menubar').getByRole('menuitem', { name: 'File', exact: true }),
       ).toBeVisible();
-      // Record the main-process window calls instead of relying on a window manager, which headless
-      // and forwarded X11 test displays may not provide.
-      await application.evaluate(({ BrowserWindow }) => {
-        const window = BrowserWindow.getAllWindows()[0];
-        if (!window) throw new Error('Application window missing');
-        const calls: string[] = [];
-        Object.assign(globalThis, { windowControlCalls: calls });
-        window.minimize = () => calls.push('minimize');
-        window.maximize = () => calls.push('maximize');
-      });
+      // A Wayland compositor does not tell a window that it is minimized: read what it was told.
+      const commanded = async () =>
+        ((await application!.control.send('window.commanded')) as { action: string }[]).map(
+          ({ action }) => action,
+        );
       await page.getByRole('button', { name: 'Minimize' }).click();
+      await expect.poll(commanded).toEqual(['minimize']);
+      await application.control.send('window.command', { action: 'unminimize' });
       await page.getByRole('button', { name: 'Maximize' }).click();
-      await expect
-        .poll(() =>
-          application!.evaluate(() => (globalThis as { windowControlCalls?: string[] }).windowControlCalls),
-        )
-        .toEqual(['minimize', 'maximize']);
+      await expect.poll(commanded).toEqual(['minimize', 'toggle-maximize']);
+      const maximized = async () => (await application!.desktop.windows())[0]!.maximized;
+      await expect.poll(maximized).toBe(true);
+      await application.control.send('window.command', { action: 'unmaximize' });
+      await expect.poll(maximized).toBe(false);
       await chooseMenu(page, 'View', 'Appearance');
       await page.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
@@ -270,7 +238,7 @@ test('production build loads its isolated preload and renderer', async () => {
     await expect(page.getByRole('heading', { name: 'First history commit' })).toBeVisible();
     await expect(page.locator('.history-full-hash')).toHaveText(/^[0-9a-f]{40}$/u);
 
-    // F07: committed changes and the revision tree are read through named preload capabilities.
+    // F07: committed changes and the revision tree are read through named bridge capabilities.
     await page.getByRole('tab', { name: 'Changes', exact: true }).click();
     await expect(page.getByTestId('commit-changes')).toBeVisible();
     await expect(page.getByTestId('commit-change')).toHaveCount(1);
@@ -301,7 +269,7 @@ test('production build loads its isolated preload and renderer', async () => {
     );
     await commitMenu.getByRole('menuitem', { name: 'Copy Commit SHA' }).click();
     await expect(commitMenu).toHaveCount(0);
-    await expect.poll(() => application!.evaluate(async ({ clipboard }) => clipboard.readText())).toBe(head);
+    await expect.poll(() => application!.desktop.readClipboard()).toBe(head);
     await page.getByTestId('history-commit').first().click({ button: 'right' });
     await expect(page.getByRole('menu', { name: /^Commit / })).toBeFocused();
     await page.keyboard.press('Escape');
@@ -899,19 +867,6 @@ test('production build loads its isolated preload and renderer', async () => {
     ).resolves.toMatchObject({ ok: true });
     await page.screenshot({ path: test.info().outputPath('workspace.png') });
     expect(pageErrors).toEqual([]);
-  } catch (error) {
-    const page = application?.windows()[0];
-    if (page) {
-      await page
-        .locator('body')
-        .ariaSnapshot({ timeout: 3000 })
-        .then((body) => test.info().attach('desktop-failure-state', { body, contentType: 'text/plain' }))
-        .catch(() => undefined);
-      await page
-        .screenshot({ path: test.info().outputPath('desktop-failure.png'), timeout: 3000 })
-        .catch(() => undefined);
-    }
-    throw error;
   } finally {
     try {
       await application?.close();

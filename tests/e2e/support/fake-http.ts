@@ -1,6 +1,5 @@
 /**
- * The network as a test scripts it: what the Electron tests did by replacing `fetch` in the main
- * process.
+ * The network as a test scripts it.
  *
  * ```ts
  * const http = await fakeHttp(app, ({ url }) => {

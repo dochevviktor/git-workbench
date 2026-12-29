@@ -1,18 +1,19 @@
 import { openTrustedFixture } from './trusted-fixture';
-import { launchOptions } from './launch-options';
 import { chooseCommand } from './choose-command';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import { lastOpened } from './fixture';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F32 editor, reviewed execution, input forms, sharing, failure, cancellation and restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workbench-f32-e2e-'));
   const cwd = join(root, "Café ' repository");
   const profile = join(root, 'profile');
   const sharedPath = join(root, 'shared.json');
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await mkdir(cwd);
     const git = new GitRunner();
@@ -25,21 +26,12 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await run('commit', '-qm', 'Baseline');
     const before = await run('show-ref');
     const tree = await run('write-tree');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    const launch = () => electron.launch(launchOptions(profile, env));
-    app = await launch();
-    await app.evaluate(({ dialog, shell }, path) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      shell.openExternal = async (url) => {
-        (globalThis as unknown as { commandUrl: string }).commandUrl = url;
-      };
-    }, sharedPath);
+    const relaunch = () => launch({ profile });
+    app = await relaunch();
+    await app.desktop.scriptDialogs([
+      { kind: 'save', answer: { path: sharedPath } },
+      { kind: 'open', answer: { paths: [sharedPath] } },
+    ]);
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const manager = page.getByRole('dialog', { name: 'Custom Commands', exact: true });
@@ -56,12 +48,12 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await manager.getByLabel('Enable this command').check();
     await expect(manager).toBeInViewport({ ratio: 1 });
     expect((await manager.boundingBox())!.width).toBeLessThanOrEqual(1040);
-    await page.screenshot({ path: 'test-results/f32-editor-light.png' });
+    await page.screenshot({ path: test.info().outputPath('f32-editor-light.png') });
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.screenshot({ path: 'test-results/f32-editor-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('f32-editor-dark.png') });
     await page.setViewportSize({ width: 780, height: 650 });
     expect(await manager.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    await page.screenshot({ path: 'test-results/f32-editor-narrow.png' });
+    await page.screenshot({ path: test.info().outputPath('f32-editor-narrow.png') });
     await expect(manager).toBeInViewport({ ratio: 1 });
     await page.setViewportSize({ width: 1280, height: 820 });
     await page.emulateMedia({ colorScheme: 'light' });
@@ -83,7 +75,7 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await output.getByRole('button', { name: 'Run Command', exact: true }).click();
     await expect(output.getByRole('status')).toHaveText('Command completed.');
     await expect(output.getByLabel('Details')).toHaveValue(/## main/u);
-    await page.screenshot({ path: 'test-results/f32-output-light.png' });
+    await page.screenshot({ path: test.info().outputPath('f32-output-light.png') });
     await output.getByRole('button', { name: 'Close', exact: true }).click();
     expect(await run('show-ref')).toBe(before);
     expect(await run('write-tree')).toBe(tree);
@@ -128,7 +120,7 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await echo.getByLabel('Message *', { exact: true }).fill('日本; $(touch injected)');
     await echo.getByRole('button', { name: 'Review Command' }).click();
     await expect(echo.getByRole('button', { name: 'Run Command' })).toBeEnabled();
-    await page.screenshot({ path: 'test-results/f32-form-preview.png' });
+    await page.screenshot({ path: test.info().outputPath('f32-form-preview.png') });
     await echo.getByRole('button', { name: 'Run Command' }).click();
     await expect(echo.getByLabel('Details')).toHaveValue('日本; $(touch injected)');
     await echo.getByRole('button', { name: 'Close', exact: true }).click();
@@ -169,9 +161,7 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await urlDialog.getByRole('button', { name: 'Review Command' }).click();
     await urlDialog.getByRole('button', { name: 'Run Command' }).click();
     await expect(urlDialog.getByRole('status')).toHaveText('Opened in the system browser.');
-    const openedUrl = new URL(
-      await app.evaluate(() => (globalThis as unknown as { commandUrl: string }).commandUrl),
-    );
+    const openedUrl = new URL((await lastOpened(app)())!);
     expect(openedUrl.origin).toBe('https://example.test');
     expect(openedUrl.searchParams.get('repo')).toBe("Café ' repository");
     await urlDialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -191,7 +181,7 @@ test('F32 editor, reviewed execution, input forms, sharing, failure, cancellatio
     await expect(output.getByLabel('Details')).toHaveValue(cwd);
     await output.getByRole('button', { name: 'Close', exact: true }).click();
     await app.close();
-    app = await launch();
+    app = await relaunch();
     const restarted = await app.firstWindow();
     await expect(restarted.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const list = await restarted.evaluate(async () => window.desktop!.customCommands.list());

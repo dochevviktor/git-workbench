@@ -1,9 +1,8 @@
 /**
  * Git for the fixture repositories of tests.
  *
- * It has the calls tests used of the Electron backend's `GitRunner` (`src/backend/git/runner`),
- * and nothing of the application in it: it survives the removal of that backend. Fixtures live in
- * temporary directories; nothing here may be pointed at the working repository.
+ * It runs Git and has nothing of the application in it. Fixtures live in temporary directories;
+ * nothing here may be pointed at the working repository.
  */
 
 import { spawn } from 'node:child_process';

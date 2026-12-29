@@ -1,8 +1,8 @@
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import { GitRunner } from '../helpers/git';
 import { testPlatform, processState } from '../platform';
 
 test('P02 manager folders, aliases, summaries, default source and automatic discovery', async () => {
@@ -28,17 +28,7 @@ test('P02 manager folders, aliases, summaries, default source and automatic disc
     ],
     { cwd: repository },
   );
-  const environment = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  environment.ELECTRON_RENDERER_URL = '';
-  const app = await electron.launch({
-    chromiumSandbox: true,
-    args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-    env: environment,
-  });
+  const app = await launch({ profile: join(root, 'profile') });
   try {
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
@@ -73,15 +63,13 @@ test('P02 manager folders, aliases, summaries, default source and automatic disc
     await page.getByTestId('manager-repository').click();
     await expect(page.getByTestId('manager-summary')).toContainText('Create workspace');
     await expect(page.getByRole('button', { name: 'Cancel Scan', exact: true })).toHaveCount(0);
-    await page.screenshot({ path: 'test-results/p02-manager-light.png' });
+    await page.screenshot({ path: test.info().outputPath('p02-manager-light.png') });
     await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     await page.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
-    await page.screenshot({ path: 'test-results/p02-manager-dark.png' });
-    await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]!.setBounds({ width: 880, height: 600 }),
-    );
+    await page.screenshot({ path: test.info().outputPath('p02-manager-dark.png') });
+    await app.control.send('window.set-bounds', { width: 880, height: 600 });
     await expect(page.getByLabel('Filter repositories', { exact: true })).toBeVisible();
-    await page.screenshot({ path: 'test-results/p02-manager-narrow.png' });
+    await page.screenshot({ path: test.info().outputPath('p02-manager-narrow.png') });
     const geometry = await page.evaluate(() => ({
       width: window.innerWidth,
       scroll: document.body.scrollWidth,
@@ -131,19 +119,8 @@ test('P02 tab isolation, close/reopen, live file changes, drafts, restart and mo
   await writeFile(join(first, 'file.txt'), 'two\n');
   await run(first, 'commit', '-am', 'First current');
   const head = await run(first, 'rev-parse', 'HEAD');
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-  let app = await launch();
+  const relaunch = () => launch({ profile });
+  let app = await relaunch();
   try {
     let page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
@@ -204,7 +181,7 @@ test('P02 tab isolation, close/reopen, live file changes, drafts, restart and mo
     const moved = join(root, 'First moved');
     await rename(first, moved);
     await writeFile(join(profile, 'repository-manager.json'), '{broken');
-    app = await launch();
+    app = await relaunch();
     page = await app.firstWindow();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await expect(page.getByRole('listbox', { name: 'Repository list' })).toBeVisible();
@@ -212,9 +189,7 @@ test('P02 tab isolation, close/reopen, live file changes, drafts, restart and mo
     const recovery = page.getByRole('region', { name: 'Workspace recovery', exact: true });
     await expect(recovery).toContainText('First');
     await expect(recovery).toContainText('Recovered settings');
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-    }, moved);
+    await app.desktop.scriptDialogs([{ kind: 'open', answer: { paths: [moved] } }]);
     await recovery.getByRole('button', { name: 'Locate…', exact: true }).click();
     await expect(recovery.getByRole('button', { name: 'Locate…', exact: true })).toHaveCount(0);
     await page.getByRole('tab', { name: /^First moved, /u }).click();
@@ -234,17 +209,7 @@ test('P02 initialize dialog supports Cancel and a bare repository', async () => 
   const root = await mkdtemp(join(tmpdir(), 'workbench-p02-init-'));
   const destination = join(root, 'bare.git');
   await mkdir(destination);
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  const app = await electron.launch({
-    chromiumSandbox: true,
-    args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-    env,
-  });
+  const app = await launch({ profile: join(root, 'profile') });
   try {
     const page = await app.firstWindow();
     await page.getByRole('button', { name: 'Initialize Repository…', exact: true }).click();
@@ -295,23 +260,13 @@ test('P02 a delayed history response cannot replace the active repository', asyn
   await copyFile(resolve('tests/fixtures/delayed-git.ts'), wrapper);
   await chmod(wrapper, 0o700);
   const marker = join(root, 'read-started');
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  Object.assign(env, {
-    ELECTRON_RENDERER_URL: '',
+  const env = {
     GIT_EXECUTABLE: wrapper,
-    GIT_WORKBENCH_REAL_GIT: (await git.version()).executable,
+    GIT_WORKBENCH_REAL_GIT: await git.executablePath(),
     GIT_WORKBENCH_DELAY_REPOSITORY: slow,
     GIT_WORKBENCH_DELAY_MARKER: marker,
-  });
-  const app = await electron.launch({
-    chromiumSandbox: true,
-    args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-    env,
-  });
+  };
+  const app = await launch({ profile: join(root, 'profile'), env });
   try {
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');

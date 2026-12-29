@@ -2,9 +2,8 @@
  * The Tauri application under test: started on the private desktop through a WebDriver server of
  * its own, with the control channel connected, and stopped again by process id.
  *
- * It answers to what tests use of Playwright's `ElectronApplication` (`firstWindow`, `windows`,
- * `waitForEvent('window')`, `close`, `process`), and adds `control`, the replacement for reaching
- * into Electron's main process.
+ * It offers what Playwright offers for a desktop application (`firstWindow`, `windows`,
+ * `waitForEvent('window')`, `close`, `process`), and adds `control` for everything around the page.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -411,13 +410,6 @@ export class TauriApplication implements PageOwner {
       }
     }
     return measured;
-  }
-
-  evaluate(): never {
-    throw new UnsupportedError(
-      "application.evaluate() runs code in Electron's main process, which the Tauri application does not have. " +
-        'Use `application.control` (dialogs, opened links, clipboard, windows, HTTP route, IPC gates) instead.',
-    );
   }
 
   // Ending -------------------------------------------------------------------------------------------

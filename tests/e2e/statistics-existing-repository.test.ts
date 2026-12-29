@@ -1,7 +1,8 @@
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
 import { statisticsFixture } from '../statistics-fixture';
-import { GitRunner } from '../../src/backend/git/runner';
+import { GitRunner } from '../helpers/git';
 
 // Opt-in, read-only regression check. Never create fixture commits in the supplied repository.
 test('statistics on an existing large repository', async () => {
@@ -16,19 +17,9 @@ test('statistics on an existing large repository', async () => {
       git.run(['ls-files', '--stage', '-z'], { cwd: cwd! }),
     ]).then((results) => results.map((result) => result.stdout));
   const before = await state();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(f.root, 'profile') });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     await page.evaluate(() => window.desktop!.repository.setAutomaticFetch({ enabled: false }));

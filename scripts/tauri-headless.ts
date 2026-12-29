@@ -10,7 +10,7 @@
  * `run` starts the application and waits until it exits (or for `--seconds`). `verify` starts it
  * under WebKitWebDriver, checks the shell's request, event and refusal paths from inside the real
  * document, saves a screenshot and a report, and exits with status 1 when a check fails. What needs
- * a repository or several windows is checked by the end-to-end tests (`npm run test:e2e:tauri`).
+ * a repository or several windows is checked by the end-to-end tests (`npm run test:e2e`).
  *
  * Every process started here is stopped again by its process id, whatever happens.
  */

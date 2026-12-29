@@ -1,15 +1,17 @@
+// Ollama is a function of this test behind the loopback route of the test build (`fakeHttp`); file
+// pickers are answered by its script.
 import { chmod, copyFile, readFile, writeFile } from 'node:fs/promises';
-import type { OpenDialogOptions } from 'electron';
 import { join, resolve } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, fakeHttp, test } from './support';
+import type { Application } from './support';
 import { statisticsFixture } from '../statistics-fixture';
 import { openTrustedFixture } from './trusted-fixture';
-import { launchOptions } from './launch-options';
 import { chooseCommand } from './choose-command';
+import { start } from './fixture';
 
 test('P13 saved prompts, local generation, root amend and installed agent adapters stay explicit and read-only', async () => {
   const f = await statisticsFixture();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await writeFile(join(f.cwd, 'initial.txt'), 'initial committed content\n');
     await f.commit('Initial subject', '2025-01-01T00:00:00Z');
@@ -20,47 +22,24 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
     await chmod(executable, 0o700);
     const key = join(f.root, 'key.txt');
     await writeFile(key, 'synthetic-cursor-api-key');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([name, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(name),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
     const launch = async () => {
-      const instance = await electron.launch(launchOptions(join(f.root, 'profile'), env));
-      await instance.evaluate(
-        ({ dialog }, paths) => {
-          dialog.showOpenDialog = async (_windowOrOptions, options?: OpenDialogOptions) => ({
-            canceled: false,
-            filePaths: [options?.title?.includes('executable') ? paths.executable : paths.key],
-          });
-          const state = globalThis as unknown as {
-            requests: { url: string; method: string; body: string | null }[];
-          };
-          state.requests = [];
-          globalThis.fetch = async (url, init) => {
-            state.requests.push({
-              url: String(url),
-              method: init?.method ?? 'GET',
-              body: init?.body ? String(init.body) : null,
-            });
-            if (String(url) === 'http://127.0.0.1:11434/api/tags')
-              return Response.json({ models: [{ name: 'local-test' }] });
-            if (String(url) === 'http://127.0.0.1:11434/api/show')
-              return Response.json({ details: { family: 'local' } });
-            if (String(url) !== 'http://127.0.0.1:11434/api/chat')
-              throw new Error('Unexpected network request');
-            return Response.json({
-              done: true,
-              message: { role: 'assistant', content: 'Local amended message' },
-            });
-          };
-        },
-        { executable, key },
-      );
-      const page = await instance.firstWindow();
-      await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
-      return { instance, page };
+      const { app, page } = await start(join(f.root, 'profile'));
+      await app.desktop.scriptDialogs([
+        { kind: 'open', titleIncludes: 'executable', answer: { paths: [executable] } },
+        { kind: 'open', answer: { paths: [key] } },
+      ]);
+      const http = await fakeHttp(app, ({ url }) => {
+        if (url.href === 'http://127.0.0.1:11434/api/tags')
+          return Response.json({ models: [{ name: 'local-test' }] });
+        if (url.href === 'http://127.0.0.1:11434/api/show')
+          return Response.json({ details: { family: 'local' } });
+        if (url.href !== 'http://127.0.0.1:11434/api/chat') throw new Error('Unexpected network request');
+        return Response.json({
+          done: true,
+          message: { role: 'assistant', content: 'Local amended message' },
+        });
+      });
+      return { instance: app, page, http };
     };
     let launched = await launch();
     app = launched.instance;
@@ -93,16 +72,9 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
     await generated.getByRole('button', { name: 'Preview material' }).click();
     await expect(generated.getByLabel('Material to send')).toContainText('+initial committed content');
     await expect(generated).toContainText('index against empty tree');
-    expect(
-      await app.evaluate(
-        () =>
-          (
-            globalThis as unknown as {
-              requests: { url: string; method: string; body: string | null }[];
-            }
-          ).requests,
-      ),
-    ).toEqual([{ url: 'http://127.0.0.1:11434/api/tags', method: 'GET', body: null }]);
+    expect(launched.http.requests).toEqual([
+      { url: 'http://127.0.0.1:11434/api/tags', method: 'GET', body: null },
+    ]);
     await generated.getByText('Instructions sent to Ollama').click();
     await expect(generated).toContainText('Use a short imperative subject.');
     await generated.getByRole('checkbox', { name: /I reviewed this material/u }).check();
@@ -129,9 +101,7 @@ test('P13 saved prompts, local generation, root amend and installed agent adapte
       'Use a short imperative subject.',
     );
     await expect(settings.getByLabel('Code review request')).toHaveValue('Focus on concurrency errors.');
-    expect(await app.evaluate(() => (globalThis as unknown as { requests: string[] }).requests.length)).toBe(
-      0,
-    );
+    expect(launched.http.requests).toHaveLength(0);
     await settings.getByRole('button', { name: 'Provider', exact: true }).click();
     for (const [provider, label] of [
       ['claude', 'Claude Code'],

@@ -1,15 +1,14 @@
-// The part of tests/e2e/windows-native.test.ts that says something on Linux: the window controls, a
-// commit in a repository with Windows line endings under a path with spaces and an accent, the
-// restart on the same profile, and a credential store that works. What only Windows can show is
-// lost until there is a driver for WebView2: its window states, its credential store and Git for
-// Windows. The driver here is WebKitWebDriver, so there is nothing to skip on other systems.
+// The window controls, a commit in a repository with Windows line endings under a path with spaces and
+// an accent, the restart on the same profile, and a credential store that works. What only Windows can
+// show has no test until there is a driver for WebView2: its window states, its credential store and
+// Git for Windows.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GitRunner } from '../../helpers/git';
-import { expect, test } from '../support';
-import type { Application } from '../support';
-import { openTrustedFixture } from '../trusted-fixture';
+import { GitRunner } from '../helpers/git';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { openTrustedFixture } from './trusted-fixture';
 import { start } from './fixture';
 
 test('window controls, CRLF commit, profile restart and credential encryption', async () => {

@@ -1,7 +1,7 @@
 /**
  * The parts of the installed Playwright that the Tauri page layer runs instead of imitating.
  *
- * Selectors have to mean under WebKitGTK exactly what they mean in the Electron run: which element
+ * Selectors have to mean under WebKitGTK exactly what they mean to Playwright: which element
  * has the role `button`, what its accessible name is, what "visible" and "enabled" are, what text an
  * assertion compares. Playwright decides all of that in one script it injects into the page. This
  * module takes that script from the installed `playwright-core` at run time (nothing of it is copied
@@ -26,7 +26,7 @@ function unsupported(detail: string): Error {
     `tests/e2e/support uses internals of playwright-core ${verifiedPlaywrightVersion}: ${detail}\n` +
       'After changing the Playwright version, check tests/e2e/support/playwright-internals.ts against ' +
       'the new lib/coreBundle.js (the injected script marker, its constructor options and the `iso` ' +
-      'exports), run the conformance tests (tests/e2e/driver-conformance.test.ts) on both targets, ' +
+      'exports), run the conformance tests (tests/e2e/driver-conformance.test.ts), ' +
       'and then update `verifiedPlaywrightVersion`.',
   );
 }

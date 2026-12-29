@@ -1,27 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { backendLfsFixture } from '../helpers/backend-lfs-fixture';
-import { hasGitLfs } from '../helpers/lfs-fixture';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { hasGitLfs, lfsFixture } from '../helpers/lfs-fixture';
 import { openTrustedFixture } from './trusted-fixture';
 
 test('P10 LFS management, historical download, tracking and lock ownership through the desktop', async () => {
   test.skip(!hasGitLfs(), 'Install Git LFS to exercise the real transfer fixture.');
-  const f = await backendLfsFixture();
+  const f = await lfsFixture();
   f.setAnonymous(true);
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
-    const env = Object.fromEntries(
-      Object.entries(f.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(f.root, 'profile'), env: f.env });
     const page = await app.firstWindow();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -37,9 +27,7 @@ test('P10 LFS management, historical download, tracking and lock ownership throu
     expect(f.requests).toEqual([]);
     await page.screenshot({ path: test.info().outputPath('p10-lfs-missing-light.png') });
     const saved = join(f.root, 'downloaded.bin');
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-    }, saved);
+    await app.desktop.scriptDialogs([{ kind: 'save', answer: { path: saved } }]);
     await card.getByRole('button', { name: 'LFS payload options' }).click();
     await page.getByRole('menuitem', { name: 'Save As…', exact: true }).click();
     await expect(card).toContainText('Saved 32,768 bytes');
@@ -51,9 +39,9 @@ test('P10 LFS management, historical download, tracking and lock ownership throu
     await page.getByRole('menuitem', { name: 'Manage Git LFS…', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Git LFS', exact: true });
     await expect(dialog.getByRole('combobox', { name: 'LFS remote' })).toHaveValue('origin');
-    const context = await f.service.getLfsContext(1, f.repository.id);
+    const supportsRefetch = /--refetch\b/u.test(await f.git('lfs', 'fetch', '-h'));
     const refetch = dialog.getByRole('checkbox', { name: 'Download again, replacing cached LFS objects' });
-    if (context.supportsRefetch) await expect(refetch).toBeEnabled();
+    if (supportsRefetch) await expect(refetch).toBeEnabled();
     else await expect(refetch).toBeDisabled();
     await dialog.getByRole('tab', { name: 'Tracking', exact: true }).click();
     await expect(dialog).toContainText('*.bin');
@@ -87,7 +75,7 @@ test('P10 LFS management, historical download, tracking and lock ownership throu
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'dark';
     });
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(880, 600));
+    await app.control.send('window.set-bounds', { width: 880, height: 600 });
     await page.screenshot({ path: test.info().outputPath('p10-lfs-other-dark-small.png') });
     lock.owner.name = 'alice';
     await dialog.getByRole('button', { name: 'Refresh locks', exact: true }).click();

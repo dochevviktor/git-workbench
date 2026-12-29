@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F24 identifies a historical LFS pointer and saves its local payload without changing Git', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-lfs-e2e-'));
@@ -17,7 +17,7 @@ test('F24 identifies a historical LFS pointer and saves its local payload withou
   const payload = Buffer.alloc(32_768, 0x37);
   const sha256 = createHash('sha256').update(payload).digest('hex');
   const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${sha256}\nsize ${payload.byteLength}\n`;
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await git.run(['init', '--quiet', '--initial-branch=main'], { cwd: repositoryPath });
     await writeFile(join(repositoryPath, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
@@ -48,17 +48,7 @@ test('F24 identifies a historical LFS pointer and saves its local payload withou
     await writeFile(join(objectDirectory, sha256), payload);
     const head = (await git.run(['rev-parse', 'HEAD'], { cwd: repositoryPath })).stdout.trim();
 
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    application = await launch({ profile });
     const page = await application.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, repositoryPath);
@@ -70,9 +60,7 @@ test('F24 identifies a historical LFS pointer and saves its local payload withou
     await expect(page.getByTestId('lfs-file-card')).toContainText('32.0 KB (32,768 B)');
     await expect(page.getByRole('button', { name: 'LFS payload options' })).toBeVisible();
 
-    await application.evaluate(({ dialog }, path) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
-    }, destination);
+    await application.desktop.scriptDialogs([{ kind: 'save', answer: { path: destination } }]);
     const openRepositories = await page.evaluate(() => window.desktop!.repository.listOpen());
     expect(openRepositories).toMatchObject({ ok: true });
     if (!openRepositories.ok || !openRepositories.value[0])

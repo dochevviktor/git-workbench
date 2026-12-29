@@ -2,8 +2,10 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import type { Page } from '@playwright/test';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 async function commit(git: GitRunner, cwd: string, path: string, contents: string, message: string) {
   await writeFile(join(cwd, path), contents, 'utf8');
@@ -11,10 +13,7 @@ async function commit(git: GitRunner, cwd: string, path: string, contents: strin
   await git.run(['commit', '--quiet', '-m', message], { cwd });
 }
 
-async function waitForOperation(
-  page: Awaited<ReturnType<Awaited<ReturnType<typeof electron.launch>>['firstWindow']>>,
-  operationId: string,
-) {
+async function waitForOperation(page: Page, operationId: string) {
   await expect
     .poll(async () => {
       const result = await page.evaluate(() => window.desktop!.repository.listOperations());
@@ -34,7 +33,7 @@ test('F25 initializes and completes feature, release, and hotfix workflows', asy
   const repository = join(root, 'repository');
   const profile = join(root, 'profile');
   const git = new GitRunner();
-  let application: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(repository);
     await git.run(['init', '--quiet', '--initial-branch=main'], { cwd: repository });
@@ -42,17 +41,7 @@ test('F25 initializes and completes feature, release, and hotfix workflows', asy
     await git.run(['config', 'user.email', 'f25@example.test'], { cwd: repository });
     await commit(git, repository, 'README.md', 'baseline\n', 'baseline');
 
-    const environment = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    environment.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment,
-    });
+    application = await launch({ profile });
     const page = await application.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, repository);

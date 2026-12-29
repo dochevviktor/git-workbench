@@ -1,14 +1,13 @@
 /**
- * Runs the end-to-end tests that drive the Tauri build, headless:
+ * Runs the end-to-end tests against a test build of the application, headless:
  *
- *   npm run test:e2e:tauri [-- [--no-build] <Playwright arguments>]
+ *   npm run test:e2e [-- [--no-build] <Playwright arguments>]
  *
- * 1. builds the renderer for Tauri (`npm run build:renderer`, into out/tauri);
+ * 1. builds the renderer (`npm run build:renderer`, into out/tauri);
  * 2. builds the application in production mode with the `e2e` feature of the shell, into
  *    src-tauri/target/e2e, apart from the builds that are shipped;
  * 3. checks that the binary is that test build;
- * 4. runs Playwright with GW_E2E_TARGET=tauri: the files of tests/e2e/tauri and the driver's own
- *    conformance test, one line per test.
+ * 4. runs Playwright on tests/e2e, one line per test.
  *
  * Nothing opens on the desktop of this session: every application runs on a private headless
  * compositor with its own session bus (tests/e2e/support/headless-desktop.ts). A failed test keeps
@@ -54,7 +53,7 @@ const playwrightArguments = given.filter((argument) => argument !== '--no-build'
 
 if (process.platform !== 'linux') {
   console.error(
-    'The Tauri end-to-end driver is implemented for Linux (WebKitGTK through WebKitWebDriver). ' +
+    'The end-to-end driver is implemented for Linux (WebKitGTK through WebKitWebDriver). ' +
       'See tests/e2e/support/webdriver.ts for the seam of the other systems.',
   );
   process.exit(1);
@@ -67,7 +66,7 @@ if (!existsSync(webKitWebDriver)) {
 }
 
 if (build) {
-  step('Renderer for Tauri', 'npm', ['run', 'build:renderer']);
+  step('Renderer', 'npm', ['run', 'build:renderer']);
   // From inside the repository, so that its cargo configuration applies.
   step(
     'Application with the end-to-end control channel',
@@ -98,8 +97,8 @@ const lfs = process.env.GW_TEST_GIT_LFS_DIR;
 const searchPath = lfs ? { PATH: [lfs, process.env.PATH].filter(Boolean).join(delimiter) } : {};
 
 step(
-  'End-to-end tests against the Tauri build',
+  'End-to-end tests',
   process.execPath,
   [join(repository, 'node_modules/@playwright/test/cli.js'), 'test', ...playwrightArguments],
-  { env: { ...process.env, ...searchPath, GW_E2E_TARGET: 'tauri', GW_E2E_TAURI_BINARY: binary } },
+  { env: { ...process.env, ...searchPath, GW_E2E_TAURI_BINARY: binary } },
 );

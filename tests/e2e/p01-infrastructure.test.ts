@@ -1,14 +1,15 @@
 import { processState } from '../platform';
 import { access, readFile, copyFile, chmod, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
 import { operationFixture } from '../operation-fixture';
+import { expect, test } from './support';
+import type { Application } from './support';
 import { openTrustedFixture } from './trusted-fixture';
+import { start } from './fixture';
 
 test('P01 repeated quit drains a running Git hook before exiting', async () => {
   const f = await operationFixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     const marker = join(f.root, 'hook-pid');
     const hook = join(f.cwd, '.git', 'hooks', 'pre-commit');
@@ -17,25 +18,9 @@ test('P01 repeated quit drains a running Git hook before exiting', async () => {
     await writeFile(join(f.cwd, 'pending.txt'), 'pending\n');
     await f.run('add', '--', 'pending.txt');
     const before = await f.run('rev-parse', 'HEAD');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    env.GIT_WORKBENCH_FIXTURE_WAIT_MARKER = marker;
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: [
-        '.',
-        `--user-data-dir=${join(f.root, 'quit-profile')}`,
-        '--ozone-platform=headless',
-        '--disable-gpu',
-      ],
-      env,
-    });
-    const page = await app.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
+    const started = await start(join(f.root, 'quit-profile'), { GIT_WORKBENCH_FIXTURE_WAIT_MARKER: marker });
+    app = started.app;
+    const page = started.page;
     const opened = await page.evaluate(openTrustedFixture, f.cwd);
     if (!opened.ok) throw new Error(opened.error.message);
     const accepted = await page.evaluate(async (id) => {
@@ -60,12 +45,11 @@ test('P01 repeated quit drains a running Git hook before exiting', async () => {
       )
       .toBe(true);
     const pid = Number(await readFile(marker, 'utf8'));
-    const exited = new Promise<void>((resolve) => app!.process().once('exit', () => resolve()));
-    await app.evaluate(({ app }) => {
-      app.quit();
-      app.quit();
-    });
-    await exited;
+    // Two requests to quit, one behind the other. The second may find the connection gone.
+    const control = app.control;
+    await Promise.all([control.send('app.quit'), control.send('app.quit').catch(() => undefined)]);
+    await app.tauri.waitForExit();
+    await app.close();
     app = undefined;
     await expect.poll(() => processState(pid)).toMatch(/^(?:Z|gone)$/u);
     expect(await f.run('rev-parse', 'HEAD')).toBe(before);
@@ -78,23 +62,11 @@ test('P01 repeated quit drains a running Git hook before exiting', async () => {
 
 test('P01 trust, queryable cancellation and Fork Activity layout', async () => {
   const f = await operationFixture();
-  let app: ElectronApplication | undefined;
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+  let app: Application | undefined;
+  const launch = async () => (await start(join(f.root, 'profile'))).app;
   try {
     app = await launch();
     let page = await app.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate((path) => window.desktop!.repository.open({ path }), f.cwd);
     if (!opened.ok) throw new Error(opened.error.message);
     const id = opened.value.id;
@@ -103,7 +75,7 @@ test('P01 trust, queryable cancellation and Fork Activity layout', async () => {
     await page.getByRole('button', { name: 'Trust Repository…', exact: true }).click();
     const trust = page.getByRole('dialog', { name: 'Trust Repository', exact: true });
     await expect(trust).toContainText('Git hooks, filters, credential helpers');
-    await page.screenshot({ path: 'test-results/p01-trust-light.png' });
+    await page.screenshot({ path: test.info().outputPath('p01-trust-light.png') });
     await trust.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(
       await page.evaluate(
@@ -157,9 +129,9 @@ test('P01 trust, queryable cancellation and Fork Activity layout', async () => {
     await expect(activity).toBeVisible();
     await expect(page.getByTestId('activity-output')).toContainText('Waiting for cancellation.');
     await page.setViewportSize({ width: 1280, height: 820 });
-    await page.screenshot({ path: 'test-results/p01-activity-light.png' });
+    await page.screenshot({ path: test.info().outputPath('p01-activity-light.png') });
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.screenshot({ path: 'test-results/p01-activity-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('p01-activity-dark.png') });
     await page.getByRole('tab', { name: 'All', exact: true }).focus();
     await page.keyboard.press('ArrowRight');
     await expect(page.getByRole('tab', { name: 'User', exact: true })).toHaveAttribute(
@@ -177,7 +149,7 @@ test('P01 trust, queryable cancellation and Fork Activity layout', async () => {
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(880);
       expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(600);
     }).toPass({ timeout: 5000 });
-    await page.screenshot({ path: 'test-results/p01-activity-narrow.png' });
+    await page.screenshot({ path: test.info().outputPath('p01-activity-narrow.png') });
     await page.keyboard.press('Escape');
     await expect(activity).toHaveCount(0);
     await page.reload();
@@ -193,7 +165,7 @@ test('P01 trust, queryable cancellation and Fork Activity layout', async () => {
     await expect(activity.getByTestId('activity-row')).toContainText('Cancelled');
     const pid = Number(await readFile(marker, 'utf8'));
     await expect.poll(() => processState(pid)).toMatch(/^(?:Z|gone)$/u);
-    await page.screenshot({ path: 'test-results/p01-activity-cancelled.png' });
+    await page.screenshot({ path: test.info().outputPath('p01-activity-cancelled.png') });
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Repository settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'Repository Settings', exact: true });

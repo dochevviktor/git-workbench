@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
-import { auditFixture } from './p14-fixture';
+import { expect, test } from './support';
+import { auditFixture } from './fixture';
 import { installIpcGate } from './ipc-gate';
 
 for (const route of ['pointer', 'keyboard', 'dismissed', 'replaced'] as const) {

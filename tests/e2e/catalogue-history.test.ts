@@ -1,10 +1,11 @@
-import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { GitRunner } from '../helpers/git';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { openTrustedFixture } from './trusted-fixture';
+import { start } from './fixture';
 
 test('catalogue history navigation, search scopes, highlights and session state preserve Git checkout', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'git-workbench-catalogue-history-'));
@@ -13,7 +14,7 @@ test('catalogue history navigation, search scopes, highlights and session state 
   const captures = process.env.HISTORY_CAPTURE_DIRECTORY ?? 'test-results';
   await mkdir(captures, { recursive: true });
   const git = new GitRunner();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await git.run(['init', '--quiet', '--initial-branch=main'], { cwd: directory });
     const commands: string[] = [];
@@ -34,19 +35,9 @@ test('catalogue history navigation, search scopes, highlights and session state 
     const root = (
       await git.run(['rev-parse', 'refs/heads/milestone/root'], { cwd: directory })
     ).stdout.trim();
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    const page = await application.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
+    const started = await start(profile);
+    application = started.app;
+    const page = started.page;
     const opened = await page.evaluate(openTrustedFixture, directory);
     expect(opened.ok).toBe(true);
     await page.reload();
@@ -62,9 +53,7 @@ test('catalogue history navigation, search scopes, highlights and session state 
     await page.getByTestId('revision-tree-entry').filter({ hasText: 'note[1].txt' }).click();
     await expect(page.getByTestId('revision-blob')).toContainText('needle[1] 1');
     await git.run(['clone', '--quiet', '--local', directory, second], { cwd: profile });
-    await application.evaluate(({ dialog }, path) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-    }, second);
+    await application.desktop.scriptDialogs([{ kind: 'open', answer: { paths: [second] } }]);
     await page.getByRole('menubar').getByRole('menuitem', { name: 'File', exact: true }).click();
     await page.getByRole('menuitem', { name: /^Open Repository…/u }).click();
     await expect(page.getByRole('tab', { name: new RegExp(basename(second), 'u') })).toBeVisible();

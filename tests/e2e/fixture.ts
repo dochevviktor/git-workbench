@@ -2,10 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { GitRunner } from '../../helpers/git';
-import { expect, launch } from '../support';
-import type { Application, LaunchOptions } from '../support';
-import { openTrustedFixture } from '../trusted-fixture';
+import { GitRunner } from '../helpers/git';
+import { expect, launch } from './support';
+import type { Application, LaunchOptions } from './support';
+import { openTrustedFixture } from './trusted-fixture';
 
 /** The application on a profile directory, waited for until its window talks to the backend. */
 export async function start(
@@ -25,7 +25,7 @@ export async function start(
  */
 export const lastOpened = (app: Application) => async () => (await app.desktop.opened()).at(-1)?.target;
 
-/** The counterpart of `tests/e2e/p14-fixture.ts`: a two-commit repository and the application on it. */
+/** A two-commit repository and the application on it. */
 export async function auditFixture() {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-p14-'));
   const repo = join(root, 'Café audit');

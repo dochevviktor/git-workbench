@@ -1,20 +1,15 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
 import { chooseCommand } from './choose-command';
-import { launchOptions } from './launch-options';
 
 test('toolbar commands retain accessible names and open settings at compact widths', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'workbench-toolbar-'));
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    app = await electron.launch(launchOptions(profile, { ...env, ELECTRON_RENDERER_URL: '' }));
+    app = await launch({ profile });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     await page.evaluate(async () => {

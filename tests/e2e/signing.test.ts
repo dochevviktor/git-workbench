@@ -1,28 +1,19 @@
 import { openTrustedFixture } from './trusted-fixture';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
 import { signingFixture } from '../signing-fixture';
 import { testPlatform } from '../platform';
 
-test('F28 signing key, signed commit, verification and signed tag through Electron', async () => {
+test('F28 signing key, signed commit, verification and signed tag through the desktop', async () => {
   test.skip(!testPlatform.gpg, 'Requires installed GPG and gpgconf.');
   const f = await signingFixture();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await writeFile(join(f.cwd, 'file.txt'), 'signed content\n');
     await f.run('add', '.');
-    const env = Object.fromEntries(
-      Object.entries(f.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(f.root, 'profile'), env: f.env });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, f.cwd);
@@ -48,14 +39,14 @@ test('F28 signing key, signed commit, verification and signed tag through Electr
       .getByRole('dialog', { name: 'Commit signing', exact: true })
       .getByRole('button', { name: 'Done', exact: true })
       .click();
-    await composer.getByTestId('commit-subject').fill('Signed from Electron');
+    await composer.getByTestId('commit-subject').fill('Signed from the desktop');
     await page.screenshot({ path: test.info().outputPath('f28-composer.png') });
     await composer.getByTestId('commit-submit').click();
     await expect(composer.getByTestId('commit-subject')).toHaveValue('');
     await f.run('verify-commit', 'HEAD');
     await composer.getByTestId('commit-amend').check();
-    await expect(composer.getByTestId('commit-subject')).toHaveValue('Signed from Electron');
-    await composer.getByTestId('commit-subject').fill('Signed amend from Electron');
+    await expect(composer.getByTestId('commit-subject')).toHaveValue('Signed from the desktop');
+    await composer.getByTestId('commit-subject').fill('Signed amend from the desktop');
     await composer.getByTestId('commit-submit').click();
     await expect(composer.getByTestId('commit-subject')).toHaveValue('');
     await f.run('verify-commit', 'HEAD');

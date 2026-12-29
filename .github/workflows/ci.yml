@@ -27,21 +27,17 @@ env:
   GIT_WORKBENCH_LINUX_ONLY: ${{ inputs.linux_only == true }}
 
 jobs:
-  # The npm checks, and the end-to-end suite of the Electron application it was written for.
+  # The npm checks: types, style, and the unit tests of the renderer, the contract and the scripts.
   validate:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
       CI_REPORT_DIR: test-results/ci
-      # Scale fixtures join the existing suites only for an explicitly requested Linux run.
-      DIFF_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
-      HISTORY_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
-      P03_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
-      P14_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
+      # The scale fixture joins the suite only for an explicitly requested Linux run.
       RENDERER_BENCHMARK: ${{ matrix.os == 'ubuntu-latest' && inputs.performance == true && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
@@ -60,24 +56,6 @@ jobs:
         id: check
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run ci:step -- check
-      - name: Build Electron application
-        id: build
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        # `check` owns type validation. Keep collecting build/desktop diagnostics after a failed
-        # check; a failed job here prevents a release.
-        run: npm run ci:step -- build
-      - name: Configure Linux sandbox helper
-        id: sandbox
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build.outcome == 'success' }}
-        run: npm run ci:step -- sandbox
-      - name: Check Linux desktop workflows
-        id: desktop
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.sandbox.outcome == 'success' }}
-        run: npm run ci:step -- desktop
-      - name: Check native desktop smoke
-        id: native-smoke
-        if: ${{ !cancelled() && runner.os != 'Linux' && steps.build.outcome == 'success' }}
-        run: npm run ci:step -- native-smoke
       - name: Summarize validation results
         if: always()
         env:
@@ -88,6 +66,67 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: validation-${{ matrix.os }}-${{ github.run_attempt }}
+          path: test-results/ci/
+          retention-days: 14
+          if-no-files-found: warn
+
+  # The end-to-end suite, against a test build of the application on a private headless desktop.
+  desktop:
+    name: Desktop workflows (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CI_REPORT_DIR: test-results/ci
+      P03_BENCHMARK: ${{ inputs.performance == true && '1' || '0' }}
+      P14_BENCHMARK: ${{ inputs.performance == true && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libgtk-3-dev \
+            dbus mutter webkit2gtk-driver git-lfs gnupg
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Cache Cargo downloads and build output
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: cargo-e2e-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: cargo-e2e-${{ runner.os }}-
+      - name: Install dependencies
+        id: install
+        run: npm run ci:step -- install
+      # The test build runs from the build directory, which no AppArmor profile covers. This lifts
+      # Ubuntu's restriction of WebKitGTK's sandbox on the disposable runner only; the package job
+      # starts the installed application with the restriction in force.
+      - name: Check desktop workflows
+        id: desktop
+        env:
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npm run ci:step -- desktop
+      - name: Summarize results
+        if: always()
+        env:
+          CI_STEP_OUTCOMES: ${{ toJSON(steps) }}
+        run: node scripts/ci-report.ts
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ github.run_attempt }}
           path: |
             test-results/ci/
             test-results/desktop/
@@ -317,7 +356,7 @@ jobs:
 
   release-assets:
     name: Assemble installers and verify Arch recipe
-    needs: [validate, backend, package, other-platforms]
+    needs: [validate, desktop, backend, package, other-platforms]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:

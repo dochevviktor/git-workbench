@@ -559,7 +559,7 @@ export class TauriPage {
   }
 
   /**
-   * Resizes the window so that its content area has this size. Playwright under Electron emulates
+   * Resizes the window so that its content area has this size. Playwright emulates
    * a viewport without touching the window; here the window itself changes. Its minimum size does
    * not count, as it did not for the emulated viewport: to test the minimum, use
    * `window.set-bounds` of the control channel.

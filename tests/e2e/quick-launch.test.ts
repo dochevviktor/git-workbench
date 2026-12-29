@@ -2,14 +2,16 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { start } from './fixture';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F31 Quick Launch command, parameter, confirmation, checkout and historical file lookup', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-f31-'));
   const repository = join(root, 'repository');
   const git = new GitRunner();
-  let application: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(join(repository, 'docs'), { recursive: true });
     await git.run(['init', '--quiet', '--initial-branch=main'], { cwd: repository });
@@ -28,19 +30,9 @@ test('F31 Quick Launch command, parameter, confirmation, checkout and historical
     await git.run(['add', '.'], { cwd: repository });
     await git.run(['commit', '--quiet', '-m', 'main work'], { cwd: repository });
     const before = (await git.run(['rev-parse', 'HEAD'], { cwd: repository })).stdout.trim();
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    const page = await application.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
+    const launched = await start(join(root, 'profile'));
+    application = launched.app;
+    const { page } = launched;
     const launch = page.getByRole('dialog', { name: 'Quick Launch', exact: true });
     const search = () => launch.getByRole('combobox');
     await page.keyboard.press('ControlOrMeta+p');
@@ -70,15 +62,15 @@ test('F31 Quick Launch command, parameter, confirmation, checkout and historical
     );
     await search().press('ArrowUp');
     await expect(launch.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
-    await page.screenshot({ path: 'test-results/f31-commands.png' });
+    await page.screenshot({ path: test.info().outputPath('f31-commands.png') });
     await search().fill('rbse');
     await search().press('Enter');
     await expect(launch).toContainText('Branches and Tags');
     await search().fill('sidebar');
-    await page.screenshot({ path: 'test-results/f31-parameters.png' });
+    await page.screenshot({ path: test.info().outputPath('f31-parameters.png') });
     await search().press('Enter');
     await expect(page.getByRole('dialog', { name: 'Rebase Branch' })).toContainText('feature/sidebar');
-    await page.screenshot({ path: 'test-results/f31-rebase-dialog.png' });
+    await page.screenshot({ path: test.info().outputPath('f31-rebase-dialog.png') });
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect((await git.run(['rev-parse', 'HEAD'], { cwd: repository })).stdout.trim()).toBe(before);
     expect((await git.run(['status', '--porcelain'], { cwd: repository })).stdout).toBe('');
@@ -134,7 +126,7 @@ test('F31 Quick Launch command, parameter, confirmation, checkout and historical
     await search().press('Enter');
     await expect(launch.getByRole('option')).toHaveCount(2);
     await search().fill('cf日');
-    const childPromise = application.waitForEvent('window');
+    const childPromise = application.waitForWindow();
     await search().press('Enter');
     const child = await childPromise;
     await expect(child.getByText('Café 日本.md', { exact: false }).first()).toBeVisible();
@@ -153,7 +145,7 @@ test('F31 Quick Launch command, parameter, confirmation, checkout and historical
     await search().press('Enter');
     await expect(page.locator('.app')).toHaveAttribute('data-theme', 'dark');
     await page.keyboard.press('ControlOrMeta+p');
-    await page.screenshot({ path: 'test-results/f31-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('f31-dark.png') });
     await page.mouse.click(10, 150);
     await expect(launch).toHaveCount(0);
     await page.keyboard.press('ControlOrMeta+p');

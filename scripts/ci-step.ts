@@ -9,24 +9,10 @@ const commands: Record<string, string[]> = {
   check: ['run', 'check'],
   'rust-lint': ['run', 'lint:rust'],
   'rust-test': ['run', 'test:rust'],
-  // CI checks types in `check`. Local build/package retain their prerequisite checks; the workflow
-  // still requires every validation job for a release. The Electron bundle is for the desktop steps.
-  build: ['run', 'build:electron'],
+  // CI checks types in `check`. A local package run keeps that prerequisite; the workflow requires
+  // every job for a release.
   package: ['run', 'package:bundle'],
-  sandbox: ['scripts/ci-sandbox.ts'],
-  desktop: ['node_modules/playwright/cli.js', 'test'],
-  'native-smoke': [
-    'node_modules/playwright/cli.js',
-    'test',
-    'tests/e2e/desktop.test.ts',
-    'tests/e2e/toolbar-accessibility.test.ts',
-    'tests/e2e/history-menu-readiness.test.ts',
-    'tests/e2e/diff-action-refresh.test.ts',
-    'tests/e2e/reference-readiness.test.ts',
-    'tests/e2e/sandbox.test.ts',
-    'tests/e2e/window-lifecycle.test.ts',
-    'tests/e2e/windows-native.test.ts',
-  ],
+  desktop: ['run', 'test:e2e'],
   'package-smoke': ['run', 'test:package'],
 };
 const name = process.argv[2] ?? '';
@@ -38,15 +24,11 @@ await mkdir(directory, { recursive: true });
 const log = createWriteStream(join(directory, `${name}.log`));
 const startedAt = new Date().toISOString();
 const started = Date.now();
-const child = spawn(
-  process.execPath,
-  ['sandbox', 'desktop', 'native-smoke'].includes(name) ? args : [npm, ...args],
-  {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-    env: { ...process.env, CI_REPORT_DIR: directory, CI_REPORT_GROUP: name },
-  },
-);
+const child = spawn(process.execPath, [npm, ...args], {
+  stdio: ['ignore', 'pipe', 'pipe'],
+  windowsHide: true,
+  env: { ...process.env, CI_REPORT_DIR: directory, CI_REPORT_GROUP: name },
+});
 child.stdout.on('data', (data: Buffer) => {
   process.stdout.write(data);
   log.write(data);

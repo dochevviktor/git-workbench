@@ -1,8 +1,11 @@
+// A command that is not waited for does not count as running, so the one that has to be waited for and
+// cancelled here is waited for, and its window is closed by hand.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
 test('P12 workspaces own windows, tab colors and saved layouts; profile preferences propagate and restart', async () => {
@@ -10,7 +13,7 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
   const repo = join(root, 'Café project');
   const profile = join(root, 'profile');
   const git = new GitRunner();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await mkdir(repo);
     const run = async (...args: string[]) => (await git.run(args, { cwd: repo })).stdout.trim();
@@ -24,19 +27,8 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
     await run('commit', '-qam', 'Second');
     const head = await run('rev-parse', 'HEAD');
     const config = await readFile(join(repo, '.git/config'));
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    const launch = () =>
-      electron.launch({
-        chromiumSandbox: true,
-        args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-        env,
-      });
-    app = await launch();
+    const relaunch = () => launch({ profile });
+    app = await relaunch();
     let work = await app.firstWindow();
     await expect(work.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await work.evaluate(openTrustedFixture, repo)).ok).toBe(true);
@@ -59,8 +51,8 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
     await dialog.getByLabel('Workspace name').fill('Home');
     await dialog.getByRole('button', { name: 'Create', exact: true }).click();
     await dialog.getByRole('button', { name: 'Home', exact: true }).click();
-    await work.screenshot({ path: 'test-results/p12-workspaces-light.png' });
-    const next = app.waitForEvent('window');
+    await work.screenshot({ path: test.info().outputPath('p12-workspaces-light.png') });
+    const next = app.waitForWindow();
     await dialog.getByRole('button', { name: 'Open in New Window', exact: true }).click();
     const home = await next;
     await expect(home.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
@@ -88,14 +80,14 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
     await preferences.getByLabel('Author avatars').selectOption('hidden');
     await preferences.getByLabel('Disable syntax highlighting').check();
     await preferences.getByLabel('Sort commits').selectOption('date');
-    await home.screenshot({ path: 'test-results/p12-preferences-dark.png' });
+    await home.screenshot({ path: test.info().outputPath('p12-preferences-dark.png') });
     await expect(work.locator('.app')).toHaveAttribute('data-theme', 'dark');
     await expect(work.locator('.app')).toHaveAttribute('data-avatars', 'hidden');
     await preferences.getByRole('button', { name: 'Shortcuts', exact: true }).click();
     await preferences.getByLabel('Quick Launch shortcut', { exact: true }).press('ControlOrMeta+Alt+k');
     await preferences.getByLabel('New Tab shortcut', { exact: true }).press('ControlOrMeta+Alt+k');
     await expect(preferences.getByRole('alert')).toContainText('already assigned');
-    await home.screenshot({ path: 'test-results/p12-shortcuts-dark.png' });
+    await home.screenshot({ path: test.info().outputPath('p12-shortcuts-dark.png') });
     await preferences.getByRole('button', { name: 'Close', exact: true }).click();
     await home.keyboard.press('ControlOrMeta+Alt+k');
     await expect(home.getByRole('dialog', { name: 'Quick Launch', exact: true })).toBeVisible();
@@ -107,7 +99,7 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
     // Close one main owner while the same repository remains usable in the other window.
     await work.close();
     for (let cycle = 0; cycle < 3; cycle++) {
-      const opened = app.waitForEvent('window');
+      const opened = app.waitForWindow();
       expect(
         await home.evaluate(() => window.desktop!.workspace.open({ id: 'default', newWindow: true })),
       ).toMatchObject({ ok: true });
@@ -118,11 +110,9 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
         'aria-valuenow',
         '264',
       );
-      expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
+      expect((await app.desktop.windows()).length).toBe(2);
       await other.close();
-      await expect
-        .poll(() => app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length))
-        .toBe(1);
+      await expect.poll(async () => (await app!.desktop.windows()).length).toBe(1);
     }
     await home.bringToFront();
     await home.keyboard.press('ControlOrMeta+1');
@@ -133,10 +123,10 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
     expect(await preferences.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
       true,
     );
-    await home.screenshot({ path: 'test-results/p12-preferences-narrow.png' });
+    await home.screenshot({ path: test.info().outputPath('p12-preferences-narrow.png') });
     await home.keyboard.press('Escape');
     await app.close();
-    app = await launch();
+    app = await relaunch();
     work = await app.firstWindow();
     await expect(work.getByRole('button', { name: 'Home', exact: true })).toBeVisible();
     await expect(work.getByRole('tab', { name: /Café project/ })).toHaveAttribute('data-color', 'blue');
@@ -163,7 +153,7 @@ test('P12 workspaces own windows, tab colors and saved layouts; profile preferen
 test('P12 embedded editors, default historical diff shortcut, background cancellation and reviewed Commit and Push', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workbench-p12-tools-'));
   const cwd = join(root, 'repository');
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await mkdir(cwd);
     const git = new GitRunner();
@@ -182,17 +172,7 @@ test('P12 embedded editors, default historical diff shortcut, background cancell
     await run('remote', 'add', 'origin', remote);
     await run('push', '-u', 'origin', 'main');
     const before = await run('rev-parse', 'HEAD');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(root, 'profile') });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
@@ -216,16 +196,23 @@ test('P12 embedded editors, default historical diff shortcut, background cancell
     await tools.getByLabel('Use as default').check();
     await tools.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(tools.getByRole('button', { name: 'Exact Revision', exact: true })).toBeVisible();
-    await page.screenshot({ path: 'test-results/p12-integration-light.png' });
+    await page.screenshot({ path: test.info().outputPath('p12-integration-light.png') });
     await preferences.getByRole('button', { name: 'Custom Commands', exact: true }).click();
     const commands = preferences.getByRole('region', { name: 'Custom Commands', exact: true });
     await commands.getByRole('button', { name: 'Add', exact: true }).click();
     await commands.getByLabel('Name', { exact: true }).fill('Background task');
     await commands.getByLabel('Script', { exact: true }).fill("printf 'started\\n'; sleep 30");
+    await commands.getByLabel('Always Show Output').uncheck();
+    await commands.getByLabel('Enable this command').check();
+    await commands.getByRole('button', { name: 'Save', exact: true }).click();
+    // A command that is not waited for is on its own once it has started.
+    await commands.getByRole('button', { name: 'Add', exact: true }).click();
+    await commands.getByLabel('Name', { exact: true }).fill('Independent task');
+    await commands.getByLabel('Script', { exact: true }).fill("printf 'on its own' > ../independent.txt");
     await commands.getByLabel('Wait for Exit').uncheck();
     await commands.getByLabel('Always Show Output').uncheck();
     await commands.getByLabel('Enable this command').check();
-    await page.screenshot({ path: 'test-results/p12-commands-light.png' });
+    await page.screenshot({ path: test.info().outputPath('p12-commands-light.png') });
     await commands.getByRole('button', { name: 'Save', exact: true }).click();
     await preferences.getByRole('button', { name: 'General', exact: true }).click();
     await preferences.getByRole('button', { name: 'Close', exact: true }).click();
@@ -247,13 +234,30 @@ test('P12 embedded editors, default historical diff shortcut, background cancell
     await expect(viewer.getByRole('status')).toHaveText('Command completed.');
     await expect(viewer.locator('.external-tool-output')).toContainText('other historical content');
     await viewer.getByRole('button', { name: 'Close', exact: true }).click();
-    await page.keyboard.press('ControlOrMeta+p');
     const quick = page.getByRole('dialog', { name: 'Quick Launch', exact: true });
-    await quick.getByRole('combobox').fill('Background task');
-    await quick.getByRole('combobox').press('Enter');
-    const command = page.getByRole('dialog', { name: 'Background task', exact: true });
-    await command.getByRole('button', { name: 'Review Command', exact: true }).click();
-    await command.getByRole('button', { name: 'Run Command', exact: true }).click();
+    const runCommand = async (name: string) => {
+      await page.keyboard.press('ControlOrMeta+p');
+      await quick.getByRole('combobox').fill(name);
+      await quick.getByRole('combobox').press('Enter');
+      const dialog = page.getByRole('dialog', { name, exact: true });
+      await dialog.getByRole('button', { name: 'Review Command', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Run Command', exact: true }).click();
+      return dialog;
+    };
+    const customCommands = async () => {
+      const result = await page.evaluate(() => window.desktop!.repository.listOperations());
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value
+        .filter((operation) => operation.kind === 'custom-command')
+        .map(({ status, message }) => ({ status, message }));
+    };
+    await expect(await runCommand('Independent task')).toHaveCount(0);
+    await expect.poll(customCommands).toEqual([{ status: 'succeeded', message: 'Started.' }]);
+    await expect
+      .poll(() => readFile(join(root, 'independent.txt'), 'utf8').catch(() => ''))
+      .toBe('on its own');
+    const command = await runCommand('Background task');
+    await command.getByRole('button', { name: 'Close (keep running)', exact: true }).click();
     await expect(command).toHaveCount(0);
     await page.getByTestId('toolbar-workspace').click();
     await page.getByRole('menuitem', { name: 'Configure Workspaces…', exact: true }).click();
@@ -263,7 +267,7 @@ test('P12 embedded editors, default historical diff shortcut, background cancell
     await workspaces.getByRole('button', { name: 'Create', exact: true }).click();
     await workspaces.getByRole('button', { name: 'Switch Workspace', exact: true }).click();
     await expect(workspaces.getByRole('alert')).toContainText('Wait for running operations');
-    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    expect((await app.desktop.windows()).length).toBe(1);
     await workspaces.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByTestId('toolbar-activity').click();
     await page
@@ -271,11 +275,8 @@ test('P12 embedded editors, default historical diff shortcut, background cancell
       .getByRole('button', { name: 'Cancel Custom command', exact: true })
       .click();
     await expect
-      .poll(async () => {
-        const result = await page.evaluate(() => window.desktop!.repository.listOperations());
-        return result.ok && result.value.find((operation) => operation.kind === 'custom-command')?.status;
-      })
-      .toBe('cancelled');
+      .poll(async () => (await customCommands()).map(({ status }) => status).sort())
+      .toEqual(['cancelled', 'succeeded']);
     await page.keyboard.press('Escape');
     await writeFile(join(cwd, 'value.txt'), 'three\n');
     await run('add', '.');

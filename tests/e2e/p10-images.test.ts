@@ -2,8 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { start } from './fixture';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 import { bmpFixture, gifFixture, pngFixture, svgFixture, tgaFixture } from '../helpers/image-fixture';
 import { openTrustedFixture } from './trusted-fixture';
 import { lfsPointer } from '../helpers/lfs-fixture';
@@ -14,7 +16,7 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
   await mkdir(cwd);
   const git = new GitRunner();
   const run = (args: string[]) => git.run(args, { cwd });
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await run(['init', '-q', '-b', 'main']);
     await run(['config', 'user.name', 'Images']);
@@ -43,25 +45,15 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
         '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><image href="https://example.invalid/never"/><script>window.P10_LEAK=true</script></svg>',
       ),
     );
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    const page = await app.firstWindow();
+    const launched = await start(join(root, 'profile'));
+    app = launched.app;
+    const { page } = launched;
     const errors: string[] = [],
       requests: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('request', (request) => {
       if (request.url().startsWith('https:')) requests.push(request.url());
     });
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const webp = await page.evaluate(async (png) => {
       const image = new Image();
       image.src = `data:image/png;base64,${png}`;
@@ -72,7 +64,10 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
       canvas.getContext('2d')!.drawImage(image, 0, 0);
       return canvas.toDataURL('image/webp', 1).split(',')[1]!;
     }, pngFixture().toString('base64'));
-    await writeFile(join(cwd, 'photo.webp'), Buffer.from(webp, 'base64'));
+    const photo = Buffer.from(webp, 'base64');
+    // A web view that cannot encode WebP answers with a PNG instead.
+    expect(photo.subarray(8, 12).toString('latin1')).toBe('WEBP');
+    await writeFile(join(cwd, 'photo.webp'), photo);
     const status = (await run(['status', '--porcelain=v2'])).stdout;
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
     await page.reload();
@@ -92,7 +87,7 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
     await viewer.getByRole('button', { name: 'Pixel', exact: true }).click();
     await expect(viewer).toContainText('changed pixels');
     await viewer.getByRole('combobox', { name: 'Image zoom' }).selectOption('4');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(880, 600));
+    await app.control.send('window.set-bounds', { width: 880, height: 600 });
     const viewport = viewer.getByLabel('Image viewport');
     await expect.poll(() => viewport.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
     const viewportBounds = await viewport.boundingBox();
@@ -103,7 +98,7 @@ test('P10 sandboxed formats, SVG source, zoom and inert failures', async () => {
     await page.mouse.up();
     expect(await viewport.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
     await page.screenshot({ path: test.info().outputPath('p10-svg-pixel-zoom-light.png') });
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1280, 820));
+    await app.control.send('window.set-bounds', { width: 1280, height: 820 });
     await page.getByRole('button', { name: 'Show source diff', exact: true }).click();
     await expect(page.getByTestId('diff-viewer')).toContainText('Show image comparison');
     await page.getByRole('button', { name: 'Show image comparison', exact: true }).click();

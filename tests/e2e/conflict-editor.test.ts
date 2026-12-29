@@ -2,26 +2,16 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
-
-function environment(): Record<string, string> {
-  const result = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  result.ELECTRON_RENDERER_URL = '';
-  return result;
-}
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F17 opens the two-input conflict helper, stages the result, and commits the merge', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-conflict-ui-'));
   const cwd = join(root, 'work');
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(cwd);
     await run('init', '--quiet', '--initial-branch=main');
@@ -39,11 +29,7 @@ test('F17 opens the two-input conflict helper, stages the result, and commits th
     await run('commit', '--quiet', '-am', 'main');
     const before = await run('rev-parse', 'HEAD');
 
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await application.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);

@@ -1,17 +1,17 @@
 import { openTrustedFixture } from './trusted-fixture';
-import { launchOptions } from './launch-options';
 import { chooseCommand } from './choose-command';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F33 settings, historical diff, terminal, merge review, removal and restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workbench-f33-e2e-'));
   const cwd = join(root, "Café ' repository");
   const profile = join(root, 'profile');
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await mkdir(cwd);
     const git = new GitRunner();
@@ -30,17 +30,9 @@ test('F33 settings, historical diff, terminal, merge review, removal and restart
     await run('commit', '-qam', 'Latest');
     const before = await run('show-ref');
     const index = await run('write-tree');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    const launch = () => electron.launch(launchOptions(profile, env));
-    app = await launch();
-    await app.evaluate(({ dialog }, executable) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [executable] });
-    }, process.execPath);
+    const relaunch = () => launch({ profile });
+    app = await relaunch();
+    await app.desktop.scriptDialogs([{ kind: 'open', answer: { paths: [process.execPath] } }]);
     let page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const settings = () => page.getByRole('dialog', { name: 'External Tools', exact: true });
@@ -64,12 +56,12 @@ test('F33 settings, historical diff, terminal, merge review, removal and restart
       );
     await settings().getByRole('button', { name: 'Save', exact: true }).click();
     await expect(settings().getByRole('button', { name: 'Historical Viewer', exact: true })).toBeVisible();
-    await page.screenshot({ path: 'test-results/f33-settings-light.png' });
+    await page.screenshot({ path: test.info().outputPath('f33-settings-light.png') });
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.screenshot({ path: 'test-results/f33-settings-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('f33-settings-dark.png') });
     await page.setViewportSize({ width: 780, height: 650 });
     expect(await settings().evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
-    await page.screenshot({ path: 'test-results/f33-settings-narrow.png' });
+    await page.screenshot({ path: test.info().outputPath('f33-settings-narrow.png') });
     await page.setViewportSize({ width: 1280, height: 820 });
     await page.emulateMedia({ colorScheme: 'light' });
     await settings().getByRole('button', { name: 'Add', exact: true }).click();
@@ -101,7 +93,7 @@ test('F33 settings, historical diff, terminal, merge review, removal and restart
     await viewer.getByRole('button', { name: 'Launch Tool' }).click();
     await expect(viewer.getByRole('status')).toHaveText('Command completed.');
     await expect(viewer).toContainText('["base\\n","middle\\n"]');
-    await page.screenshot({ path: 'test-results/f33-historical-light.png' });
+    await page.screenshot({ path: test.info().outputPath('f33-historical-light.png') });
     await viewer.getByRole('button', { name: 'Close', exact: true }).click();
     expect(await readFile(join(cwd, 'value.txt'), 'utf8')).toBe('latest\n');
     expect(await run('show-ref')).toBe(before);
@@ -135,7 +127,7 @@ test('F33 settings, historical diff, terminal, merge review, removal and restart
     expect(await run('ls-files', '-u')).not.toBe('');
     await merger.getByRole('button', { name: 'Review Merge Output' }).click();
     await expect(resolver.getByTestId('conflict-result')).toHaveValue('reviewed\n');
-    await page.screenshot({ path: 'test-results/f33-merge-review.png' });
+    await page.screenshot({ path: test.info().outputPath('f33-merge-review.png') });
     await resolver.getByRole('button', { name: 'Resolve and Stage', exact: true }).click();
     await expect.poll(() => run('ls-files', '-u')).toBe('');
     expect(await readFile(join(cwd, 'value.txt'), 'utf8')).toBe('reviewed\n');
@@ -144,7 +136,7 @@ test('F33 settings, historical diff, terminal, merge review, removal and restart
     await expect.poll(() => run('rev-parse', 'HEAD')).not.toBe(mergeHead);
     expect((await run('show', '-s', '--format=%P', 'HEAD')).split(' ')).toHaveLength(2);
     await app.close();
-    app = await launch();
+    app = await relaunch();
     page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     await openSettings();

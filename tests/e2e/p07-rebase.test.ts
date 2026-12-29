@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import type { Page } from '@playwright/test';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
 async function fixture() {
@@ -23,18 +24,8 @@ async function fixture() {
   }
   const base = await run('rev-parse', 'HEAD~6');
   const head = await run('rev-parse', 'HEAD');
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key)),
-        ),
-        ELECTRON_RENDERER_URL: '',
-      },
-    });
-  return { root, cwd, run, base, head, launch };
+  const relaunch = () => launch({ profile: join(root, 'profile') });
+  return { root, cwd, run, base, head, relaunch };
 }
 
 async function planDialog(page: Page, commitId: string, action = "Rebase 'main' to Here…") {
@@ -107,10 +98,10 @@ async function holdApplicationFrames(page: Page) {
 for (const origin of ['move', 'message OK', 'message Cancel', 'message Escape'] as const) {
   test(`P07 ${origin} does not redirect the next row shortcut after a delayed frame`, async () => {
     const f = await fixture();
-    let app: ElectronApplication | undefined;
+    let app: Application | undefined;
     let frames: Awaited<ReturnType<typeof holdApplicationFrames>> | undefined;
     try {
-      app = await f.launch();
+      app = await f.relaunch();
       const page = await app.firstWindow();
       await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
       expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);
@@ -167,10 +158,10 @@ for (const origin of ['move', 'message OK', 'message Cancel', 'message Escape'] 
 
 test('P07 keyboard navigation and editor focus settle before the next input', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   let frames: Awaited<ReturnType<typeof holdApplicationFrames>> | undefined;
   try {
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);
@@ -213,9 +204,9 @@ test('P07 keyboard navigation and editor focus settle before the next input', as
 
 test('P07 plan presentation and Cancel preserve history', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);
@@ -229,17 +220,15 @@ test('P07 plan presentation and Cancel preserve history', async () => {
     expect(
       (await dialog.getByTestId('interactive-rebase-row').first().boundingBox())!.height,
     ).toBeLessThanOrEqual(24);
-    await page.screenshot({ path: `test-results/p07-${process.env.P07_CAPTURE ?? 'after'}/plan.png` });
+    await page.screenshot({ path: test.info().outputPath('p07-plan.png') });
     await page.evaluate(() => {
       document.documentElement.style.colorScheme = 'dark';
     });
-    await page.screenshot({ path: 'test-results/p07-after/plan-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('p07-plan-dark.png') });
     await page.setViewportSize({ width: 880, height: 600 });
-    await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(1.25);
-    });
+    await app.desktop.setZoom(1.25);
     await expect(dialog.getByTestId('reference-dialog-submit')).toBeInViewport();
-    await page.screenshot({ path: 'test-results/p07-after/plan-small-125.png' });
+    await page.screenshot({ path: test.info().outputPath('p07-plan-small-125.png') });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await f.run('rev-parse', 'HEAD')).toBe(f.head);
     expect(await f.run('status', '--porcelain')).toBe('');
@@ -251,10 +240,10 @@ test('P07 plan presentation and Cancel preserve history', async () => {
 
 test('P07 compact actions, combined message editing and dependent branch execution', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await f.run('branch', 'gamma-tip', 'HEAD~3');
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);
@@ -279,7 +268,7 @@ test('P07 compact actions, combined message editing and dependent branch executi
     await row('Alpha').press('r');
     await expect(dialog.getByRole('textbox', { name: 'Commit description' })).toHaveValue('Add Gamma');
     await dialog.getByRole('textbox', { name: 'Commit description' }).fill('Reviewed combined message');
-    await page.screenshot({ path: 'test-results/p07-after/combined-message.png' });
+    await page.screenshot({ path: test.info().outputPath('p07-combined-message.png') });
     await dialog.getByRole('button', { name: 'OK', exact: true }).click();
     await dialog.getByRole('checkbox', { name: 'Update dependent branches' }).check();
     await dialog.getByRole('checkbox', { name: 'Backup current state with a temporary branch' }).check();
@@ -311,11 +300,11 @@ test('P07 compact actions, combined message editing and dependent branch executi
 
 test('P07 Edit quick action survives restart at pause and after amendment', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     const gamma = await f.run('rev-parse', 'HEAD~3');
     const tree = await f.run('rev-parse', 'HEAD^{tree}');
-    app = await f.launch();
+    app = await f.relaunch();
     let page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);
@@ -326,18 +315,18 @@ test('P07 Edit quick action survives restart at pause and after amendment', asyn
     await expect(page.getByTestId('recovery-panel')).toContainText('Paused for Edit');
     expect(await f.run('branch', '--show-current')).toBe('');
     await app.close();
-    app = await f.launch();
+    app = await f.relaunch();
     page = await app.firstWindow();
     await expect(page.getByRole('button', { name: 'Amend in Local Changes' })).toBeVisible();
     await page.getByRole('button', { name: 'Amend in Local Changes' }).click();
     await expect(page.getByTestId('commit-subject')).toHaveValue('Add Gamma');
     expect(await f.run('status', '--porcelain')).toBe('');
-    await page.screenshot({ path: 'test-results/p07-after/edit-pause.png' });
+    await page.screenshot({ path: test.info().outputPath('p07-edit-pause.png') });
     await page.getByTestId('commit-subject').fill('Gamma amended in the UI');
     await page.getByTestId('commit-submit').click();
     await expect(page.getByTestId('commit-submit')).toHaveText('Continue Rebase');
     await app.close();
-    app = await f.launch();
+    app = await f.relaunch();
     page = await app.firstWindow();
     await expect(page.getByTestId('recovery-panel')).toContainText('Amendment saved');
     await page.getByRole('button', { name: 'Continue rebase', exact: true }).click();
@@ -353,10 +342,10 @@ test('P07 Edit quick action survives restart at pause and after amendment', asyn
 
 test('P07 published-history warning, Reword cancellation, root and drag entry points', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await f.run('update-ref', 'refs/remotes/origin/main', 'HEAD');
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);

@@ -2,8 +2,9 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('F26 start, mark, skip, restart, abort and first bad outcome', async () => {
   const testInfo = test.info();
@@ -11,19 +12,8 @@ test('F26 start, mark, skip, restart, abort and first bad outcome', async () => 
   const cwd = join(root, 'repo');
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-  let app: Awaited<ReturnType<typeof launch>> | undefined;
+  const relaunch = () => launch({ profile: join(root, 'profile') });
+  let app: Application | undefined;
   try {
     await mkdir(cwd);
     await run('init', '-q', '-b', 'main');
@@ -37,7 +27,7 @@ test('F26 start, mark, skip, restart, abort and first bad outcome', async () => 
       commits.push(await run('rev-parse', 'HEAD'));
     }
     const originalRefs = await run('show-ref');
-    app = await launch();
+    app = await relaunch();
     let page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, cwd);
@@ -72,7 +62,7 @@ test('F26 start, mark, skip, restart, abort and first bad outcome', async () => 
       .click();
     await expect.poll(() => run('bisect', 'log')).toContain(`git bisect skip ${commits[4]}`);
     await app.close();
-    app = await launch();
+    app = await relaunch();
     page = await app.firstWindow();
     const banner = page.getByRole('region', { name: 'Bisect', exact: true });
     await expect(banner).toContainText('Skipped:');

@@ -1,52 +1,17 @@
-import { expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { auditFixture } from './p14-fixture';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { auditFixture } from './fixture';
+import { installIpcGate } from './ipc-gate';
 
 /** Hold real, validated reference results while the tab/history can observe a new HEAD. */
-async function holdReferences(app: ElectronApplication, holdSessions = false) {
-  await app.evaluate(({ ipcMain }, holdSessions) => {
-    const handlers = (
-      ipcMain as unknown as {
-        _invokeHandlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
-      }
-    )._invokeHandlers;
-    const state = { entered: 0, release: () => {} };
-    const gate = new Promise<void>((resolve) => {
-      state.release = resolve;
-    });
-    Object.assign(globalThis, { referenceReadGate: state });
-    const channels = ['repository:get-reference-context', ...(holdSessions ? ['repository:list-open'] : [])];
-    for (const channel of channels) {
-      const original = handlers.get(channel);
-      if (!original) throw new Error(`Missing ${channel} handler.`);
-      ipcMain.removeHandler(channel);
-      ipcMain.handle(channel, async (...args: unknown[]) => {
-        const result = await original(...args);
-        state.entered++;
-        await gate;
-        return result;
-      });
-    }
-  }, holdSessions);
-  return {
-    entered: () =>
-      app.evaluate(
-        () =>
-          (
-            globalThis as unknown as {
-              referenceReadGate: { entered: number };
-            }
-          ).referenceReadGate.entered,
-      ),
-    release: () =>
-      app.evaluate(() =>
-        (
-          globalThis as unknown as {
-            referenceReadGate: { release: () => void };
-          }
-        ).referenceReadGate.release(),
-      ),
-  };
+async function holdReferences(app: Application, holdSessions = false) {
+  const channels = ['repository:get-reference-context', ...(holdSessions ? ['repository:list-open'] : [])];
+  const gate = await installIpcGate(
+    app,
+    channels.map((channel) => ({ channel, phase: 'after' as const })),
+  );
+  await gate.pause();
+  return { entered: gate.entered, release: gate.release };
 }
 
 test('new branch waits for the reference snapshot after a commit', async () => {

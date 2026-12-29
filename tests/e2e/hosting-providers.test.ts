@@ -1,80 +1,58 @@
+// The providers are a function of this test behind the loopback route of the test build (`fakeHttp`).
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, fakeHttp, test } from './support';
+import type { Application } from './support';
+import { lastOpened, start } from './fixture';
 
 test('provider account forms, token entry, OAuth, removal and cancellation in Preferences', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workbench-provider-e2e-'));
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    env.GIT_WORKBENCH_GITHUB_CLIENT_ID = 'synthetic_public_client_id';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: [
-        '.',
-        `--user-data-dir=${join(root, 'profile')}`,
-        '--ozone-platform=headless',
-        '--disable-gpu',
-        '--password-store=basic',
-      ],
-      env,
+    const launched = await start(
+      join(root, 'profile'),
+      { GIT_WORKBENCH_GITHUB_CLIENT_ID: 'synthetic_public_client_id' },
+      { credentialStore: { failure: 'unreachable' } },
+    );
+    app = launched.app;
+    const page = launched.page;
+    const opened = lastOpened(app);
+    // That the application refuses redirects is asserted in hosting.test.ts.
+    await fakeHttp(app, ({ url, headers }) => {
+      if (url.href === 'https://github.com/login/device/code')
+        return Response.json({
+          device_code: 'synthetic_device_secret',
+          user_code: 'TEST-CODE',
+          verification_uri: 'https://github.com/login/device',
+          interval: 1,
+          expires_in: 600,
+        });
+      if (url.href === 'https://github.com/login/oauth/access_token')
+        return Response.json({ access_token: 'gho_synthetic_oauth_token', token_type: 'bearer' });
+      const paths: Record<string, string> = {
+        'api.github.com': '',
+        'gitlab.com': '/api/v4',
+        'gitea.example': '/git/api/v1',
+        'enterprise.example': '/api/v3',
+        'lab.example': '/api/v4',
+      };
+      if (!(url.hostname in paths) || !url.pathname.startsWith(`${paths[url.hostname]}/`))
+        throw new Error('Unexpected provider destination');
+      if (!headers.get('Authorization')?.includes('synthetic')) throw new Error('Missing credential');
+      if (url.pathname.endsWith('/user'))
+        return Response.json({ id: 42, login: 'fixture-user', username: 'fixture_user' });
+      return Response.json([
+        {
+          id: 12,
+          full_name: 'example/project',
+          path_with_namespace: 'group/subgroup/project',
+          private: true,
+          visibility: 'private',
+          archived: false,
+        },
+      ]);
     });
-    await app.evaluate(({ clipboard, dialog, shell }) => {
-      clipboard.readText = async () => {
-        throw new Error('Clipboard credential acquisition is forbidden');
-      };
-      dialog.showOpenDialog = async () => {
-        throw new Error('Token files must not be selected');
-      };
-      shell.openExternal = async (url) => {
-        (globalThis as unknown as { opened: string }).opened = url;
-      };
-      globalThis.fetch = async (input, init) => {
-        const url = new URL(String(input));
-        if (init?.redirect !== 'error') throw new Error('Redirects must be disabled');
-        if (url.href === 'https://github.com/login/device/code')
-          return Response.json({
-            device_code: 'synthetic_device_secret',
-            user_code: 'TEST-CODE',
-            verification_uri: 'https://github.com/login/device',
-            interval: 1,
-            expires_in: 600,
-          });
-        if (url.href === 'https://github.com/login/oauth/access_token')
-          return Response.json({ access_token: 'gho_synthetic_oauth_token', token_type: 'bearer' });
-        const paths: Record<string, string> = {
-          'api.github.com': '',
-          'gitlab.com': '/api/v4',
-          'gitea.example': '/git/api/v1',
-          'enterprise.example': '/api/v3',
-          'lab.example': '/api/v4',
-        };
-        if (!(url.hostname in paths) || !url.pathname.startsWith(`${paths[url.hostname]}/`))
-          throw new Error('Unexpected provider destination');
-        const headers = new Headers(init?.headers);
-        if (!headers.get('Authorization')?.includes('synthetic')) throw new Error('Missing credential');
-        if (url.pathname.endsWith('/user'))
-          return Response.json({ id: 42, login: 'fixture-user', username: 'fixture_user' });
-        return Response.json([
-          {
-            id: 12,
-            full_name: 'example/project',
-            path_with_namespace: 'group/subgroup/project',
-            private: true,
-            visibility: 'private',
-            archived: false,
-          },
-        ]);
-      };
-    });
-    const page = await app.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     await page.getByRole('menuitem', { name: 'File', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Preferences…', exact: true }).click();
     await page.getByRole('button', { name: 'Accounts', exact: true }).click();
@@ -143,9 +121,7 @@ test('provider account forms, token entry, OAuth, removal and cancellation in Pr
     await page.screenshot({ path: test.info().outputPath('github-oauth-form-light.png') });
     await panel.getByRole('button', { name: 'Log in with OAuth', exact: true }).click();
     await expect(panel).toContainText('TEST-CODE');
-    expect(await app.evaluate(() => (globalThis as unknown as { opened: string }).opened)).toBe(
-      'https://github.com/login/device',
-    );
+    await expect.poll(opened).toBe('https://github.com/login/device');
     await expect(panel.getByRole('heading', { name: 'fixture-user', exact: true })).toBeVisible();
     await expect(panel.locator('dd').filter({ hasText: /^OAuth$/u })).toBeVisible();
     await expect(panel.locator('.hosting-account')).toHaveCount(5);
@@ -176,6 +152,9 @@ test('provider account forms, token entry, OAuth, removal and cancellation in Pr
     expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await page.screenshot({ path: test.info().outputPath('provider-form-narrow-dark.png') });
     await panel.press('Escape');
+    // No credential is taken from the clipboard or from a file.
+    expect(await app.desktop.dialogsAsked()).toEqual([]);
+    expect(await app.control.send('clipboard.uses')).toMatchObject({ reads: 0 });
   } finally {
     await app?.close();
     await rm(root, { recursive: true, force: true });

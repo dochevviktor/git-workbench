@@ -1,10 +1,12 @@
+// Text is selected with the pointer, because WebKit drops a selection made in code when it is clicked.
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
+import { selectText } from './fixture';
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-p08-ui-'));
@@ -22,23 +24,13 @@ async function fixture() {
     await run('commit', '-qm', subject);
     return run('rev-parse', 'HEAD');
   };
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key)),
-        ),
-        ELECTRON_RENDERER_URL: '',
-      },
-    });
-  return { root, cwd, git, run, commit, launch };
+  const relaunch = () => launch({ profile: join(root, 'profile') });
+  return { root, cwd, git, run, commit, relaunch };
 }
 
 test('P08 directory and selected-code history, compact blame navigation and exact historical Save As', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await mkdir(join(f.cwd, 'old'));
     await writeFile(join(f.cwd, 'old/code.txt'), 'Alpha\nBeta\nGamma\nDelta\nEpsilon\n');
@@ -51,7 +43,7 @@ test('P08 directory and selected-code history, compact blame navigation and exac
     await writeFile(join(f.cwd, 'source/second.txt'), 'Second file\r\n');
     const head = await f.commit('Update other lines');
     const before = await f.run('ls-files', '--stage');
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, f.cwd);
@@ -60,7 +52,7 @@ test('P08 directory and selected-code history, compact blame navigation and exac
     await page.getByRole('tab', { name: 'File Tree', exact: true }).click();
     const folder = page.getByRole('treeitem', { name: 'source', exact: true });
     await folder.click({ button: 'right' });
-    const historyWindow = app.waitForEvent('window');
+    const historyWindow = app.waitForWindow();
     await page.getByRole('menuitem', { name: 'History…', exact: true }).click();
     const history = await historyWindow;
     await expect(history.getByTestId('file-history-revision')).toHaveCount(4);
@@ -68,13 +60,11 @@ test('P08 directory and selected-code history, compact blame navigation and exac
     await expect(history.getByTestId('diff-content')).toContainText('Second file');
     await history.screenshot({ path: test.info().outputPath('directory-history-light.png') });
     const destination = join(f.root, 'historical.txt');
-    await app.evaluate(({ dialog }, path) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
-    }, destination);
+    await app.desktop.scriptDialogs([{ kind: 'save', answer: { path: destination } }]);
     await history.getByRole('button', { name: 'Save As…', exact: true }).click();
     await expect.poll(async () => readFile(destination, 'utf8').catch(() => '')).toBe('Second file\r\n');
     const [selectedFileDetails] = await Promise.all([
-      app.waitForEvent('window'),
+      app.waitForWindow(),
       history.getByRole('button', { name: 'Open Commit Details', exact: true }).click(),
     ]);
     await expect(selectedFileDetails.getByTestId('commit-change-preview')).toContainText('source/second.txt');
@@ -94,20 +84,12 @@ test('P08 directory and selected-code history, compact blame navigation and exac
     await page.getByRole('treeitem', { name: 'code.txt', exact: true }).click();
     const code = page.getByTestId('revision-blob');
     await expect(code).toContainText('Beta revised');
-    await code.evaluate((element) => {
-      const node = element.firstChild!;
-      const range = document.createRange();
-      range.setStart(node, 6);
-      range.setEnd(node, 18);
-      const selection = window.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
-    });
-    await code.click({ button: 'right', position: { x: 45, y: 30 } });
+    const words = await selectText(page, code, 'Beta revised');
+    await page.mouse.click(words.x, words.y, { button: 'right' });
     await expect(
       page.getByRole('menuitem', { name: 'History for Selected Lines…', exact: true }),
     ).toBeEnabled();
-    const linesWindow = app.waitForEvent('window');
+    const linesWindow = app.waitForWindow();
     await page.getByRole('menuitem', { name: 'History for Selected Lines…', exact: true }).click();
     const lines = await linesWindow;
     await expect(lines.getByTestId('file-history-revision')).toHaveCount(2);
@@ -123,24 +105,18 @@ test('P08 directory and selected-code history, compact blame navigation and exac
       ['Epsilon', 1],
     ] as const) {
       const source = page.getByTestId('diff-line').filter({ hasText: text }).locator('code');
-      await source.evaluate((element) => {
-        const range = document.createRange();
-        range.selectNodeContents(element);
-        const selection = window.getSelection()!;
-        selection.removeAllRanges();
-        selection.addRange(range);
-      });
-      await source.click({ button: 'right', position: { x: 20, y: 8 } });
+      const middle = await selectText(page, source, text);
+      await page.mouse.click(middle.x, middle.y, { button: 'right' });
       const action = page.getByRole('menuitem', { name: 'History for Selected Lines…', exact: true });
       await expect(action).toBeEnabled();
-      const [selected] = await Promise.all([app.waitForEvent('window'), action.click()]);
+      const [selected] = await Promise.all([app.waitForWindow(), action.click()]);
       await expect(selected.getByTestId('file-history-revision')).toHaveCount(count);
       await expect(selected.locator('.file-inspector-path')).toContainText('Lines 5–5');
       await selected.close();
     }
     await page.getByRole('tab', { name: 'File Tree', exact: true }).click();
 
-    const blameWindow = app.waitForEvent('window');
+    const blameWindow = app.waitForWindow();
     await page.getByRole('treeitem', { name: 'code.txt', exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Blame / Timeline', exact: true }).click();
     const blame = await blameWindow;
@@ -156,7 +132,7 @@ test('P08 directory and selected-code history, compact blame navigation and exac
     await expect(blame.locator('.file-inspector-path')).toContainText('old/code.txt');
     await blame.getByRole('button', { name: 'Back', exact: true }).click();
     await blame.screenshot({ path: test.info().outputPath('blame-light.png') });
-    const detailsWindow = app.waitForEvent('window');
+    const detailsWindow = app.waitForWindow();
     await blame.getByRole('button', { name: / · Edit selected code$/u }).click();
     const details = await detailsWindow;
     await expect(details.getByTestId('commit-inspector')).toBeVisible();
@@ -181,7 +157,7 @@ test('P08 directory and selected-code history, compact blame navigation and exac
 
 test('P08 mailbox preflight and merge-parent patch export preserve reviewed Git state', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await writeFile(join(f.cwd, 'file.txt'), 'base\r\n');
     const base = await f.commit('Base');
@@ -192,12 +168,12 @@ test('P08 mailbox preflight and merge-parent patch export preserve reviewed Git 
     const mailedTree = await f.run('rev-parse', 'HEAD^{tree}');
     const mailbox = (await f.git.run(['format-patch', '--stdout', '-2'], { cwd: f.cwd })).stdout;
     await f.run('reset', '--hard', base);
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);
     await page.reload();
-    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), mailbox);
+    await app.desktop.writeClipboard(mailbox);
     const importPatch = async () => {
       await page.getByRole('menubar').getByRole('menuitem', { name: 'Repository', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Apply Patch from Clipboard…', exact: true }).click();
@@ -235,7 +211,7 @@ test('P08 mailbox preflight and merge-parent patch export preserve reviewed Git 
     await page.screenshot({ path: test.info().outputPath('merge-parent-export.png') });
     await exportDialog.getByRole('button', { name: 'Copy', exact: true }).click();
     await expect(exportDialog).toHaveCount(0);
-    const exported = await app.evaluate(({ clipboard }) => clipboard.readText());
+    const exported = await app.desktop.readClipboard();
     expect(exported).toBe(
       (
         await f.git.run(['diff', '--binary', '--full-index', '--find-renames', `${merge}^2`, merge, '--'], {
@@ -260,14 +236,14 @@ test('P08 mailbox preflight and merge-parent patch export preserve reviewed Git 
 
 test('P08 lost commits recover to named branch and annotated tag while the checkout stays intact', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await writeFile(join(f.cwd, 'file.txt'), 'base\n');
     const base = await f.commit('Base');
     await writeFile(join(f.cwd, 'file.txt'), 'lost\n');
     const lost = await f.commit('Lost work');
     await f.run('reset', '--hard', base);
-    app = await f.launch();
+    app = await f.relaunch();
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, f.cwd)).ok).toBe(true);

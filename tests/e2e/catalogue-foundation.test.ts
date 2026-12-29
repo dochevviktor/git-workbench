@@ -1,9 +1,9 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('catalogue clone, additive repository list, reorder/reopen, view shortcuts and annotated tags', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-foundation-ui-'));
@@ -12,7 +12,7 @@ test('catalogue clone, additive repository list, reorder/reopen, view shortcuts 
   const cloned = join(root, 'cloned');
   const git = new GitRunner();
   const run = async (cwd: string, ...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     for (const cwd of [source, other]) {
       await mkdir(cwd);
@@ -25,17 +25,7 @@ test('catalogue clone, additive repository list, reorder/reopen, view shortcuts 
       await run(cwd, 'commit', '-m', 'Catalogue baseline');
     }
     const sourceRefs = await run(source, 'show-ref');
-    const environment = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    environment.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment,
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await application.firstWindow();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -108,10 +98,10 @@ test('catalogue clone, additive repository list, reorder/reopen, view shortcuts 
       ok: true,
       value: { enabled: false },
     });
-    await page.screenshot({ path: 'test-results/catalogue-foundation-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('catalogue-foundation-dark.png') });
     await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     await page.getByRole('menuitemradio', { name: 'Light', exact: true }).click();
-    await page.screenshot({ path: 'test-results/catalogue-foundation-light.png' });
+    await page.screenshot({ path: test.info().outputPath('catalogue-foundation-light.png') });
     expect(errors).toEqual([]);
   } finally {
     await application?.close();

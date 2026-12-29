@@ -1,10 +1,11 @@
 /**
  * What the test driver itself promises, checked on a document of its own.
  *
- * The same assertions run against both targets: under Electron the page and its locators are
- * Playwright's, under Tauri they are those of `tests/e2e/support`. A case that passes on both says
- * that a selector, an action or an assertion means the same thing in both, which is what the ported
- * suite relies on. Nothing here depends on the backend.
+ * The page and its locators are those of `tests/e2e/support`, typed as Playwright's, and the tests rely
+ * on a selector, an action or an assertion meaning what it means there. The cases were run with
+ * Playwright's own page in Electron as well, last on 2026-12-29 before that application was removed.
+ * One thing differed: Chromium rounds pointer coordinates down, so an offset in a box at a fractional
+ * position came out a pixel smaller. Nothing here depends on the backend.
  */
 
 import { mkdtemp, readFile, rm } from 'node:fs/promises';

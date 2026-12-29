@@ -1,10 +1,15 @@
+// In the budgets (P03_BENCHMARK=1) what the web process took for itself since the launch stands for
+// the heap of the page, which WebKitGTK does not tell: 193 MiB when the limit was set. See
+// p14-performance.
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { cpus, platform, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { start } from './fixture';
+import { expect, test } from './support';
+import type { Application } from './support';
+import type { Page } from '@playwright/test';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
 async function historyFixture(directory: string, count: number, fileCount: number) {
@@ -41,23 +46,6 @@ async function historyFixture(directory: string, count: number, fileCount: numbe
   return { git, head, root };
 }
 
-async function launch(profile: string) {
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  const app = await electron.launch({
-    chromiumSandbox: true,
-    args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-    env,
-  });
-  const page = await app.firstWindow();
-  await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
-  return { app, page };
-}
-
 async function painted(page: Page) {
   await page.evaluate(
     () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
@@ -67,12 +55,12 @@ async function painted(page: Page) {
 test('P03 hash search, recent queries, inline changes, retained collapse selection and paged revision trees', async () => {
   const info = test.info();
   const directory = await mkdtemp(join(tmpdir(), 'git-workbench-p03-'));
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     const repo = join(directory, 'repository');
     await mkdir(repo);
     const { git, head, root } = await historyFixture(repo, 425, 5_101);
-    const launched = await launch(join(directory, 'profile'));
+    const launched = await start(join(directory, 'profile'));
     app = launched.app;
     const page = launched.page;
     const errors: string[] = [];
@@ -186,7 +174,7 @@ test('P03 hash search, recent queries, inline changes, retained collapse selecti
     await page.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
     await expect(page.getByTestId('commit-file')).toContainText('note.txt');
     await page.screenshot({ path: info.outputPath('p03-history-dark.png') });
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(880, 600));
+    await app.control.send('window.set-bounds', { width: 880, height: 600 });
     await painted(page);
     await page.screenshot({ path: info.outputPath('p03-history-small.png') });
     expect(errors).toEqual([]);
@@ -207,21 +195,18 @@ test('P03 hash search, recent queries, inline changes, retained collapse selecti
 for (const collapsed of [false, true]) {
   test(`P03 paging retains the visible row across virtualization and the first page (${collapsed ? 'collapsed, 125% zoom' : 'expanded'})`, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'git-workbench-p03-viewport-'));
-    let app: ElectronApplication | undefined;
+    let app: Application | undefined;
     try {
       const repo = join(directory, 'repository');
       await mkdir(repo);
       const { git, head, root } = await historyFixture(repo, 425, 1);
       const before = (await git.run(['show-ref'], { cwd: repo })).stdout;
-      const launched = await launch(join(directory, 'profile'));
+      const launched = await start(join(directory, 'profile'));
       app = launched.app;
       const page = launched.page;
       if (collapsed) {
-        await app.evaluate(({ BrowserWindow }) => {
-          const window = BrowserWindow.getAllWindows()[0]!;
-          window.setSize(1000, 760);
-          window.webContents.setZoomFactor(1.25);
-        });
+        await app.control.send('window.set-bounds', { width: 1000, height: 760 });
+        await app.desktop.setZoom(1.25);
       }
       expect((await page.evaluate(openTrustedFixture, repo)).ok).toBe(true);
       await page.reload();
@@ -314,22 +299,23 @@ for (const collapsed of [false, true]) {
   });
 }
 
-test('P03 Electron cold/warm paint, navigation and memory budgets at 100k commits and 1k refs', async () => {
+test('P03 cold/warm paint, navigation and memory budgets at 100k commits and 1k refs', async () => {
   const info = test.info();
   test.skip(process.env.P03_BENCHMARK !== '1', 'Run explicitly with P03_BENCHMARK=1.');
   test.setTimeout(180_000);
   const directory = await mkdtemp(join(tmpdir(), 'git-workbench-p03-scale-'));
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     const repo = join(directory, 'repository');
     await mkdir(repo);
     const { git, head, root } = await historyFixture(repo, 100_000, 5_101);
-    const launched = await launch(join(directory, 'profile'));
+    const launched = await start(join(directory, 'profile'));
     app = launched.app;
     const page = launched.page;
-    const baselineMemory = await app.evaluate(({ app: application }) =>
-      application.getAppMetrics().reduce((total, metric) => total + metric.memory.workingSetSize, 0),
-    );
+    const total = () => app!.tauri.memory().reduce((sum, item) => sum + item.proportional, 0);
+    const renderer = () =>
+      app!.tauri.memory().find(({ name }) => name.startsWith('WebKitWebProces'))!.private;
+    const baseline = { total: total(), renderer: renderer() };
     const opened = await page.evaluate(openTrustedFixture, repo);
     expect(opened.ok).toBe(true);
     const coldStart = performance.now();
@@ -413,14 +399,9 @@ test('P03 Electron cold/warm paint, navigation and memory budgets at 100k commit
       );
     }
     const searchRows = await page.getByTestId('commit-search-result').count();
-    const memory = await app.evaluate(({ app: application }) =>
-      application
-        .getAppMetrics()
-        .map((metric) => ({ type: metric.type, workingSetMiB: metric.memory.workingSetSize / 1024 })),
-    );
-    const cdp = await page.context().newCDPSession(page);
-    const heap = await cdp.send('Runtime.getHeapUsage');
-    await cdp.detach();
+    const memory = app.tauri.memory();
+    const rendererGrowthMiB = renderer() - baseline.renderer;
+    const processGrowthMiB = total() - baseline.total;
     const report = {
       platform: platform(),
       cpu: cpus()[0]?.model,
@@ -438,9 +419,9 @@ test('P03 Electron cold/warm paint, navigation and memory budgets at 100k commit
       treeRows,
       searchRows,
       hashSearchMs,
-      rendererHeapMiB: heap.usedSize / 1024 ** 2,
+      rendererGrowthMiB,
       memory,
-      processGrowthMiB: memory.reduce((sum, entry) => sum + entry.workingSetMiB, 0) - baselineMemory / 1024,
+      processGrowthMiB,
     };
     console.info(JSON.stringify(report));
     await writeFile(info.outputPath('p03-browser-performance.json'), JSON.stringify(report, null, 2));
@@ -451,7 +432,7 @@ test('P03 Electron cold/warm paint, navigation and memory budgets at 100k commit
     await page.screenshot({ path: info.outputPath('p03-scale.png') });
     expect(report.commits).toBe(100_000);
     expect(report.refs).toBeGreaterThanOrEqual(1_000);
-    // Set before the first run: local software-rendered Electron, cold app read / warm OS cache.
+    // Set before the first run: local software rendering, cold app read / warm OS cache.
     expect(coldPaintMs).toBeLessThan(5_000);
     expect(warmPaintMs).toBeLessThan(2_500);
     expect(selectionMs).toBeLessThan(250);
@@ -459,7 +440,7 @@ test('P03 Electron cold/warm paint, navigation and memory budgets at 100k commit
     expect(treePaintMs).toBeLessThan(3_000);
     expect(hashSearchMs).toBeLessThan(3_000);
     expect(Math.max(commitRows, referenceRows, treeRows, searchRows)).toBeLessThan(150);
-    expect(report.rendererHeapMiB).toBeLessThan(128);
+    expect(report.rendererGrowthMiB).toBeLessThan(256);
     expect(report.processGrowthMiB).toBeLessThan(512);
   } finally {
     await app?.close();

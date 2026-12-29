@@ -2,20 +2,12 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
+import { start } from './fixture';
 
 const author = ['-c', 'user.name=F21 Author', '-c', 'user.email=f21@example.test'];
-
-function environment(): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key)) result[key] = value;
-  }
-  result.ELECTRON_RENDERER_URL = '';
-  return result;
-}
 
 async function commit(git: GitRunner, cwd: string, subject: string): Promise<string> {
   await git.run(['add', '-A', '--'], { cwd });
@@ -29,7 +21,7 @@ test('F21 opens rename-aware file history and blame inspectors without changing 
   const profile = join(root, 'profile');
   await mkdir(repositoryPath);
   const git = new GitRunner();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await git.run(['init', '-q'], { cwd: repositoryPath });
     await git.run(['config', 'user.name', 'F21 Author'], { cwd: repositoryPath });
@@ -43,18 +35,14 @@ test('F21 opens rename-aware file history and blame inspectors without changing 
     await writeFile(join(repositoryPath, 'renamed café.txt'), 'Alpha\nBeta revised\nGamma\n', 'utf8');
     const head = await commit(git, repositoryPath, 'Edit after rename');
 
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
-    const page = await application.firstWindow();
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
+    const launched = await start(profile);
+    application = launched.app;
+    const page = launched.page;
     const opened = await page.evaluate(openTrustedFixture, repositoryPath);
     expect(opened).toMatchObject({ ok: true });
     if (!opened.ok) throw new Error(opened.error.message);
 
-    const fileHistoryWindow = application.waitForEvent('window');
+    const fileHistoryWindow = application.waitForWindow();
     const openedHistory = await page.evaluate(
       async ({ id, commitId }) =>
         window.desktop!.repository.openFileHistory({
@@ -70,9 +58,9 @@ test('F21 opens rename-aware file history and blame inspectors without changing 
     await expect(historyPage.getByTestId('file-history-inspector')).toBeVisible();
     await expect(historyPage.getByTestId('file-history-revision')).toHaveCount(4);
     await expect(historyPage.getByTestId('diff-content')).toContainText('Gamma');
-    await historyPage.screenshot({ path: 'test-results/f21-file-history.png' });
+    await historyPage.screenshot({ path: test.info().outputPath('f21-file-history.png') });
 
-    const blameWindow = application.waitForEvent('window');
+    const blameWindow = application.waitForWindow();
     await historyPage.getByRole('button', { name: 'Blame / Timeline', exact: true }).click();
     const blamePage = await blameWindow;
     await expect(blamePage.getByTestId('blame-inspector')).toBeVisible();
@@ -81,9 +69,9 @@ test('F21 opens rename-aware file history and blame inspectors without changing 
     await expect(blamePage.getByRole('button', { name: 'Back', exact: true })).toBeEnabled();
     await expect(blamePage.getByTestId('blame-line')).toHaveCount(2);
     await expect(blamePage.getByTestId('blame-line').last()).toContainText('Beta revised');
-    await blamePage.screenshot({ path: 'test-results/f21-blame.png' });
+    await blamePage.screenshot({ path: test.info().outputPath('f21-blame.png') });
 
-    const commitWindow = application.waitForEvent('window');
+    const commitWindow = application.waitForWindow();
     await expect(blamePage.getByTestId('blame-deleted-line')).toContainText('Beta');
     await blamePage
       .getByRole('button', { name: /[0-9a-f]{7} · Edit before rename/u })

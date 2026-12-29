@@ -3,10 +3,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GitRunner } from '../../helpers/git';
-import { expect, test } from '../support';
-import type { Application } from '../support';
-import { openTrustedFixture } from '../trusted-fixture';
+import { GitRunner } from '../helpers/git';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { openTrustedFixture } from './trusted-fixture';
 import { start } from './fixture';
 
 /** Saves its merge, says so in a file, and stays open until the test creates the other file. */

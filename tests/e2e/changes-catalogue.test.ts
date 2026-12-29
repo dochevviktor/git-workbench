@@ -1,11 +1,11 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
-// Playwright requires a destructured fixture argument even when this Electron scenario uses no fixtures.
+// Playwright requires a destructured fixture argument even when a scenario uses no fixtures.
 // eslint-disable-next-line no-empty-pattern
 test('catalogue Local Changes selection, full-file hunk focus, popup, discard and large diff', async ({}, testInfo) => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-catalogue-changes-'));
@@ -16,7 +16,7 @@ test('catalogue Local Changes selection, full-file hunk focus, popup, discard an
   const base =
     Array.from({ length: 300 }, (_, index) => `Line ${index + 1} original synthetic content`).join('\n') +
     '\n';
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await run(['init', '--quiet', '--initial-branch=main']);
     await run(['config', 'user.name', 'Catalogue Author']);
@@ -47,30 +47,13 @@ test('catalogue Local Changes selection, full-file hunk focus, popup, discard an
     );
     await writeFile(join(repository, 'wide.txt'), 'new '.repeat(200) + '\n');
     await writeFile(join(repository, 'binary.bin'), Buffer.from([0, 3, 4, 5]));
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(process.env))
-      if (value !== undefined && key !== 'DISPLAY' && key !== 'WAYLAND_DISPLAY') env[key] = value;
-    env.ELECTRON_RENDERER_URL = '';
-    const executablePath = process.env.ELECTRON_TEST_EXECUTABLE;
-    application = await electron.launch({
-      chromiumSandbox: true,
-      ...(executablePath ? { executablePath } : {}),
-      args: [
-        ...(executablePath ? [] : ['.']),
-        `--user-data-dir=${join(root, 'profile')}`,
-        '--ozone-platform=headless',
-        '--disable-gpu',
-      ],
-      env,
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await application.firstWindow();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
-    await expect
-      .poll(() => application!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()))
-      .toBe(true);
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1800, 1200));
+    await expect.poll(async () => (await application!.desktop.windows())[0]?.visible).toBe(true);
+    await application.control.send('window.set-bounds', { width: 1800, height: 1200 });
     await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([1800, 1200]);
     await page.evaluate(async (path) => {
       const result = await window.desktop!.repository.open({ path });

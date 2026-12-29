@@ -1,16 +1,16 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 test('hover hunk controls, resizable/hideable/popped-out details and split toolbar actions', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-interactions-'));
   const repository = join(root, 'repository');
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd: repository })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(repository);
     await run('init', '--quiet', '--initial-branch=main');
@@ -36,17 +36,7 @@ test('hover hunk controls, resizable/hideable/popped-out details and split toolb
       .replace('value_80 = 80;', 'value_80 = 8000;');
     await writeFile(join(repository, 'long.ts'), changed);
     const before = await run('status', '--porcelain');
-    const environment = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    environment.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment,
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await application.firstWindow();
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -124,7 +114,7 @@ test('hover hunk controls, resizable/hideable/popped-out details and split toolb
     expect(bounds.highlight.width).toBeLessThanOrEqual(bounds.clientWidth + 1);
     expect(bounds.action.left).toBeGreaterThanOrEqual(bounds.body.left);
     expect(bounds.action.right).toBeLessThanOrEqual(bounds.body.right);
-    await page.screenshot({ path: 'test-results/hunk-hover-scrolled.png' });
+    await page.screenshot({ path: test.info().outputPath('hunk-hover-scrolled.png') });
     await branch.hover();
     await expect(stage).toBeHidden();
     await region.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
@@ -157,7 +147,7 @@ test('hover hunk controls, resizable/hideable/popped-out details and split toolb
     await page.keyboard.press('ArrowUp');
     await details.getByRole('tab', { name: 'Changes', exact: true }).click();
     await expect(page.getByTestId('commit-change')).toContainText('notes.txt');
-    const childEvent = application.waitForEvent('window');
+    const childEvent = application.waitForWindow();
     await page.getByRole('button', { name: 'Pop out commit details', exact: true }).click();
     const child = await childEvent;
     child.on('pageerror', (error) => errors.push(error.message));
@@ -189,7 +179,7 @@ test('hover hunk controls, resizable/hideable/popped-out details and split toolb
     );
     await details.getByRole('tab', { name: 'File Tree', exact: true }).click();
     await page.getByTestId('revision-tree-entry').filter({ hasText: 'long.ts' }).click();
-    const treeWindow = application.waitForEvent('window');
+    const treeWindow = application.waitForWindow();
     await page.getByRole('button', { name: 'Pop out commit details', exact: true }).click();
     const treeChild = await treeWindow;
     await expect(treeChild.getByRole('tab', { name: 'File Tree', exact: true })).toHaveAttribute(
@@ -203,7 +193,7 @@ test('hover hunk controls, resizable/hideable/popped-out details and split toolb
     );
     await treeChild.close();
     await expect(child.getByTestId('commit-inspector')).toBeVisible();
-    await child.screenshot({ path: 'test-results/commit-details-window.png' });
+    await child.screenshot({ path: test.info().outputPath('commit-details-window.png') });
     await child.getByRole('button', { name: first.slice(0, 7), exact: true }).click();
     await expect(child.locator('.history-full-hash')).toHaveText(first);
     await page.bringToFront();

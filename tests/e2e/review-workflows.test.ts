@@ -1,23 +1,15 @@
 import { openTrustedFixture } from './trusted-fixture';
+import { installIpcGate } from './ipc-gate';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Page } from '@playwright/test';
-import { GitRunner, GitCommandError } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import type { Page } from '@playwright/test';
+import { GitRunner, GitCommandError } from '../helpers/git';
 
-function environment(): Record<string, string> {
-  const result = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  result.ELECTRON_RENDERER_URL = '';
-  return result;
-}
-
-async function open(application: ElectronApplication, cwd: string): Promise<Page> {
+async function open(application: Application, cwd: string): Promise<Page> {
   const page = await application.firstWindow();
   await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
   const result = await page.evaluate(openTrustedFixture, cwd);
@@ -40,7 +32,7 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
   await mkdir(cwd);
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await run('init', '--quiet', '--initial-branch=main');
     await run('config', 'user.name', 'UI Review');
@@ -59,11 +51,7 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
     await run('commit', '--quiet', '-m', 'local');
     await run('branch', 'new-branch');
     await writeFile(join(cwd, 'base.txt'), 'first draft\n');
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await open(application, cwd);
 
     await page.getByRole('button', { name: /Local Changes/u }).click();
@@ -87,7 +75,7 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
     ).toHaveValue('main');
     await dialog.getByRole('button', { name: 'Choose multiple branches…', exact: true }).click();
     await dialog.getByRole('checkbox', { name: 'Push new-branch', exact: true }).check();
-    await page.screenshot({ path: 'test-results/review-push.png' });
+    await page.screenshot({ path: test.info().outputPath('review-push.png') });
     await dialog.getByTestId('reference-dialog-submit').click();
     await expect(dialog).toHaveCount(0);
     await expect
@@ -132,7 +120,7 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
     await menu.getByRole('menuitem', { name: "Checkout 'main'", exact: true }).click();
     await expect(dialog.getByRole('radio', { name: 'Stash and reapply', exact: true })).toBeEnabled();
     await dialog.getByRole('radio', { name: 'Stash and reapply', exact: true }).check();
-    await page.screenshot({ path: 'test-results/review-checkout-dark.png' });
+    await page.screenshot({ path: test.info().outputPath('review-checkout-dark.png') });
     await dialog.getByTestId('reference-dialog-submit').click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => run('branch', '--show-current')).toBe('main');
@@ -149,14 +137,14 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
     await page.getByTestId('toolbar-pull').click();
     await dialog.getByRole('checkbox', { name: 'Rebase instead of merge', exact: true }).check();
     await dialog.getByRole('checkbox', { name: 'Stash and reapply local changes', exact: true }).check();
-    await page.screenshot({ path: 'test-results/review-pull-light.png' });
+    await page.screenshot({ path: test.info().outputPath('review-pull-light.png') });
     await dialog.getByTestId('reference-dialog-submit').click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => run('rev-parse', 'HEAD')).toBe(await run('rev-parse', 'refs/heads/topic'));
     await expect(page.getByTestId('reference-status')).toContainText('Pull');
     expect(await readFile(join(cwd, 'base.txt'), 'utf8')).toBe('third draft\n');
 
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(880, 600));
+    await application.control.send('window.set-bounds', { width: 880, height: 600 });
     const activity = page.getByTestId('activity');
     await expect(activity).toHaveCount(0);
     await page.getByTestId('toolbar-activity').click();
@@ -179,10 +167,10 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
       .poll(() => activity.evaluate((element) => element.getBoundingClientRect().right <= window.innerWidth))
       .toBe(true);
     await page.evaluate(() => window.desktop!.window.command({ action: 'reset-zoom' }));
-    await page.screenshot({ path: 'test-results/review-activity-minimum.png' });
+    await page.screenshot({ path: test.info().outputPath('review-activity-minimum.png') });
     await page.keyboard.press('Escape');
 
-    // A browser handoff is captured in the main process; the test never opens a real browser.
+    // The test build records a browser handoff; the test never opens a real browser.
     await run('remote', 'add', 'github', 'https://github.com/example/review-fixture.git');
     await run('update-ref', 'refs/remotes/github/main', await run('rev-parse', 'HEAD'));
     await page.keyboard.press('F5');
@@ -199,12 +187,6 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
     await dialog.getByTestId('reference-dialog-submit').click();
     await expect(dialog).toHaveCount(0);
     await expect.poll(() => run('config', 'branch.main.remote')).toBe('github');
-    await application.evaluate(({ shell }) => {
-      Object.assign(globalThis, { reviewedBrowserUrls: [] as string[] });
-      shell.openExternal = async (url: string) => {
-        (globalThis as { reviewedBrowserUrls?: string[] }).reviewedBrowserUrls!.push(url);
-      };
-    });
     await expect(async () => {
       await page.keyboard.press('Escape');
       await main.click({ button: 'right' });
@@ -214,9 +196,7 @@ test('review branch workflows preserve intent, refresh diffs and fit the support
     }).toPass({ timeout: 10000 });
     await page.getByRole('menuitem', { name: "Create Pull Request on 'github'…", exact: true }).click();
     await expect
-      .poll(() =>
-        application!.evaluate(() => (globalThis as { reviewedBrowserUrls?: string[] }).reviewedBrowserUrls),
-      )
+      .poll(async () => (await application!.desktop.opened()).map(({ target }) => target))
       .toEqual(['https://github.com/example/review-fixture/compare/main?expand=1']);
   } finally {
     await application?.close();
@@ -229,7 +209,7 @@ test('F15 saves a selected working file as a named stash from its context menu',
   const cwd = join(root, 'work');
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(cwd);
     await run('init', '--quiet', '--initial-branch=main');
@@ -243,11 +223,7 @@ test('F15 saves a selected working file as a named stash from its context menu',
     await writeFile(join(cwd, 'selected.txt'), 'selected change\n');
     await writeFile(join(cwd, 'other.txt'), 'other change\n');
 
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await open(application, cwd);
     // An empty section remembers expansion intent while the new stash is being created/read.
     await page.getByRole('treeitem', { name: 'Stashes', exact: true }).click();
@@ -283,11 +259,11 @@ for (const startup of ['ready', 'loading', 'dismissed', 'replaced'] as const)
         return (await git.run(args, { cwd })).stdout.trim();
       } catch (error) {
         if (error instanceof GitCommandError)
-          throw new Error(`Fixture git ${args.join(' ')} failed: ${error.stderr}`, { cause: error });
+          throw new Error(`Fixture git ${args.join(' ')} failed: ${error.result.stderr}`, { cause: error });
         throw error;
       }
     };
-    let application: ElectronApplication | undefined;
+    let application: Application | undefined;
     try {
       await mkdir(cwd);
       await run('init', '--quiet', '--initial-branch=main');
@@ -322,36 +298,18 @@ for (const startup of ['ready', 'loading', 'dismissed', 'replaced'] as const)
         stripTypeScriptTypes(await readFile(resolve('tests/fixtures/git-hook-gate.ts'), 'utf8')),
         { mode: 0o700 },
       );
-      application = await electron.launch({
-        chromiumSandbox: true,
-        args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-        env: {
-          ...environment(),
-          GIT_WORKBENCH_TEST_GIT_GATE: gate,
-        },
+      let referenceReads: Awaited<ReturnType<typeof installIpcGate>> | undefined;
+      application = await launch({
+        profile: join(root, 'profile'),
+        env: { GIT_WORKBENCH_TEST_GIT_GATE: gate },
       });
       if (startup !== 'ready') {
         const initialPage = await application.firstWindow();
         await expect(initialPage.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
-        await application.evaluate(({ ipcMain }) => {
-          const channel = 'repository:get-reference-context';
-          const handlers = (
-            ipcMain as unknown as {
-              _invokeHandlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
-            }
-          )._invokeHandlers;
-          const original = handlers.get(channel);
-          if (!original) throw new Error('Reference context handler was not registered.');
-          const state = globalThis as unknown as { releaseReferenceRead: () => void };
-          const gate = new Promise<void>((resolve) => {
-            state.releaseReferenceRead = resolve;
-          });
-          ipcMain.removeHandler(channel);
-          ipcMain.handle(channel, async (...args: unknown[]) => {
-            await gate;
-            return original(...args);
-          });
-        });
+        referenceReads = await installIpcGate(application, [
+          { channel: 'repository:get-reference-context', phase: 'before' },
+        ]);
+        await referenceReads.pause();
       }
       const page = await open(application, cwd);
 
@@ -369,9 +327,7 @@ for (const startup of ['ready', 'loading', 'dismissed', 'replaced'] as const)
             button: 'right',
             position: { x: 8, y: 10 },
           });
-        await application.evaluate(() =>
-          (globalThis as unknown as { releaseReferenceRead: () => void }).releaseReferenceRead(),
-        );
+        await referenceReads!.release();
         await expect(page.getByRole('button', { name: 'Branch', exact: true })).toBeEnabled();
         if (startup === 'dismissed' || startup === 'replaced') {
           await expect(featureMenu).toHaveCount(0);
@@ -436,7 +392,7 @@ test('F18 opens and executes the reviewed interactive rebase plan', async () => 
   const cwd = join(root, 'work');
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(cwd);
     await run('init', '--quiet', '--initial-branch=main');
@@ -453,11 +409,7 @@ test('F18 opens and executes the reviewed interactive rebase plan', async () => 
       await run('commit', '--quiet', '-m', `Add ${name}`);
     }
 
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
+    application = await launch({ profile: join(root, 'profile') });
     const page = await open(application, cwd);
     const baseRow = page.locator(`[data-testid="history-commit"][data-commit-id="${base}"]`);
     await baseRow.click({ button: 'right' });
@@ -489,7 +441,7 @@ test('a checkout hook outlives the control deadline without overwriting another 
   const release = join(root, 'hook-release');
   const git = new GitRunner();
   const run = async (cwd: string, ...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     for (const cwd of [first, second]) {
       await mkdir(cwd);
@@ -512,11 +464,7 @@ test('a checkout hook outlives the control deadline without overwriting another 
       `#!/usr/bin/env node\n${stripTypeScriptTypes(hookSource)}\n`,
       { mode: 0o755 },
     );
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment(),
-    });
+    application = await launch({ profile: join(root, 'profile') });
     await open(application, first);
     const page = await open(application, second);
     await page.getByRole('tab', { name: /^first, /u }).click();

@@ -41,8 +41,7 @@
     "test:capabilities": "node scripts/test-platform.ts",
     "ci:step": "node scripts/ci-step.ts",
     "test:watch": "vitest",
-    "test:e2e": "npm run typecheck && npm run build:electron && playwright test",
-    "test:e2e:tauri": "node scripts/e2e-tauri.ts",
+    "test:e2e": "node scripts/e2e.ts",
     "research:references": "node scripts/fork-references.ts",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
     "package": "npm run typecheck && npm run package:bundle",
@@ -53,7 +52,6 @@
     "release:publish": "node scripts/publish-release.ts",
     "package:aur": "node scripts/package-aur.ts",
     "test:aur": "node scripts/verify-aur.ts",
-    "test:p14": "npm run test:e2e -- tests/e2e/p14-accessibility.test.ts",
     "test:package": "node scripts/verify-package.ts",
     "package:dir": "npm run typecheck && node scripts/package-tauri.ts dir"
   },

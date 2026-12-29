@@ -16,29 +16,10 @@ async function directory() {
   return root;
 }
 
-it('preserves a failed child exit status and captures its diagnostics without installing a sandbox locally', async () => {
-  const root = await directory();
-  await expect(
-    execute(process.execPath, [resolve('scripts/ci-step.ts'), 'sandbox'], {
-      env: {
-        ...process.env,
-        npm_execpath: 'unused-for-direct-node-step',
-        CI_REPORT_DIR: root,
-        GITHUB_ACTIONS: 'false',
-      },
-    }),
-  ).rejects.toMatchObject({ code: 1 });
-  expect(JSON.parse(await readFile(join(root, 'sandbox.step.json'), 'utf8'))).toMatchObject({
-    name: 'sandbox',
-    exitCode: 1,
-  });
-  expect(await readFile(join(root, 'sandbox.log'), 'utf8')).toContain('restricted to Linux GitHub Actions');
-});
-
 it.each([
-  ['build', 'build:electron', 0],
+  ['desktop', 'test:e2e', 0],
   ['package', 'package:bundle', 7],
-] as const)('records the %s bundle step without masking its exit status', async (step, script, exitCode) => {
+] as const)('records the %s step without masking its exit status', async (step, script, exitCode) => {
   const root = await directory();
   const pending = execute(process.execPath, [resolve('scripts/ci-step.ts'), step], {
     env: {

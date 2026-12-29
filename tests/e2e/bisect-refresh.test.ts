@@ -1,9 +1,9 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect as baseExpect, test } from '@playwright/test';
+import { expect as baseExpect, launch, test } from './support';
 import type { Locator, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 import { installIpcGate } from './ipc-gate';
 
@@ -28,16 +28,7 @@ async function fixture() {
     commits.push(await run('rev-parse', 'HEAD'));
   }
   const originalRefs = await run('show-ref');
-  const app = await electron.launch({
-    chromiumSandbox: true,
-    args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-    env: {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key)),
-      ),
-      ELECTRON_RENDERER_URL: '',
-    },
-  });
+  const app = await launch({ profile: join(root, 'profile') });
   const page = await app.firstWindow();
   const gate = await installIpcGate(app, [
     { channel: 'repository:get-bisect', phase: 'after' },

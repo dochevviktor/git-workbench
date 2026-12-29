@@ -1,25 +1,16 @@
 import { openTrustedFixture } from './trusted-fixture';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
 import { statisticsFixture } from '../statistics-fixture';
 
 test('F35 statistics and treemap: totals, dates, selection, empty state, refresh and keyboard close', async () => {
   const f = await statisticsFixture();
-  let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let app: Application | undefined;
   try {
     await f.populate();
     const refs = await f.run('show-ref');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(f.root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(f.root, 'profile') });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, f.cwd);

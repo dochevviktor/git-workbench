@@ -1,36 +1,25 @@
 /**
  * What an end-to-end test imports: `test`, `expect` and `launch`.
  *
- * A test file written against this module runs on both targets. Which one is decided by the
- * Playwright project (`playwright.config.ts`, switched by `GW_E2E_TARGET`):
- *
- * - `electron`: `launch` is Playwright's `_electron.launch`, and the pages and locators are
- *   Playwright's own objects.
- * - `tauri`: `launch` starts the Tauri binary on the private headless desktop through WebDriver,
- *   and the pages and locators are those of `tauri-page.ts`, typed as Playwright's.
- *
- * `expect` is Playwright's in both cases. Every application a test launches is closed when the
- * test ends, and a failed test keeps a picture and the document of every window, the windows'
- * consoles and the application's output in its output directory.
+ * `launch` starts the test build of the application on a private headless desktop, through
+ * WebDriver. The pages and locators are those of `tauri-page.ts`, typed as Playwright's, and
+ * `expect` is Playwright's own. Every application a test launches is closed when the test ends,
+ * and a failed test keeps a picture and the document of every window, the windows' consoles and the
+ * application's output in its output directory.
  */
 
-import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { _electron as electron, expect, test as base } from '@playwright/test';
-import type { ElectronApplication, Page, TestInfo } from '@playwright/test';
+import { expect, test as base } from '@playwright/test';
+import type { Page, TestInfo } from '@playwright/test';
 import type { AskedDialog, ControlConnection, DialogRule, OpenedTarget, WindowInfo } from './control.ts';
-import { electronDesktop } from './electron-desktop.ts';
 import { FakeHttpServer } from './fake-http.ts';
 import type { FakeHttpAnswer, FakeHttpRequest, SentHttpRequest } from './fake-http.ts';
 import { isRunning, privateEnvironment, ProcessGroup, startDesktop } from './headless-desktop.ts';
 import type { Desktop } from './headless-desktop.ts';
-import { UnsupportedError } from './progress.ts';
 import { TauriApplication } from './tauri-app.ts';
 import type { TauriPage } from './tauri-page.ts';
 import type { TauriRun } from './tauri-app.ts';
-
-export type Target = 'electron' | 'tauri';
 
 export { expect };
 export type { AskedDialog, DialogRule, FakeHttpRequest, OpenedTarget, SentHttpRequest, WindowInfo };
@@ -44,8 +33,7 @@ export function tauriBinary(): string {
 
 /**
  * The desktop around the application, as a test scripts and inspects it: native dialogs, what was
- * handed to the system, the clipboard, the windows. Under Tauri this is the control channel of the
- * test build; under Electron the same calls are answered by doubles in the main process.
+ * handed to the system, the clipboard, the windows. The control channel of the test build answers it.
  */
 export interface DesktopDouble {
   /** Adds rules that answer native dialogs. Without a matching rule a dialog is cancelled. */
@@ -70,7 +58,7 @@ export interface LaunchOptions {
   /** Added to the environment the application gets. */
   env?: Record<string, string | undefined>;
   /**
-   * Tauri only: the double of the system's credential store at the start. `key` is what it holds
+   * The double of the system's credential store at the start. `key` is what it holds
    * (base64 of 32 bytes; give two launches the same one and the second reads what the first saved),
    * `failure` makes it fail until `secrets.set-failure` says otherwise. Without either it is a
    * working store without a key.
@@ -79,35 +67,30 @@ export interface LaunchOptions {
 }
 
 export interface Application {
-  readonly target: Target;
   firstWindow(): Promise<Page>;
   windows(): Page[];
   /** Resolves with the next window the application opens. */
   waitForWindow(options?: { timeout?: number }): Promise<Page>;
   close(): Promise<void>;
-  /** Tauri only: the label of a window, by which the commands of {@link control} name it. */
+  /** The label of a window, by which the commands of {@link control} name it. */
   labelOf(page: Page): Promise<string>;
   readonly desktop: DesktopDouble;
   /**
-   * The control channel of the Tauri test build, for what {@link DesktopDouble} does not cover:
-   * window commands and bounds, zoom, theme, IPC gates, the HTTP route, the secret store.
-   * Throws under Electron.
+   * The control channel of the test build, for what {@link DesktopDouble} does not cover: window
+   * commands and bounds, theme, IPC gates, the HTTP route, the secret store.
    */
   readonly control: ControlConnection;
-  /** Playwright's application object. Throws under Tauri: there is no main process to evaluate in. */
-  readonly electron: ElectronApplication;
-  /** The Tauri application object (process, exit status, output). Throws under Electron. */
+  /** The application itself: process, exit status, output, memory. */
   readonly tauri: TauriApplication;
 }
 
-interface WorkerTauri {
+interface WorkerDesktop {
   readonly group: ProcessGroup;
   readonly desktop: Desktop;
 }
 
 interface Running {
-  readonly target: Target;
-  readonly tauri: WorkerTauri | undefined;
+  readonly tauri: WorkerDesktop;
   readonly testInfo: TestInfo;
   readonly started: number;
   readonly applications: {
@@ -137,67 +120,7 @@ function ceilingOf(state: Running): number {
   return timeout > 0 ? state.started + timeout - closingMargin : Number.MAX_SAFE_INTEGER;
 }
 
-/** The environment Electron gets on Linux: no display at all, as `launch-options.ts` runs it. */
-function electronEnvironment(extra: Record<string, string | undefined>): Record<string, string> {
-  const environment: Record<string, string> = {};
-  for (const [key, value] of Object.entries({ ...process.env, ELECTRON_RENDERER_URL: '', ...extra })) {
-    if (value === undefined) continue;
-    if (
-      process.platform === 'linux' &&
-      !process.env.ELECTRON_TEST_OZONE_PLATFORM &&
-      ['DISPLAY', 'WAYLAND_DISPLAY'].includes(key)
-    )
-      continue;
-    environment[key] = value;
-  }
-  return environment;
-}
-
-async function launchElectron(state: Running, options: LaunchOptions): Promise<Application> {
-  const executablePath = process.env.ELECTRON_TEST_EXECUTABLE;
-  const ozone = process.env.ELECTRON_TEST_OZONE_PLATFORM ?? 'headless';
-  const application = await electron.launch({
-    chromiumSandbox: true,
-    ...(executablePath ? { executablePath } : {}),
-    args: [
-      ...(executablePath ? [] : ['.']),
-      `--user-data-dir=${options.profile}`,
-      ...(process.platform === 'linux'
-        ? [
-            `--ozone-platform=${ozone}`,
-            ...(ozone === 'headless' || process.env.ELECTRON_TEST_DISABLE_GPU ? ['--disable-gpu'] : []),
-          ]
-        : []),
-      ...(options.args ?? []),
-    ],
-    env: electronEnvironment(options.env ?? {}),
-  });
-  const wrapped: Application = {
-    target: 'electron',
-    firstWindow: () => application.firstWindow(),
-    windows: () => application.windows(),
-    waitForWindow: (waitOptions) => application.waitForEvent('window', waitOptions),
-    close: () => application.close(),
-    labelOf: () => {
-      throw new UnsupportedError('A window has a label only when the target is Tauri.');
-    },
-    desktop: electronDesktop(application),
-    get control(): ControlConnection {
-      throw new UnsupportedError(
-        'application.control is the control channel of the Tauri test build. Under Electron use application.electron.evaluate(...).',
-      );
-    },
-    electron: application,
-    get tauri(): TauriApplication {
-      throw new UnsupportedError('application.tauri exists only when the target is Tauri.');
-    },
-  };
-  state.applications.push({ application: wrapped, evidence: () => Promise.resolve([]) });
-  return wrapped;
-}
-
 function tauriRun(state: Running): TauriRun {
-  if (!state.tauri) throw new Error('The private desktop of the Tauri target was not started.');
   return {
     group: state.tauri.group,
     desktop: state.tauri.desktop,
@@ -210,7 +133,9 @@ function tauriRun(state: Running): TauriRun {
   };
 }
 
-async function launchTauri(state: Running, options: LaunchOptions): Promise<Application> {
+/** Starts the application under test. */
+export async function launch(options: LaunchOptions): Promise<Application> {
+  const state = current();
   const { credentialStore, ...rest } = options;
   const application = await TauriApplication.launch(tauriRun(state), {
     ...rest,
@@ -222,7 +147,6 @@ async function launchTauri(state: Running, options: LaunchOptions): Promise<Appl
   });
   const control = application.control;
   const wrapped: Application = {
-    target: 'tauri',
     // The pages are typed as Playwright's: tests are written once, against Playwright's types.
     firstWindow: () => application.firstWindow() as unknown as Promise<Page>,
     windows: () => application.windows() as unknown as Page[],
@@ -243,11 +167,6 @@ async function launchTauri(state: Running, options: LaunchOptions): Promise<Appl
       },
     },
     control,
-    get electron(): ElectronApplication {
-      throw new UnsupportedError(
-        "application.electron is Playwright's Electron application. The Tauri application has no main process to evaluate in: use application.desktop or application.control.",
-      );
-    },
     tauri: application,
   };
   state.applications.push({
@@ -257,26 +176,14 @@ async function launchTauri(state: Running, options: LaunchOptions): Promise<Appl
   return wrapped;
 }
 
-/** Starts the application under test on the target of the running project. */
-export function launch(options: LaunchOptions): Promise<Application> {
-  const state = current();
-  return state.target === 'tauri' ? launchTauri(state, options) : launchElectron(state, options);
-}
-
 /**
- * Answers every HTTP request of the application's backend from the test, as the Electron tests did
- * by replacing `fetch`. See `fake-http.ts`. The server is closed when the test ends; an application
- * that is started again needs its own call.
+ * Answers every HTTP request of the application's backend from the test. See `fake-http.ts`. The
+ * server is closed when the test ends; an application that is started again needs its own call.
  */
 export async function fakeHttp(application: Application, answer: FakeHttpAnswer): Promise<FakeHttpServer> {
   const server = await FakeHttpServer.start(application.control, answer);
   current().servers.push(server);
   return server;
-}
-
-/** The target the running test drives. */
-export function target(): Target {
-  return current().target;
 }
 
 export interface SecondLaunch {
@@ -295,27 +202,6 @@ export function launchSecondInstance(options: LaunchOptions & { cwd?: string }):
   const state = current();
   let output = '';
   const collect = (chunk: Buffer) => (output += chunk.toString('utf8'));
-  if (state.target === 'electron') {
-    const executablePath = process.env.ELECTRON_TEST_EXECUTABLE;
-    const electronBinary = executablePath ?? join(repository, 'node_modules/.bin/electron');
-    const child = spawn(
-      electronBinary,
-      [
-        ...(executablePath ? [] : [repository]),
-        `--user-data-dir=${options.profile}`,
-        ...(process.platform === 'linux' ? ['--ozone-platform=headless', '--disable-gpu'] : []),
-        ...(options.args ?? []),
-      ],
-      {
-        cwd: options.cwd ?? repository,
-        env: electronEnvironment(options.env ?? {}),
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    return { exited: new Promise((done) => child.once('exit', (code) => done(code))), output: () => output };
-  }
   const run = tauriRun(state);
   const started = run.group.start(
     `second-launch-${Date.now()}`,
@@ -333,9 +219,7 @@ export function launchSecondInstance(options: LaunchOptions & { cwd?: string }):
 }
 
 interface WorkerFixtures {
-  /** Which application the tests drive. Set per project in `playwright.config.ts`. */
-  target: Target;
-  tauriDesktop: WorkerTauri | undefined;
+  tauriDesktop: WorkerDesktop;
 }
 
 interface TestFixtures {
@@ -343,16 +227,11 @@ interface TestFixtures {
 }
 
 export const test = base.extend<TestFixtures, WorkerFixtures>({
-  target: ['electron', { option: true, scope: 'worker' }],
-
   // One private desktop per worker: its own session bus and its own headless compositor. Nothing
   // of it is visible on the desktop the run was started from.
   tauriDesktop: [
-    async ({ target: selected }, use) => {
-      if (selected !== 'tauri') {
-        await use(undefined);
-        return;
-      }
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use) => {
       const group = new ProcessGroup();
       group.startReaper();
       let mine: number[];
@@ -371,9 +250,8 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   ],
 
   applicationsOfTheTest: [
-    async ({ target: selected, tauriDesktop }, use, testInfo) => {
+    async ({ tauriDesktop }, use, testInfo) => {
       const state: Running = {
-        target: selected,
         tauri: tauriDesktop,
         testInfo,
         started: Date.now(),

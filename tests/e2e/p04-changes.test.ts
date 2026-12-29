@@ -1,10 +1,12 @@
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Locator, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import type { Locator, Page } from '@playwright/test';
+import { GitRunner } from '../helpers/git';
+import { expect, test } from './support';
+import type { Application } from './support';
 import { openTrustedFixture } from './trusted-fixture';
+import { start } from './fixture';
 
 async function dragText(page: Page, line: Locator) {
   const rect = await line.locator('code').evaluate((code) => {
@@ -22,7 +24,7 @@ async function dragText(page: Page, line: Locator) {
 test('P04 syntax, selected text staging/inverse, discard guard, commit failure and compact layouts', async () => {
   const root = await mkdtemp(join(tmpdir(), 'git-workbench-p04-'));
   const repository = join(root, 'repository');
-  let application: ElectronApplication | undefined;
+  let application: Application | undefined;
   try {
     await mkdir(join(repository, 'src'), { recursive: true });
     const git = new GitRunner();
@@ -48,25 +50,15 @@ test('P04 syntax, selected text staging/inverse, discard guard, commit failure a
     await writeFile(path, workingText);
     await writeFile(join(repository, 'untracked.txt'), 'keep untracked\n');
     await writeFile(join(repository, 'ignored.txt'), 'keep ignored\n');
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    env.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-    const page = await application.firstWindow();
+    const started = await start(join(root, 'profile'));
+    application = started.app;
+    const page = started.page;
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
-    await expect
-      .poll(() => application!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()))
-      .toBe(true);
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1380, 850));
+    const desktop = application.desktop;
+    const control = application.control;
+    await expect.poll(async () => (await desktop.windows())[0]?.visible).toBe(true);
+    await control.send('window.set-bounds', { width: 1380, height: 850 });
     expect((await page.evaluate(openTrustedFixture, repository)).ok).toBe(true);
     await page.reload();
     await page.getByRole('button', { name: /^Local Changes/u }).click();
@@ -176,7 +168,7 @@ test('P04 syntax, selected text staging/inverse, discard guard, commit failure a
     await page.getByRole('button', { name: 'Appearance', exact: true }).click();
     await page.getByRole('menuitemradio', { name: 'Dark', exact: true }).click();
     await page.screenshot({ path: test.info().outputPath('p04-dark.png') });
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(880, 600));
+    await control.send('window.set-bounds', { width: 880, height: 600 });
     await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([880, 600]);
     const divider = page.getByRole('separator', { name: 'Resize local changes file list', exact: true });
     await divider.focus();

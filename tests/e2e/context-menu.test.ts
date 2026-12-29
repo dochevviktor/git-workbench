@@ -1,10 +1,9 @@
-// The right-click menus over text. There is no Electron test of this name: the shell and the web
-// view of the Tauri build are what they depend on. Found while p08-investigation was ported.
+// The right-click menus over text. The shell and the web view are what they depend on.
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator } from '@playwright/test';
-import { expect, test } from '../support';
-import { openTrustedFixture } from '../trusted-fixture';
+import { expect, test } from './support';
+import { openTrustedFixture } from './trusted-fixture';
 import { auditFixture, selectText } from './fixture';
 
 test('a text field and selected text have the menu of the application, and nothing has the one of the web view', async () => {

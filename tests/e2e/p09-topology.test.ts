@@ -1,9 +1,12 @@
+// The fetch of a nested submodule from a local path needs the user's permission in the Git
+// configuration.
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication, Page } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import type { Page } from '@playwright/test';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
 async function fixture() {
@@ -23,18 +26,8 @@ async function fixture() {
     await runAt(path, 'commit', '-qm', 'Module baseline');
   };
   await init(cwd);
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: {
-        ...Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key)),
-        ),
-        ELECTRON_RENDERER_URL: '',
-      },
-    });
-  const open = async (app: ElectronApplication) => {
+  const relaunch = (env: Record<string, string> = {}) => launch({ profile: join(root, 'profile'), env });
+  const open = async (app: Application) => {
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, cwd);
@@ -43,7 +36,7 @@ async function fixture() {
     await expect(page.getByTestId('history-commit').first()).toBeVisible();
     return { page, id: opened.value.id };
   };
-  return { root, cwd, git, run, runAt, init, launch, open };
+  return { root, cwd, git, run, runAt, init, relaunch, open };
 }
 
 async function dark(page: Page) {
@@ -53,11 +46,11 @@ async function dark(page: Page) {
 
 test('P09 worktree identity, locking and exact removal review preserve Cancel and shared branches', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await f.run('branch', 'feature');
     const head = await f.run('rev-parse', 'main');
-    app = await f.launch();
+    app = await f.relaunch();
     const { page } = await f.open(app);
     await page.getByRole('treeitem', { name: 'feature', exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: "Create Worktree from 'feature'…", exact: true }).click();
@@ -99,7 +92,7 @@ test('P09 worktree identity, locking and exact removal review preserve Cancel an
     await expect(remove).toContainText(linked);
     await expect(remove).toContainText('Keep for review');
     await expect(remove.getByTestId('reference-dialog-submit')).toBeDisabled();
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(880, 600));
+    await app.control.send('window.set-bounds', { width: 880, height: 600 });
     await page.screenshot({ path: test.info().outputPath('worktree-remove-dark-small.png') });
     const bounds = (await remove.boundingBox())!;
     expect(bounds.y).toBeGreaterThanOrEqual(0);
@@ -123,7 +116,7 @@ test('P09 worktree identity, locking and exact removal review preserve Cancel an
 
 test('P09 submodule revision graph, nested scope and removal review use actual child state', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     const source = join(f.root, 'module-source');
     const deep = join(f.root, 'deep');
@@ -137,7 +130,11 @@ test('P09 submodule revision graph, nested scope and removal review use actual c
     await f.runAt(source, 'commit', '-qam', 'Module advance');
     await f.runAt(join(f.cwd, 'modules/demo'), 'fetch', '-q');
     await f.runAt(join(f.cwd, 'modules/demo'), 'checkout', '-q', 'origin/main');
-    app = await f.launch();
+    // Git fetches no submodule from a local path unless the user's configuration says so, and the
+    // application does not pass that permission along by itself.
+    const configuration = join(f.root, 'gitconfig');
+    await writeFile(configuration, '[commit]\n\tgpgsign = false\n[protocol "file"]\n\tallow = always\n');
+    app = await f.relaunch({ GIT_CONFIG_GLOBAL: configuration });
     const { page, id } = await f.open(app);
     await page.getByRole('button', { name: /^Local Changes/u }).click();
     const preview = page.getByTestId('submodule-preview');
@@ -204,10 +201,10 @@ test('P09 submodule revision graph, nested scope and removal review use actual c
 
 test('P09 Git-flow feature finish resumes after app restart and preserves production', async () => {
   const f = await fixture();
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     const production = await f.run('rev-parse', 'main');
-    app = await f.launch();
+    app = await f.relaunch();
     let { page } = await f.open(app);
     await page.getByRole('button', { name: 'Git-flow', exact: true }).click();
     const initialize = page.getByRole('dialog', { name: 'Initialize Git-flow', exact: true });
@@ -237,7 +234,7 @@ test('P09 Git-flow feature finish resumes after app restart and preserves produc
     await finish.getByTestId('reference-dialog-submit').click();
     await expect(page.locator('.p09-flow-recovery')).toContainText('Resolve conflicts');
     await app.close();
-    app = await f.launch();
+    app = await f.relaunch();
     page = await app.firstWindow();
     await expect(page.locator('.p09-flow-recovery')).toContainText("'conflict'");
     await dark(page);

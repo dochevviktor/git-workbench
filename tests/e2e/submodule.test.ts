@@ -2,8 +2,9 @@ import { openTrustedFixture } from './trusted-fixture';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 
 async function initRepository(git: GitRunner, path: string, file: string, content: string): Promise<void> {
   await mkdir(path, { recursive: true });
@@ -21,7 +22,7 @@ test('F23 reads submodule state, shows revision cards, opens the child tab, and 
   const parent = join(root, 'parent');
   const profile = join(root, 'profile');
   const git = new GitRunner();
-  let application: Awaited<ReturnType<typeof electron.launch>> | undefined;
+  let application: Application | undefined;
   try {
     await initRepository(git, source, 'module.txt', 'baseline\n');
     await initRepository(git, parent, 'parent.txt', 'parent\n');
@@ -31,17 +32,7 @@ test('F23 reads submodule state, shows revision cards, opens the child tab, and 
     );
     await git.run(['commit', '--quiet', '-m', 'add module'], { cwd: parent });
 
-    const environment = Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-      ),
-    ) as Record<string, string>;
-    environment.ELECTRON_RENDERER_URL = '';
-    application = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${profile}`, '--ozone-platform=headless', '--disable-gpu'],
-      env: environment,
-    });
+    application = await launch({ profile });
     const page = await application.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     const opened = await page.evaluate(openTrustedFixture, parent);
@@ -77,7 +68,7 @@ test('F23 reads submodule state, shows revision cards, opens the child tab, and 
     await expect(page.getByTestId('submodule-preview')).toBeVisible();
     await expect(page.getByTestId('submodule-preview')).toContainText("Submodule 'demo'");
     await expect(page.getByTestId('submodule-preview')).toContainText('1 uncommitted file');
-    await page.screenshot({ path: 'test-results/f23-submodule-dirty-card.png' });
+    await page.screenshot({ path: test.info().outputPath('f23-submodule-dirty-card.png') });
 
     await page.getByRole('button', { name: 'Open Submodule', exact: true }).click();
     await expect(page.getByRole('tab', { name: /^parent: demo,/u })).toBeVisible();

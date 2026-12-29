@@ -1,90 +1,28 @@
 import { randomUUID } from 'node:crypto';
-import { expect } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
+import { expect } from './support';
+import type { Application } from './support';
 
-interface GateState {
-  pause: () => void;
-  release: () => void;
-  entered: number;
-  dispose: () => void;
-}
-interface GateGlobals {
-  testIpcGates?: Map<string, GateState>;
-}
-
-/** Delay only selected IPC calls. Original handlers still validate and execute real backend work. */
+/**
+ * Delays only selected IPC calls. The real handlers still validate and do the real work.
+ *
+ * The test build of the shell holds the calls (`src-tauri/src/e2e/gate.rs`), asked over the control
+ * channel. A gate holds nothing until it is paused.
+ */
 export async function installIpcGate(
-  app: ElectronApplication,
+  application: Application,
   rules: readonly { channel: string; phase: 'before' | 'after' }[],
 ) {
   const id = randomUUID();
-  await app.evaluate(
-    ({ ipcMain }, { id, rules }) => {
-      const handlers = (
-        ipcMain as unknown as {
-          _invokeHandlers: Map<string, (...args: unknown[]) => Promise<unknown>>;
-        }
-      )._invokeHandlers;
-      const globals = globalThis as GateGlobals;
-      const gates = (globals.testIpcGates ??= new Map());
-      let pending: { promise: Promise<void>; release: () => void } | undefined;
-      const restore: Array<() => void> = [];
-      const state: GateState = {
-        entered: 0,
-        pause() {
-          if (pending) throw new Error('IPC gate is already paused.');
-          state.entered = 0;
-          let release = () => {};
-          const promise = new Promise<void>((resolve) => {
-            release = resolve;
-          });
-          pending = { promise, release };
-        },
-        release() {
-          pending?.release();
-          pending = undefined;
-        },
-        dispose() {
-          state.release();
-          for (const reset of restore) reset();
-          gates.delete(id);
-        },
-      };
-      const wait = async () => {
-        if (!pending) return;
-        state.entered++;
-        await pending.promise;
-      };
-      for (const { channel, phase } of rules) {
-        const original = handlers.get(channel);
-        if (!original) throw new Error(`Missing ${channel} handler.`);
-        const wrapped = async (...args: unknown[]) => {
-          if (phase === 'before') await wait();
-          const result = await original(...args);
-          if (phase === 'after') await wait();
-          return result;
-        };
-        ipcMain.removeHandler(channel);
-        ipcMain.handle(channel, wrapped);
-        restore.push(() => {
-          if (handlers.get(channel) !== wrapped) return;
-          ipcMain.removeHandler(channel);
-          ipcMain.handle(channel, original);
-        });
-      }
-      gates.set(id, state);
-    },
-    { id, rules: [...rules] },
-  );
+  const control = application.control;
+  await control.send('gate.install', { id, rules: [...rules] });
   return {
-    pause: () => app.evaluate((_, id) => (globalThis as GateGlobals).testIpcGates!.get(id)!.pause(), id),
-    release: () => app.evaluate((_, id) => (globalThis as GateGlobals).testIpcGates!.get(id)?.release(), id),
+    pause: () => control.send('gate.pause', { id }),
+    release: () => control.send('gate.release', { id }),
+    /** How many calls are, or were, held since the last pause. */
+    entered: async () => Number(await control.send('gate.entered', { id })),
     wait: () =>
-      expect
-        .poll(() =>
-          app.evaluate((_, id) => (globalThis as GateGlobals).testIpcGates!.get(id)?.entered ?? 0, id),
-        )
-        .toBeGreaterThan(0),
-    dispose: () => app.evaluate((_, id) => (globalThis as GateGlobals).testIpcGates!.get(id)?.dispose(), id),
+      expect.poll(async () => Number(await control.send('gate.entered', { id }))).toBeGreaterThan(0),
+    dispose: () =>
+      control.closed ? Promise.resolve() : control.send('gate.dispose', { id }).then(() => undefined),
   };
 }

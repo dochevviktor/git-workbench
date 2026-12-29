@@ -1,13 +1,12 @@
 // What the window says about work that an action would leave out or delete: nested repositories in
-// Local Changes, and the changed paths in the dialog that removes a worktree. New behaviour of the
-// Tauri application, without a counterpart in tests/e2e.
+// Local Changes, and the changed paths in the dialog that removes a worktree.
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { GitRunner } from '../../helpers/git';
-import { expect, test } from '../support';
-import type { Application } from '../support';
-import { openTrustedFixture } from '../trusted-fixture';
+import { GitRunner } from '../helpers/git';
+import { expect, test } from './support';
+import type { Application } from './support';
+import { openTrustedFixture } from './trusted-fixture';
 import { start } from './fixture';
 
 async function fixture() {

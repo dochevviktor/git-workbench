@@ -1,9 +1,9 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { _electron as electron, expect, test } from '@playwright/test';
-import type { ElectronApplication } from '@playwright/test';
-import { GitRunner } from '../../src/backend/git/runner';
+import { expect, launch, test } from './support';
+import type { Application } from './support';
+import { GitRunner } from '../helpers/git';
 import { openTrustedFixture } from './trusted-fixture';
 
 test('P06 conflict presentation, restart and merge completion', async () => {
@@ -11,13 +11,7 @@ test('P06 conflict presentation, restart and merge completion', async () => {
   const cwd = join(root, 'work');
   const git = new GitRunner();
   const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  let app: ElectronApplication | undefined;
+  let app: Application | undefined;
   try {
     await mkdir(cwd);
     await run('init', '--quiet', '--initial-branch=main');
@@ -33,11 +27,7 @@ test('P06 conflict presentation, restart and merge completion', async () => {
     await run('checkout', '--quiet', 'main');
     await writeFile(join(cwd, 'conflict.txt'), 'header\nmain\nfooter\n');
     await run('commit', '--quiet', '-am', 'Main value');
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(root, 'profile') });
     const page = await app.firstWindow();
     await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
     expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
@@ -46,7 +36,7 @@ test('P06 conflict presentation, restart and merge completion', async () => {
       document.documentElement.style.colorScheme = 'light';
     });
     await expect(page.getByTestId('history-commit').first()).toBeVisible();
-    const captures = `test-results/p06-${process.env.P06_CAPTURE ?? 'after'}`;
+    const captures = test.info().outputPath('p06');
     await page.getByRole('treeitem', { name: 'feature', exact: true }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: "Merge 'feature' into 'main'…", exact: true }).click();
     await expect(page.getByTestId('reference-dialog-submit')).toBeEnabled();
@@ -78,11 +68,7 @@ test('P06 conflict presentation, restart and merge completion', async () => {
     await page.screenshot({ path: `${captures}/resolver-small.png` });
     await resolver.getByRole('button', { name: 'Cancel', exact: true }).click();
     await app.close();
-    app = await electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
+    app = await launch({ profile: join(root, 'profile') });
     const reopened = await app.firstWindow();
     await expect(reopened.getByTestId('recovery-panel')).toContainText('merge');
     await reopened.getByRole('button', { name: /Local Changes/u }).click();
@@ -141,19 +127,8 @@ async function uiFixture(kind: 'binary' | 'text' | 'lines' | 'multi') {
     );
     await run('commit', '--quiet', '-am', 'Main');
   } else await file(lines.replace('line 2\n', 'selected\n').replace('line 22\n', 'remaining\n'));
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key, value]) => value !== undefined && !['DISPLAY', 'WAYLAND_DISPLAY'].includes(key),
-    ),
-  ) as Record<string, string>;
-  env.ELECTRON_RENDERER_URL = '';
-  const launch = () =>
-    electron.launch({
-      chromiumSandbox: true,
-      args: ['.', `--user-data-dir=${join(root, 'profile')}`, '--ozone-platform=headless', '--disable-gpu'],
-      env,
-    });
-  let app = await launch();
+  const relaunch = () => launch({ profile: join(root, 'profile') });
+  let app = await relaunch();
   const page = await app.firstWindow();
   await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
   expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
@@ -168,7 +143,7 @@ async function uiFixture(kind: 'binary' | 'text' | 'lines' | 'multi') {
     page,
     restart: async () => {
       await app.close();
-      app = await launch();
+      app = await relaunch();
       return app.firstWindow();
     },
     close: async () => {
@@ -187,7 +162,7 @@ test('P06 binary choices require an explicit decision and Abort Cancel preserves
     await page.getByRole('button', { name: 'Abort merge…', exact: true }).click();
     const abort = page.getByRole('dialog', { name: 'Abort merge?', exact: true });
     const index = await f.run('ls-files', '--stage');
-    await page.screenshot({ path: 'test-results/p06-after/abort.png' });
+    await page.screenshot({ path: test.info().outputPath('p06/abort.png') });
     await abort.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await f.run('ls-files', '--stage')).toBe(index);
     await page.getByTestId('recovery-panel').getByRole('button', { name: 'Resolve', exact: true }).click();
@@ -197,7 +172,7 @@ test('P06 binary choices require an explicit decision and Abort Cancel preserves
     const resolver = page.getByTestId('conflict-resolver');
     await expect(resolver.getByRole('button', { name: 'Resolve and Stage' })).toBeDisabled();
     await resolver.getByRole('button', { name: 'Use incoming', exact: true }).click();
-    await page.screenshot({ path: 'test-results/p06-after/binary.png' });
+    await page.screenshot({ path: test.info().outputPath('p06/binary.png') });
     await resolver.getByRole('button', { name: 'Resolve and Stage' }).click();
     await expect.poll(() => f.run('ls-files', '--unmerged')).toBe('');
     expect(await readFile(join(f.cwd, 'value.txt'))).toEqual(Buffer.from([0, 2]));
@@ -222,7 +197,7 @@ test('P06 stashes a hunk from Local Changes with a read-only Cancel', async () =
     await page.getByTestId('diff-hunk-stash').first().click();
     const dialog = page.getByTestId('stash-dialog');
     await expect(dialog).toContainText('Selected hunk in value.txt');
-    await page.screenshot({ path: 'test-results/p06-after/partial-stash.png' });
+    await page.screenshot({ path: test.info().outputPath('p06/partial-stash.png') });
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(await f.run('stash', 'list')).toBe('');
     expect(await readFile(join(f.cwd, 'value.txt'), 'utf8')).toContain('selected');
@@ -258,7 +233,7 @@ test('P06 resumes an external rebase through the composer after restart', async 
     await preview.getByRole('button', { name: 'Choose Commit being replayed', exact: true }).click();
     await expect(page.getByTestId('commit-submit')).toHaveText('Continue Rebase');
     await expect(page.getByTestId('commit-submit')).toBeEnabled();
-    await page.screenshot({ path: 'test-results/p06-after/rebase-continue.png' });
+    await page.screenshot({ path: test.info().outputPath('p06/rebase-continue.png') });
     await page.getByTestId('commit-submit').click();
     await expect.poll(() => f.run('branch', '--show-current')).toBe('main');
     expect(await f.run('show', '-s', '--format=%P', 'HEAD')).toBe(feature);
@@ -290,7 +265,7 @@ test('P06 branch drag reviews and multi-region choices preserve surrounding line
     await expect(resolver).toContainText('1/2 conflict regions resolved');
     await resolver.getByRole('button', { name: 'Use both', exact: true }).click();
     await expect(resolver).toContainText('2/2 conflict regions resolved');
-    await page.screenshot({ path: 'test-results/p06-after/multi-region.png' });
+    await page.screenshot({ path: test.info().outputPath('p06/multi-region.png') });
     await resolver.getByRole('button', { name: 'Resolve and Stage', exact: true }).click();
     await expect.poll(() => f.run('ls-files', '--unmerged')).toBe('');
     expect(await readFile(join(f.cwd, 'value.txt'), 'utf8')).toBe(

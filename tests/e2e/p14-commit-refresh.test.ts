@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect as baseExpect, test } from '@playwright/test';
-import { auditFixture } from './p14-fixture';
+import { expect as baseExpect, test } from './support';
+import { auditFixture } from './fixture';
 import { installIpcGate } from './ipc-gate';
 
 // Leave time for the renderer to reconcile a deliberately held request on hosted runners.

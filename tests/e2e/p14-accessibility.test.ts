@@ -1,19 +1,17 @@
+// WebKitGTK has no forced colours, so that part checks the application's own rules for them (see
+// `emulateMedia`). The web process is killed by its id.
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
-import { auditFixture } from './p14-fixture';
+import { expect, test } from './support';
+import { analyzeAccessibility } from './support/axe';
+import { auditFixture } from './fixture';
 
 test('P14 accessibility: manager, history, changes, preferences and palette in both themes', async () => {
   test.setTimeout(180_000);
   const f = await auditFixture();
   const { page } = f;
   const audit = async (state: string) => {
-    const result = await new AxeBuilder({ page })
-      // Electron cannot create axe's auxiliary browser tab. This app has no cross-origin frames.
-      .setLegacyMode(true)
-      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-      .analyze();
+    const result = await analyzeAccessibility(page, ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']);
     await test
       .info()
       .attach(state, { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
@@ -111,11 +109,8 @@ test('P14 scaled keyboard navigation, forced colors and renderer crash recovery 
   try {
     await f.open();
     for (const zoom of [1.25, 1.5]) {
-      await app.evaluate(({ BrowserWindow }, factor) => {
-        const window = BrowserWindow.getAllWindows()[0]!;
-        window.setSize(1440, 960);
-        window.webContents.setZoomFactor(factor);
-      }, zoom);
+      await app.control.send('window.set-bounds', { width: 1440, height: 960 });
+      await app.desktop.setZoom(zoom);
       await page.keyboard.press('ControlOrMeta+,');
       const dialog = page.getByRole('dialog', { name: 'Preferences', exact: true });
       await expect(dialog.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
@@ -126,7 +121,7 @@ test('P14 scaled keyboard navigation, forced colors and renderer crash recovery 
       await page.screenshot({ path: test.info().outputPath(`preferences-zoom-${zoom}.png`) });
       await page.keyboard.press('Escape');
     }
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(1));
+    await app.desktop.setZoom(1);
     await page.emulateMedia({ forcedColors: 'active' });
     const list = page.getByRole('listbox', { name: 'Commits', exact: true });
     await list.focus();
@@ -161,70 +156,40 @@ test('P14 scaled keyboard navigation, forced colors and renderer crash recovery 
     await expect(tab).toBeVisible();
     await page.keyboard.press('ControlOrMeta+1');
     await page.getByTestId('commit-subject').fill('Saved before renderer crash');
-    await app.evaluate(({ BrowserWindow, dialog }) => {
-      const window = BrowserWindow.getAllWindows()[0]!;
-      Object.assign(dialog, {
-        showMessageBox: async (_window: unknown, options: unknown) => {
-          Object.assign(globalThis, { p14CrashPrompt: options });
-          return { response: 0, checkboxChecked: false };
-        },
-      });
-      window.webContents.once('render-process-gone', (_event, details) => {
-        Object.assign(globalThis, { p14CrashReason: details.reason });
-      });
-      window.webContents.once('did-finish-load', () => Object.assign(globalThis, { p14Reloaded: true }));
-      // Finish the inspector request before terminating its renderer. The native main process owns recovery.
-      setTimeout(() => process.kill(window.webContents.getOSProcessId(), 'SIGKILL'), 50);
-    });
+    await app.desktop.scriptDialogs([
+      { kind: 'message', titleIncludes: 'Restore Git Workbench', answer: { confirm: true } },
+    ]);
+    const [renderer, ...others] = app.tauri.webProcesses();
+    expect(others).toEqual([]);
+    process.kill(renderer!, 'SIGKILL');
     await expect
-      .poll(() => app.evaluate(() => Object.assign({ p14Reloaded: false }, globalThis).p14Reloaded))
-      .toBe(true);
-    expect(await app.evaluate(() => Object.assign({ p14CrashReason: '' }, globalThis).p14CrashReason)).toBe(
-      'killed',
-    );
-    // Playwright treats a crashed Page as terminal; inspect the recovered document through its native owner.
+      .poll(async () => (await app.desktop.dialogsAsked()).map(({ request }) => request.message))
+      .toEqual(['This window stopped responding.']);
+    // A window that crashed is lost to WebDriver, as it is to Playwright: inspect the recovered
+    // document through its web view.
+    const inspect = (expression: string) =>
+      app.control.send('window.evaluate', { expression }).catch((error: unknown) => String(error));
     await expect
-      .poll(() =>
-        app.evaluate(({ BrowserWindow }) =>
-          BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
-            'document.querySelector(".app")?.dataset.desktopStatus',
-          ),
-        ),
-      )
+      .poll(() => inspect('document.querySelector(".app")?.dataset.desktopStatus'))
       .toBe('connected');
-    // Preload connection precedes repository restoration. A native JS click has no locator auto-wait.
+    expect(app.tauri.webProcesses()).not.toContain(renderer);
+    // The connection precedes repository restoration. A JS click has no locator auto-wait.
     await expect
       .poll(() =>
-        app.evaluate(({ BrowserWindow }) =>
-          BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
-            '[...document.querySelectorAll("button")].some(button => button.textContent.startsWith("Local Changes") && !button.disabled)',
-          ),
+        inspect(
+          '[...document.querySelectorAll("button")].some(button => button.textContent.startsWith("Local Changes") && !button.disabled)',
         ),
       )
       .toBe(true);
-    await app.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
-        '[...document.querySelectorAll("button")].find(button => button.textContent.startsWith("Local Changes"))?.click()',
-      ),
+    await inspect(
+      '[...document.querySelectorAll("button")].find(button => button.textContent.startsWith("Local Changes"))?.click()',
     );
     await expect
-      .poll(() =>
-        app.evaluate(({ BrowserWindow }) =>
-          BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
-            'document.querySelector("[data-testid=commit-subject]")?.value',
-          ),
-        ),
-      )
+      .poll(() => inspect('document.querySelector("[data-testid=commit-subject]")?.value'))
       .toBe('Saved before renderer crash');
     expect(await f.run('rev-parse', 'HEAD')).toBe(f.head);
     expect(await f.run('status', '--porcelain')).toBe('');
-    expect(
-      await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()[0]!.webContents.executeJavaScript(
-          '"require" in window || "process" in window',
-        ),
-      ),
-    ).toBe(false);
+    expect(await inspect('"require" in window || "process" in window')).toBe(false);
   } finally {
     await f.close();
   }

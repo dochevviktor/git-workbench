@@ -1,8 +1,7 @@
-// Lines selected in a diff that has only just appeared. There is no Electron test of this name: the
-// fault was found because p04-changes failed now and then.
+// Lines selected in a diff that has only just appeared.
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test } from '../support';
+import { expect, test } from './support';
 import { auditFixture } from './fixture';
 
 test('a selection made as soon as a new diff is shown is kept', async () => {
