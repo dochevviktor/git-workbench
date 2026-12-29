@@ -37,7 +37,7 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - A stash beyond the newest 100 "no longer exists" for the application (e2, by reading).
 - Pop: when the drop fails, the operation is shown as failed although the stash was applied (e2, by reading).
 - When files were staged, unstaged or discarded but the status read afterwards fails, the change is reported as an error (e2, by reading).
-- Problems in the steps after a commit are not shown and, in the port, not logged either (e2 and c1, by reading).
+- Problems in the steps after a commit are written to the log but not shown (e2 and c1, by reading).
 - A cancellation or the output limit that arrives after Git made the commit shows a cancelled or failed commit, with no hint that it may exist (c1 and e2).
 - No more than 100 files can be discarded at once: "Select between 1 and 100 tracked files." (d1).
 - A discarded file whose line endings or content Git converts comes back from Recovery as Git stores it, for example CRLF as LF (d1, seen).
@@ -51,29 +51,18 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - If recording a stash application fails at the last step, a temporary file stays in the Git folder (a3, by reading).
 - Two stash entries with the same commit cannot be told apart (found with the data-loss fixes).
 - In a repository whose list of tracked files exceeds 4 MiB, applying a stash may be refused (found with the data-loss fixes, by reading).
-- Saving or discarding changes is refused while an untracked nested repository or a changed submodule is listed (found with the later requests).
-- **Data loss:** Saving the changes before a checkout, pull or reset loses an ignored file that stands in the place of a deleted tracked one (found with the later requests).
 
 ### Branches, tags, worktrees and submodules
 
-- Cancelling during the submodule update after a finished checkout reports the checkout as cancelled; stashed changes stay in Recovery (e3, by reading).
-- If Git refuses a checkout with "stash" or "discard", the saved changes stay in Recovery although nothing was checked out (e3, by reading).
-- Cancelling after the saving step leaves the changes in Recovery without a checkout; the operation only reads "cancelled" (e3, by reading).
-- Cancelling just after a completed checkout reports it as cancelled, and the saved changes are not reapplied (e3, by reading).
-- If saved changes cannot be reapplied for a reason other than a conflict, the operation fails although the checkout completed (e3, by reading).
 - When several branches are deleted and Git refuses one, the result is "blocked" for all although the others are gone (e3, by reading).
-- A checkout that was cancelled or timed out is reported without checking which branch is now checked out (e3, by reading).
 - A Git failure while comparing a submodule shows as an internal error (e3, by reading).
 - Tabs of a removed worktree close only after Git removed the folder; a read running there meanwhile fails with Git's error (e3, by reading).
 - The operation title quotes the old or remote name for a rename and a remote checkout, and quotes "3 selected" like a name (e3, by reading).
 - Opening or comparing a submodule refreshes the session twice, and removing one reads the whole submodule list twice (e3, by reading).
-- The worktree list stops at 1,000 without saying so, and the current worktree can be among those left out (b5).
 - A later edit to a file whose name is not UTF-8 does not make the review before a removal expire (a3 and b5, by reading).
 - Adding a submodule that fails after cloning leaves the clone in place; the port says so (b4).
 - A failed update of a submodule with an `ext::` URL leaves that URL in `.git/config` (b4).
 - A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes).
-- "Delete on Remote" does not work for a remote with a slash in its name (found with the later requests, by reading).
-- Deleting a tag on a remote does not check that it is still the tag that was seen (found with the later requests, by reading).
 
 ### Fetch, pull, push and clone
 
@@ -125,8 +114,8 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - An empty line that lost its leading space makes later file headers of a patch skip the header check (a5, by reading).
 - A mailbox patch series that repeats an identical edit previews as clean; not clearly a defect (a5).
 - An octopus merge inside `rebase --rebase-merges` could still reset edits in files marked assume-unchanged (found with the data-loss fixes, by reading).
-- **Data loss:** Git overwrites an edit in a skip-worktree file when a merge or pick stops there in a modify/delete conflict (found with the later requests, seen).
-- Taking back a stash application with thousands of files may exceed the command-line limit of Windows (found with the later requests, by reading).
+- A hard reset with nothing but a staged submodule makes no Recovery copy, so the staged commit is not noted anywhere; the folder stays (found with the later requests, by reading).
+- Exporting a patch of many selected files puts their names on the command line, which Windows limits (found with the later requests, by reading).
 
 ### Conflicts
 
@@ -284,6 +273,29 @@ Defects taken over from the original and corrected since, with the commit that e
 - The tabs of a worktree whose removal left files behind are closed (a95e91f).
 - Saving an old version of a file says why it failed: too large, a folder, a commit that is gone (0678387).
 - A deleted file whose folder became a file counts as deleted for images, patches, submodules and conflicts (c5f5017).
+
+### Saved changes that did not come back
+
+- A pull, merge, rebase or checkout that did nothing gives the changes back that were saved for it. If something changed meanwhile they stay in Recovery, and the message says so (5d5225b, 3a1a609).
+- A checkout that was cancelled or timed out says which branch is checked out, and one that had completed counts as done (5d5225b).
+- Nested repositories and changed submodules no longer keep the other files from being stashed or discarded; the dialog names what is left out (344b5ff).
+- A file that stands in the place of a deleted one is not lost when changes are saved before an operation (a97adc0).
+- An edit in a skip-worktree file is kept when a merge, pull, pick or revert stops there (df537af).
+- Undoing a stash application works with any number of files (b31d96c).
+
+### Remotes, worktrees and AI agents
+
+- A tag is deleted on a remote only if it is the same one as here (506d371).
+- The remote of a branch is found in the list of remotes, so one called `team/fork` works (1a32b81).
+- The sidebar says when not every worktree is listed, and the current one always is (f34c05b).
+- A text at the limit of the contract is accepted in any script; emoji counted twice before (c8d4c38).
+- An AI agent's background processes end with it, its output limit covers both streams, and an answer to half a request is refused (b4c8a58).
+- What goes wrong after a commit was made is written to the log (dd7b54f).
+
+### Found by running the end-to-end suite on Ubuntu 24.04
+
+- A refresh no longer disables "Merge" in a conflict for a moment, nor undoes the choice of a side (ccfb057).
+- The history list no longer takes back a scroll made right after "Home", "End" or a search result (cae6831).
 
 ## Defects of the original that the port no longer has
 
@@ -521,10 +533,7 @@ The Rust backend behaves correctly here; the lines describe what the original di
 - A renewed token that cannot be saved is used from memory and saved at the next occasion (b7).
 - After shutdown has begun, changes to hosting accounts are refused as cancelled (b7).
 - An AI preview that expired stays in memory until the next AI request, but cannot be sent (b8).
-- An AI agent gets 1 s instead of 300 ms to stop before it is killed, so quitting can take a second longer (a8, b8).
-- An AI agent is stopped early only when one output stream passes 512 KiB, not both together (a1, a8).
-- Processes an AI agent leaves in the background are not stopped after it ends; the original did (a1, b9, by reading; not a decision).
-- "The AI agent stopped accepting input." is never shown; the agent's exit status decides (a8).
+- "The AI agent stopped accepting input." is shown only when the agent reported success; one that failed is reported with the message about its version, model and login (a8).
 - Ollama's two generation requests each get 120 s (a8).
 - The folder for an AI agent's request follows `TMPDIR` only, not `TMP` and `TEMP` (a8).
 - A new Git program chosen in Preferences is read at the first Git command, not at startup; the effect is the same (b10).
@@ -572,10 +581,11 @@ The Rust backend behaves correctly here; the lines describe what the original di
 
 ## Not ported, not tested or not verified
 
-Nothing was compiled or run for Windows or macOS; only Linux was tested. The platform notes below are the specific ones the reports give, and each line is as of the report it comes from.
+Each line is as of the report it comes from, except that lines settled since were taken out. Windows and macOS have been
+compiled and linted since, tests included, but nothing has run there: read "not compiled" below as "not run".
 
 - No test covers the limit of four investigation reads, the 20 s limit, or the reload and shutdown clean-up of reads (e1).
-- The history benchmark `history-performance.test.ts` was not ported (e1).
+- The history benchmark `history-performance.test.ts` was not ported; the opt-in budget test in `tests/e2e/p03-history.test.ts` measures a history of 100,000 commits (e1).
 - Requests that are refused are checked in the tests but not by the contract check (e1, e5).
 - Not ported: `p06-workflows.test.ts` "aborts an external %s merge …"; only its reading half is (e2).
 - Not ported through the channels: `p06-workflows.test.ts` lines 107, 226, 240, 275, 684, 695 and 738 (e2).
@@ -583,7 +593,6 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 - Not tested: failures of stash rename and drop, a stash list that changes during a pop, timeouts and cancellation of stash or commit (e2).
 - No test cancels a running checkout, worktree or submodule command, closes the tab during one, or makes a submodule comparison fail (e3).
 - Left out of the ported reference cases: the stale drop, "recover continue", and the preference conflict and persistence (e3).
-- No test reaches a remote host; HTTPS and SSH remotes are not exercised through the network channels (e4).
 - The abort and continue halves of `review-regressions.test.ts` 959 and 993 are tested only at service level (e4).
 - The pull outcomes, hidden edits, authentication, clone names and clone trust were not investigated (e4).
 - No test covers patch and recovery reads whose tab closed, a cancelled open dialog, a stopped `git apply`, or the 120 s and 64 KiB limits (e5).
@@ -598,19 +607,16 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 - No test covers the limit of four statistics reads, replacing a read with the same ID, or its time limit (e8).
 - Left out of the signing cases: the missing-key check of case 1 and the foreign `config.lock` checks of case 4 (e8).
 - The external-tool service was not compared again with the running original (d6).
-- The end-to-end tests for external tools were not touched (d6).
 - The 32 custom-command run scenarios were not rerun after the second round of changes (b9).
 - Other users of the shared process runner were compared with their originals only by reading (b9).
 - The default 300 s timeout of custom commands was not waited out; it was tested at 100 ms and 500 ms (b9).
 - Whether the repository is refreshed after a failed custom command was not traced (b9).
-- End-to-end tests that expect the old timeout, output-limit or "do not wait" texts of custom commands need a change (b9).
 - Which other Git commands overwrite edits in files marked assume-unchanged was not examined completely (c3).
 - Stashing at 10,000 files was not measured (d1).
 - Reference snapshots were not compared with the original's (c4, d5).
 - Leftover changes in working files after a stopped pick or revert were not reproduced in a test (d3).
 - Cherry-pick, revert and reset results were not compared with the running original (d3).
 - Case-insensitive name comparison was tested on names only, not on such a file system (d3).
-- That the packaged application works as Git's sequence editor is not tested; the tests use the test program (d4).
 - The Git-flow message "Git did not merge the topic into …" is reached by no test (d5).
 - Tag signing during a Git-flow finish is not tested (d5).
 - Windows: the link count and case-insensitive path comparison of saved files were not compiled (e1).
@@ -623,31 +629,21 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 - Windows: conversion of worktree paths to backslashes in the reference list is unverified (c4).
 - Windows: the branches for paths and link targets in the hidden-edit check were not compiled (d3).
 - Tests with hooks, real links or permission bits run on Unix only (c1, c2, c4, d2, d3, d4, d5).
-- The system's credential store was never used: that code was compiled but has not run on any platform (a7).
 - No real hosting server, OpenAI, Ollama or AI agent was contacted (a7, b7, a8, b8).
-- No real credential exchange through the application binary was tried (shell).
 - Moving a window and resizing it by its edges with a real pointer were not tried, and X11 was not run (shell).
 - Not tried end to end: minimize, full screen, zoom, edit commands and copying to the clipboard (shell).
 - Not tried end to end: native file dialogs, opening links and folders, and the error dialog for a path given at start (shell).
 - Not tried: the dialog after a page crash, the exit after a failed first load, and restoring a window's position (shell).
-- The commit details window was not opened in the shell's own checks (shell).
 - Refusing permission requests and downloads is written but was not exercised (shell).
-- Installation packages (`tauri build`) were not built (shell).
 - `npm run dev` itself was not started; its two halves were run separately (shell).
-- When the shell report was written, `npm run typecheck` failed on `tests/contract/rust-samples.test.ts:97` (shell).
-- The full unit suite, `npm run check` and the Electron build were not run for the shell work (shell).
-- No WebP or BMP image was looked at in the Linux web view (b1).
-- Only Git 2.55.0 was available; the oldest supported version was not tried (a1).
 - Only Git LFS 3.7.1 was available; 3.8 was not tried, and fetching again with an old version was only simulated (b2).
 - The diff benchmark was not run again after the first version (b1).
 - The time limits of the push review (10 s) and of the search for nested repositories (60 s) were not waited out (a4, b4, b5).
 - Stopping a submodule clone half way, and a real sign-in prompt there, were not tested (b4).
 - A real timeout or cancellation of a running worktree command, and a worktree directly under `/`, were not tested (b5).
 - The time measurements of folder watching and statistics are from debug builds (a6, b6).
-- Not ported here: `tests/e2e/hosting.test.ts`, `hosting-providers.test.ts` and `p11-hosting.test.ts` (b7, e7).
 - The tests of the page's own checks in `desktop-api.test.ts`, `ai.test.ts` and `ai-models.test.ts` were not ported to Rust (a5, b8, e6).
 - The saved formats of tabs, workspaces, window position and journals cannot be checked against the original's schemas (a2, a3).
-- The contract check passes only when samples are recorded with one test thread (b10).
 - Two transfer tests, and seven with Git LFS, skip themselves when their tools are missing (b7, b2).
 - One test of the credential helper program failed once on a busy machine; the reason is unknown (b3).
 - Windows: the credential channel, its client and the identity of folders were not compiled (a1).
@@ -665,19 +661,7 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 
 ## Requests for later
 
-- A log that the backend's channels can write to, so that problems after a commit are not lost (e2, c1).
-- Compare what is left of a stopped AI agent's process handling with the original; three differences could be closed (b9, by reading).
-- A function that tells whether a Git-flow journal fits its size limit, in place of a temporary copy (d5).
-- A neutral place for the person and date types that history and commit share (c1).
-- A sign that the worktree list stops at 1,000 (b5). The count of changes says so now.
-- Reading references beside the history, which would save about 15 to 25 ms on the test repository (b3).
-- The strict UUID rule of the contract in the shared check, which accepts more (a2, a4, b6; state unclear in the reports).
-- One definition of the type for a changed file's status, now defined twice (a5, b0; state unclear in the reports).
-- Shared helpers for optional and empty request fields instead of private copies (a3, b6; state unclear in the reports).
-- Clearing the secrets of a credential session as soon as Git's output has been cleaned (a1).
-- Reporting whether an AI agent read all its input, to show the original's message again (a8).
-- Removal of the unused older search for nested repositories (b4).
-- Tests should remove the temporary configuration folder that each test process leaves behind (a1).
+None is open. What came of them is under "Fixed after the port" or below.
 
 ## Decided against
 
@@ -689,6 +673,7 @@ Requests of the work packages that were looked at and will not be done, with the
 - Test steps through the application's channels instead of Git (e2). A fixture made by the code under test would hide its mistakes.
 - The response head of answers that are too large, and all values of a repeated header (a7). No provider needs either.
 - A way to cancel the lookup of LFS payloads (b1). It only reads, and ends by itself after at most 20 seconds.
+- One `for-each-ref` for the three listings of references (b3). Measured, it is slower: 130 ms instead of 83 ms with 5,000 loose references, 87 ms instead of 59 ms with packed ones. The three run side by side.
 
 ## Packages
 
