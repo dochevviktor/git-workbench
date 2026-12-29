@@ -211,6 +211,72 @@ async fn assert_edited(repository: &TempRepo, tracked: &str) {
     assert_eq!(repository.read("untracked.txt"), "untracked\n");
 }
 
+// Edits Git was told to ignore.
+
+/// Git takes a refused merge back with a hard reset, which replaces every such file.
+#[tokio::test]
+async fn a_refused_merge_leaves_edits_in_assume_unchanged_files_alone() {
+    for mode in ["default", "no-ff", "squash", "no-commit"] {
+        let bench = Bench::conflicting().await;
+        let repository = &bench.repository;
+        for name in ["base.txt", "other.txt"] {
+            repository.git(&["update-index", "--assume-unchanged", name]).await;
+            repository.write(name, "mine\n");
+        }
+        let outcome = assert_failed(bench.run(merge(mode)).await, FailureReason::Other, FAILED);
+        assert!(outcome.output.contains("would be overwritten by merge"), "{outcome:?}");
+        assert!(
+            outcome
+                .output
+                .ends_with("Git is set to ignore changes to 'base.txt', 'other.txt'. The edits there were put back."),
+            "{outcome:?}"
+        );
+        for name in ["base.txt", "other.txt"] {
+            assert_eq!(repository.read(name), "mine\n", "{mode} {name}");
+        }
+        assert_eq!(repository.git(&["ls-files", "-v"]).await, "h base.txt\nh other.txt");
+        assert_eq!(repository.head().await, bench.before);
+    }
+}
+
+#[tokio::test]
+async fn an_edit_git_was_told_to_ignore_does_not_stop_a_merge_or_rebase() {
+    for action in [merge("no-ff"), rebase()] {
+        let bench = Bench::divergent().await;
+        let repository = &bench.repository;
+        repository
+            .git(&["update-index", "--assume-unchanged", "base.txt"])
+            .await;
+        repository.write("base.txt", "mine\n");
+        assert!(bench.run(action).await.unwrap().succeeded);
+        assert_eq!(repository.read("base.txt"), "mine\n");
+        assert_eq!(repository.read("feature.txt"), "feature\n");
+    }
+}
+
+#[tokio::test]
+async fn a_merge_does_not_start_when_hidden_edits_cannot_be_checked() {
+    let bench = Bench::divergent().await;
+    let worktree = bench.worktree();
+    let context = ReferenceContextInput {
+        // The files cannot be kept in a folder that is not there.
+        git_dir: bench.repository.root.path().join("missing"),
+        ..worktree.context().await
+    };
+    bench
+        .repository
+        .git(&["update-index", "--assume-unchanged", "base.txt"])
+        .await;
+    bench.repository.write("base.txt", "mine\n");
+    let action = reviewed(&worktree, merge("no-ff")).await;
+    let job = Job::new(OperationKind::Merge).await;
+    let error = run_merge_rebase(&*bench.repository.runner, &context, &action, &job.handle)
+        .await
+        .unwrap_err();
+    assert!(error.as_expected().unwrap().message.contains("so nothing was done"));
+    assert_eq!(bench.repository.head().await, bench.before);
+}
+
 // Merge modes.
 
 #[tokio::test]

@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::history_operation::{keep_hidden_edits, KeptEdits};
 use super::remote::strict;
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
 use crate::error::ErrorCode;
@@ -541,6 +542,40 @@ pub async fn run_network_operation(
     Ok(OperationOutcome::failed(failure.message, output)
         .reason(failure.reason)
         .force_with_lease(failure.can_force_with_lease && !leased))
+}
+
+/// Runs a planned pull like [`run_network_operation`]. When Git refuses the merge of a pull, it takes
+/// it back with a hard reset, which also replaces edits it was told to ignore; those are kept.
+pub async fn run_pull(
+    runner: &dyn GitRun,
+    plan: &NetworkPlan,
+    cwd: &Path,
+    git_dir: &Path,
+    handle: &OperationHandle,
+    authentication: AuthPolicy,
+) -> Result<OperationOutcome> {
+    let merges = !plan
+        .args
+        .iter()
+        .any(|argument| argument == "--rebase" || argument == "--ff-only");
+    let kept = if merges {
+        keep_hidden_edits(runner, cwd, git_dir).await?
+    } else {
+        KeptEdits::default()
+    };
+    let result = run_network_operation(runner, plan, cwd, handle, authentication).await;
+    let put_back = kept.put_back(runner).await;
+    let mut outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => return Err(put_back.left.map_or(error, Error::operation_failed)),
+    };
+    if let Some(explanation) = put_back.explanation().filter(|_| !outcome.succeeded) {
+        outcome.output = format!("{}\n{explanation}", outcome.output).trim_start().to_owned();
+    }
+    if let Some(left) = put_back.left {
+        outcome.message = format!("{} {left}", outcome.message);
+    }
+    Ok(outcome)
 }
 
 fn is_local_branch_ref(full_name: &str) -> bool {

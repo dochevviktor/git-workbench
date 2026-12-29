@@ -27,6 +27,7 @@ use crate::ipc::validate::is_reference_name;
 use crate::repositories::gitflow_journal::{
     clear_git_flow_journal, read_git_flow_journal, write_git_flow_journal, GitFlowJournal, GitFlowJournalTarget,
 };
+use crate::repositories::history_operation::keep_hidden_edits;
 use crate::repositories::pending_operation::RepositoryCommitPendingOperation;
 use crate::text::{tail_utf16, truncate_utf16, utf16_len};
 use crate::{git_args, Error, Result};
@@ -661,7 +662,16 @@ async fn run_merge(
     args: Vec<String>,
     progress: &mut Progress,
 ) -> Result<()> {
-    let error = match run_git(runner, input, args, None).await {
+    // A merge that Git refuses is taken back with a hard reset, which also replaces edits the user
+    // was never shown.
+    let kept = keep_hidden_edits(runner, &input.context.cwd, &input.context.git_dir)
+        .await
+        .map_err(|error| match error.as_expected() {
+            Some(expected) => request_error(expected.message.clone()),
+            None => error,
+        })?;
+    let result = run_git(runner, input, args, None).await;
+    let error = match kept.put_back(runner).await.explain(result) {
         Ok(result) => {
             progress.record(&result);
             return Ok(());

@@ -114,8 +114,20 @@ pub(in crate::repositories) struct PutBack {
 }
 
 impl PutBack {
-    /// Adds what the user must know to the output of the command. Git's own words about a failure
-    /// can name a file in which the user sees no change, so those get an explanation.
+    /// What to say with a command that failed: Git's own words can name a file in which the user
+    /// sees no change.
+    pub fn explanation(&self) -> Option<String> {
+        let restored = (!self.restored.is_empty()).then(|| {
+            format!(
+                "Git is set to ignore changes to {}. The edits there were put back.",
+                shown_names(self.restored.iter().map(String::as_str))
+            )
+        });
+        let lines: Vec<String> = restored.into_iter().chain(self.left.clone()).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Adds what the user must know to the output of the command.
     pub fn explain(&self, result: Result<CommandResult>) -> Result<CommandResult> {
         match result {
             Ok(mut result) => {
@@ -125,15 +137,8 @@ impl PutBack {
                 Ok(result)
             }
             Err(Error::Git(GitError::Command(mut command))) => {
-                if !self.restored.is_empty() {
-                    let names = shown_names(self.restored.iter().map(String::as_str));
-                    add_line(
-                        &mut command.stderr,
-                        &format!("Git is set to ignore changes to {names}. The edits there were put back."),
-                    );
-                }
-                if let Some(left) = &self.left {
-                    add_line(&mut command.stderr, left);
+                if let Some(explanation) = self.explanation() {
+                    add_line(&mut command.stderr, &explanation);
                 }
                 Err(Error::Git(GitError::Command(command)))
             }

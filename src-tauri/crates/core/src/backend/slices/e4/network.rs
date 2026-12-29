@@ -20,8 +20,9 @@ use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
 use crate::repositories::network::{
-    plan_network_operation, run_network_operation, NetworkFastForwardRequest, NetworkFetchRequest, NetworkPlan,
-    NetworkPullRequest, NetworkPushRequest, PushForce, RepositoryNetworkRequest, RepositoryNetworkRequestEnvelope,
+    plan_network_operation, run_network_operation, run_pull, NetworkFastForwardRequest, NetworkFetchRequest,
+    NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce, RepositoryNetworkRequest,
+    RepositoryNetworkRequestEnvelope,
 };
 use crate::repositories::recovery::{
     read_recovery, with_local_changes, CheckoutRecovery, LocalChangesInput, RecoveryContext,
@@ -394,7 +395,8 @@ impl Job {
                 }
             }
             handle.set_command(&self.plan.command);
-            let result = run_network_operation(runner.as_ref(), &self.plan, cwd, handle, self.authentication).await?;
+            let git_dir = current.git_dir();
+            let result = run_pull(runner.as_ref(), &self.plan, cwd, git_dir, handle, self.authentication).await?;
             if autostash && !result.succeeded {
                 return Err(Error::operation_failed(format!(
                     "{} Saved changes are available in Recovery.",

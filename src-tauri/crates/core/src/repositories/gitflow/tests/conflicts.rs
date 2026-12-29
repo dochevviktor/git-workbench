@@ -303,3 +303,50 @@ async fn a_tag_named_like_a_destination_does_not_prevent_continuing() {
     assert_eq!((state.journal, state.merge_head), (None, None));
     assert!(!state.branches.contains_key("feature/one"));
 }
+
+/// Another program creates a file of the topic just before the merge, which Git then refuses.
+struct Obstructed {
+    inner: Arc<dyn GitRun>,
+    path: PathBuf,
+}
+
+#[async_trait]
+impl GitRun for Obstructed {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        if args.first().is_some_and(|command| command == "merge") {
+            std::fs::write(&self.path, "theirs\n").unwrap();
+        }
+        self.inner.run(args, options).await
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+}
+
+#[tokio::test]
+async fn a_refused_merge_leaves_an_edit_in_an_assume_unchanged_file_alone() {
+    let flow = Flow::with_topic(Feature).await;
+    flow.commit("new.txt", "topic\n", "topic file").await;
+    flow.commit_on("develop", "develop.txt", "develop\n").await;
+    flow.git(&["update-index", "--assume-unchanged", "README.md"]).await;
+    std::fs::write(flow.cwd.join("README.md"), "mine\n").unwrap();
+    let runner = Obstructed {
+        inner: test_runner(),
+        path: flow.cwd.join("new.txt"),
+    };
+    let result = flow.apply_with(&runner, finish(Feature, "one")).await;
+    assert!(!result.is_applied());
+    assert!(
+        result
+            .output()
+            .ends_with("Git is set to ignore changes to 'README.md'. The edits there were put back."),
+        "{}",
+        result.output()
+    );
+    assert_eq!(std::fs::read_to_string(flow.cwd.join("README.md")).unwrap(), "mine\n");
+}

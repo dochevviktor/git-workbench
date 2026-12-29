@@ -702,6 +702,43 @@ async fn pulls_an_explicit_source_and_preserves_saved_local_edits() {
     }
 }
 
+#[tokio::test]
+async fn a_refused_pull_leaves_an_edit_git_was_told_to_ignore_alone() {
+    let site = Site::published().await;
+    let peer = site.fixture.peer("peer").await;
+    let local = &site.fixture.local;
+    local.commit_file("local.txt", "local commit\n", "local").await;
+    for name in ["file.txt", "local.txt"] {
+        site.git(&["update-index", "--assume-unchanged", name]).await;
+        local.write(name, "mine\n");
+    }
+    site.fixture
+        .peer_commit(&peer, "file.txt", "remote commit\n", "remote")
+        .await;
+    let before = site.git(&["rev-parse", "HEAD"]).await;
+    let pulled = site
+        .network(json!({
+            "kind": "pull",
+            "remote": "origin",
+            "branch": "main",
+            "into": "refs/heads/main",
+            "expectedHead": before,
+            "rebase": false,
+            "prune": false,
+        }))
+        .await;
+    assert_eq!(pulled.status, OperationStatus::Failed, "{pulled:?}");
+    assert!(
+        pulled
+            .output
+            .ends_with("Git is set to ignore changes to 'file.txt', 'local.txt'. The edits there were put back."),
+        "{pulled:?}"
+    );
+    assert_eq!(site.git(&["rev-parse", "HEAD"]).await, before);
+    assert_eq!(local.read("file.txt"), "mine\n");
+    assert_eq!(local.read("local.txt"), "mine\n");
+}
+
 /// The pull of "aborts a conflicted pull (rebase=%s) and reapplies the pre-pull staged state"
 /// (`staged`) and of "continues a resolved pull (rebase=%s) and then reapplies saved changes":
 /// it stops in the conflict with the saved changes waiting in Recovery.
