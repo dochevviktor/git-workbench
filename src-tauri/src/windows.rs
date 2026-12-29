@@ -28,8 +28,16 @@ const LIGHT_BACKGROUND: Color = Color(0xff, 0xff, 0xff, 0xff);
 
 /// Runs in every document before its own scripts. The application draws all of its context menus;
 /// the engine's own menu (reload, back, inspect) must never appear where the application has none.
-const DOCUMENT_GUARD: &str =
-    "window.addEventListener('contextmenu', (event) => event.preventDefault(), { capture: true });";
+///
+/// It refuses the event as its last listener: the application opens its menus for text fields and
+/// selected text only for an event that nothing before has refused.
+const DOCUMENT_GUARD: &str = "{
+    const refuse = (event) => event.preventDefault();
+    window.addEventListener('contextmenu', () => {
+        window.removeEventListener('contextmenu', refuse);
+        window.addEventListener('contextmenu', refuse);
+    }, { capture: true });
+}";
 
 type Builder<'a> = WebviewWindowBuilder<'a, Wry, AppHandle>;
 

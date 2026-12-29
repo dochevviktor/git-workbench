@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { GitRunner } from '../../helpers/git';
 import { expect, launch } from '../support';
 import type { Application, LaunchOptions } from '../support';
@@ -66,4 +66,37 @@ export async function auditFixture() {
     await close();
     throw error;
   }
+}
+
+/**
+ * Selects a text inside an element as a user does, by dragging over it, and answers the middle of
+ * it. A selection made in code leaves the focus where it was, and WebKit drops such a selection
+ * when a button is pressed on it.
+ */
+export async function selectText(page: Page, within: Locator, text: string) {
+  const box = await within.evaluate((element, wanted) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const whole = element.textContent ?? '';
+    const from = whole.indexOf(wanted);
+    if (from < 0) throw new Error(`The element does not contain "${wanted}".`);
+    const range = document.createRange();
+    let passed = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const { length } = node.textContent!;
+      if (from >= passed && from < passed + length) range.setStart(node, from - passed);
+      if (from + wanted.length <= passed + length) {
+        range.setEnd(node, from + wanted.length - passed);
+        break;
+      }
+      passed += length;
+    }
+    const { x, y, width, height } = range.getBoundingClientRect();
+    return { x, y, width, height };
+  }, text);
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(box.x + 1, middle.y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 1, middle.y, { steps: 8 });
+  await page.mouse.up();
+  return middle;
 }
