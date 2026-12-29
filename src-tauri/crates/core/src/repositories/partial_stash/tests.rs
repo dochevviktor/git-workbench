@@ -641,6 +641,51 @@ async fn a_directory_in_the_place_of_a_stashed_deletion_is_kept_and_reported() {
     assert_eq!(stash_count(&repository).await, 1);
 }
 
+/// Selected deletions are put back in the files, where something else may be by now. That is still
+/// there afterwards, or it is in the stash.
+#[tokio::test]
+async fn what_is_in_the_place_of_a_selected_deletion_is_never_lost() {
+    let files = [("file", "file\n"), ("folder/a", "a\n"), (".gitignore", "*.ignored\n")];
+    for (deleted, inside) in [
+        ("file", "file/deep/mine"),
+        ("file", "file/deep/mine.ignored"),
+        ("folder/a", "folder"),
+    ] {
+        for (staged, selected, untracked) in [
+            (false, false, false),
+            (false, false, true),
+            (false, true, false),
+            (false, true, true),
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let repository = repository_with(&files).await;
+            repository.git(&["rm", "--quiet", "--", deleted]).await;
+            if !staged {
+                repository.git(&["reset", "--quiet"]).await;
+            }
+            repository.write(inside, "mine\n");
+            let new: &[&str] = if selected { &[inside] } else { &[] };
+            let result = stash_files(&repository, &[&[deleted], new].concat(), new, untracked).await;
+
+            let mut found = fs::read(repository.path.join(inside)).is_ok_and(|content| content == b"mine\n");
+            for parent in ["", "^3"] {
+                let object = format!("stash@{{0}}{parent}:{inside}");
+                let options = RunOptions::new(&repository.path);
+                let args = git_args!["cat-file", "blob", object];
+                let saved = repository.runner.run(&args, options).await;
+                found |= saved.is_ok_and(|saved| saved.stdout == b"mine\n");
+            }
+            assert!(
+                found,
+                "{inside}: staged={staged} selected={selected} untracked={untracked}: {result:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn nothing_to_stash_is_not_a_success_and_keeps_the_index() {
     let repository = repository_with(&[("a", "base\n"), ("b", "base\n")]).await;
