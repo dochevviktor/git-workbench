@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::additional_image_formats::{additional_image, encode_base64, tag_at, u16_be, u32_be, PNG_SIGNATURE};
 use super::diff::{ReadRepositoryDiffInput, RepositoryDiffTarget};
 use super::file_history::js_trim;
+use super::is_missing;
 use super::lfs_payload::{locate_payload, parse_lfs_pointer, RepositoryLfsPointer};
 use super::signing::resolve;
 use super::working_tree::RepositoryWorkingChangeArea;
@@ -646,7 +647,7 @@ async fn working_image(runner: &dyn GitRun, input: &ReadRepositoryDiffInput) -> 
         Ok(FileRead::Content(bytes)) => resolve_lfs_image(runner, input, bytes).await,
         Ok(FileRead::State(state)) => Ok(state),
         Ok(FileRead::Cancelled) => Err(GitError::Cancelled.into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RepositoryImageSide::Missing),
+        Err(error) if is_missing(&error) => Ok(RepositoryImageSide::Missing),
         Err(_) => Ok(RepositoryImageSide::Unavailable),
     }
 }

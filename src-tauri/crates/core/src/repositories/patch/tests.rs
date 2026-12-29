@@ -999,10 +999,27 @@ async fn refuses_paths_with_a_symbolic_link_among_their_components() {
         refusal(f.validate(rename).await),
         "Patch paths must not follow symbolic links."
     );
-    // A component that is a file cannot be walked into; that failure is not a user's mistake.
-    let below_a_file = f.validate(&adding("change.txt/below.txt")).await.unwrap_err();
-    assert!(!below_a_file.is_expected() && !below_a_file.is_git_command());
+    // Nothing is below a file. Git says whether the patch can be applied there.
+    assert!(f.validate(&adding("change.txt/below.txt")).await.is_ok());
     assert!(!outside.join("escape.txt").exists());
+}
+
+#[tokio::test]
+async fn applies_a_patch_that_puts_a_folder_in_the_place_of_a_file() {
+    let f = fixture().await;
+    f.run(&["reset", "--hard", "--quiet"]).await;
+    std::fs::remove_file(f.repository.path.join("change.txt")).unwrap();
+    f.repository.write("change.txt/below.txt", "moved\n");
+    f.run(&["add", "change.txt"]).await;
+    let patch = f
+        .run(&["diff", "--cached", "--no-renames", "--binary", "--", "change.txt"])
+        .await;
+    f.run(&["reset", "--hard", "--quiet"]).await;
+    assert!(f.repository.path.join("change.txt").is_file());
+
+    let preview = f.preview(format!("{patch}\n")).await;
+    f.apply(&preview.token).await.unwrap();
+    assert_eq!(f.repository.read("change.txt/below.txt"), "moved\n");
 }
 
 // ---------------------------------------------------------------------------------------------

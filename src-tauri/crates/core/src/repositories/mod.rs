@@ -1,6 +1,13 @@
 //! Git semantics, one module per area. Every function takes the runner and paths it works on;
 //! none of them knows about windows, sessions or IPC.
 
+/// Whether a look at a working file failed because the file is not there. A parent folder of a
+/// deleted file may have become a file meanwhile; Unix then says "not a directory", not "not found".
+pub(crate) fn is_missing(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
 pub mod gitflow_journal;
 pub mod integration_preview;
 pub mod interactive_rebase_artifacts;

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use super::is_missing;
 use crate::error::{Error, Result};
 
 /// The most filesystem entries a fingerprint covers before the scope is refused as unreviewable.
@@ -64,7 +65,7 @@ fn fingerprint(cwd: &Path, paths: Vec<String>) -> Result<String> {
         };
         let info = match std::fs::symlink_metadata(&target) {
             Ok(info) => info,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+            Err(error) if is_missing(&error) => {
                 hash.update(format!("{path}\0missing\0"));
                 continue;
             }
@@ -74,7 +75,7 @@ fn fingerprint(cwd: &Path, paths: Vec<String>) -> Result<String> {
         if info.is_dir() {
             let mut entries = match read_names(&target) {
                 Ok(entries) => entries,
-                Err(error) if error.kind() == ErrorKind::NotFound => {
+                Err(error) if is_missing(&error) => {
                     hash.update(format!("{path}\0missing\0"));
                     continue;
                 }

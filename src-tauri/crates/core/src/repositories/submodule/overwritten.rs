@@ -19,6 +19,7 @@ use crate::error::Result;
 use crate::git::GitRun;
 use crate::git_args;
 use crate::repositories::history_operation::native;
+use crate::repositories::is_missing;
 use crate::repositories::staging::shown_paths;
 use crate::repositories::working_tree::is_revision_path;
 
@@ -221,7 +222,7 @@ fn in_the_way(root: &Path, changes: &[u8]) -> std::io::Result<Found> {
     };
     let kind = |path: &[u8]| match std::fs::symlink_metadata(root.join(native(path))) {
         Ok(details) => Ok(Some(details.is_dir())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error),
     };
     // Whether a folder is there. Nothing can be below one that is not.

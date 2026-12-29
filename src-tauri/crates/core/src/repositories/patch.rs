@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::file_history::{is_revision_path, js_trim};
+use super::is_missing;
 use crate::error::{Error, Result};
 use crate::git::{redact_url_credentials, CommandResult, GitRun, GitVersion, RunOptions};
 use crate::git_args;
@@ -477,7 +478,7 @@ pub async fn validate_patch(runner: &dyn GitRun, cwd: &Path, bytes: &[u8]) -> Re
                     return Err(Error::invalid_request("Patch paths must not follow symbolic links."));
                 }
                 Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) if is_missing(&error) => {}
                 Err(error) => return Err(error.into()),
             }
         }

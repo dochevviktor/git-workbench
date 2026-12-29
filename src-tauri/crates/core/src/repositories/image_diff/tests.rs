@@ -267,6 +267,21 @@ async fn reads_the_correct_immutable_index_and_worktree_bytes_root_additions_ame
 }
 
 #[tokio::test]
+async fn an_image_whose_folder_became_a_file_is_missing_not_unavailable() {
+    let repository = TempRepo::init().await;
+    let png = png_fixture();
+    repository.write("folder/image.png", &png);
+    repository.git(&["add", "."]).await;
+    repository.git(&["commit", "-qm", "base"]).await;
+    std::fs::remove_dir_all(repository.path.join("folder")).unwrap();
+    repository.write("folder", "a file\n");
+    assert_eq!(
+        diff(&repository, working(Unstaged, "folder/image.png")).await.images,
+        images(inspect(&png), Missing)
+    );
+}
+
+#[tokio::test]
 async fn handles_untracked_ignored_unusual_paths_and_a_changed_rename() {
     let repository = TempRepo::init().await;
     let path = fixture_name("-snow \u{2603}\n.png");
@@ -1429,8 +1444,8 @@ async fn reads_the_working_tree_file_of_an_unstaged_untracked_or_ignored_change(
     assert_eq!(working_side(&repository, "empty.png").await, Unsupported);
     assert_eq!(working_side(&repository, "exact.png").await, Unsupported);
     assert_eq!(working_side(&repository, "nested").await, Unsupported);
-    // A file is not a directory: the entry below it cannot be reached.
-    assert_eq!(working_side(&repository, "empty.png/image.png").await, Unavailable);
+    // Nothing is below a file.
+    assert_eq!(working_side(&repository, "empty.png/image.png").await, Missing);
 }
 
 #[tokio::test]

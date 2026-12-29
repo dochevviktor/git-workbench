@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use self::text::{conflict_text_regions, has_conflict_markers};
+use super::is_missing;
 use super::pending_operation::{
     git_dir_text, optional_trimmed_output, read_operation_info, ConflictRequestError, OperationInfo,
     RepositoryConflictOperation,
@@ -1307,7 +1308,7 @@ async fn read_safe_working_file(path: &Path) -> Result<Option<SafeWorkingFile>> 
 async fn entry_details(path: &Path) -> Result<Option<Metadata>> {
     match tokio::fs::symlink_metadata(path).await {
         Ok(details) => Ok(Some(details)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if is_missing(&error) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }

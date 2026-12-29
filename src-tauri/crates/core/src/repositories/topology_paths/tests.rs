@@ -271,11 +271,26 @@ async fn refuses_a_scope_with_more_than_ten_thousand_entries() {
 async fn reports_filesystem_failures_other_than_a_missing_entry() {
     let directory = temporary_directory("git-workbench-topology-");
     let root = directory.path();
-    write(root, "file.txt", "one\n");
-    let error = failure(root, &["file.txt/child"]).await;
+    let too_long = "n".repeat(5_000);
+    let error = failure(root, &[&too_long]).await;
     assert!(matches!(error, Error::Io(_)), "{error:?}");
     assert!(!error.is_not_found());
     assert!(is_digest(&fingerprint_of(root, &["no/such/child"]).await));
+}
+
+/// Git still names the deleted files of a folder that a file has taken the place of. The digest
+/// must cover the rest, or an edit after the review goes unnoticed.
+#[tokio::test]
+async fn a_path_below_a_file_is_missing() {
+    let directory = temporary_directory("git-workbench-topology-");
+    let root = directory.path();
+    write(root, "folder", "now a file\n");
+    write(root, "other.txt", "one\n");
+    let paths = ["folder", "folder/deleted.txt", "other.txt"];
+    let reviewed = fingerprint_of(root, &paths).await;
+    assert!(is_digest(&reviewed));
+    write(root, "other.txt", "edited after the review\n");
+    assert_ne!(fingerprint_of(root, &paths).await, reviewed);
 }
 
 #[tokio::test]
