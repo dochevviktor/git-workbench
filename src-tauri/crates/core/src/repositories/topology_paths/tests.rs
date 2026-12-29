@@ -340,8 +340,23 @@ fn sorts_like_javascript() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// has_unrelated_repository
+// find_unrelated_repository
 // ---------------------------------------------------------------------------------------------
+
+async fn find(root: &Path, allowed: &[PathBuf]) -> RepositorySearch {
+    find_unrelated_repository(root, allowed, REPOSITORY_SEARCH_TIMEOUT)
+        .await
+        .unwrap()
+}
+
+/// The answer of a search that finished.
+async fn has_unrelated_repository(root: &Path, allowed: &[PathBuf]) -> bool {
+    match find(root, allowed).await {
+        RepositorySearch::Clear => false,
+        RepositorySearch::Found(_) => true,
+        RepositorySearch::Incomplete(obstacle) => panic!("the search stopped: {obstacle:?}"),
+    }
+}
 
 #[tokio::test]
 async fn finds_no_repository_in_an_ordinary_child() {
@@ -349,19 +364,17 @@ async fn finds_no_repository_in_an_ordinary_child() {
     let root = directory.path().join("child");
     write(&root, "src/deep/file.txt", "content\n");
     write(&root, "cache/local.txt", "cache\n");
-    assert!(!has_unrelated_repository(&root, &[]).await.unwrap());
+    assert!(!has_unrelated_repository(&root, &[]).await);
 
     // The child's own repository link, as a file (submodule, linked worktree) or a directory.
     write(&root, ".git", "gitdir: ../.git/modules/child\n");
-    assert!(!has_unrelated_repository(&root, &[]).await.unwrap());
+    assert!(!has_unrelated_repository(&root, &[]).await);
     std::fs::remove_file(root.join(".git")).unwrap();
     write(&root, ".git/HEAD", "ref: refs/heads/main\n");
-    assert!(!has_unrelated_repository(&root, &[]).await.unwrap());
+    assert!(!has_unrelated_repository(&root, &[]).await);
 
     // A root that is already gone has nothing to protect.
-    assert!(!has_unrelated_repository(&directory.path().join("absent"), &[])
-        .await
-        .unwrap());
+    assert!(!has_unrelated_repository(&directory.path().join("absent"), &[]).await);
 }
 
 #[tokio::test]
@@ -370,7 +383,7 @@ async fn finds_an_independently_initialized_repository_inside_the_child() {
     let child = repository.path.join("child");
     write(&child, ".git", "gitdir: ../.git/modules/child\n");
     write(&child, "src/file.txt", "content\n");
-    assert!(!has_unrelated_repository(&child, &[]).await.unwrap());
+    assert!(!has_unrelated_repository(&child, &[]).await);
 
     let unrelated = child.join("src/independent");
     std::fs::create_dir_all(&unrelated).unwrap();
@@ -378,7 +391,7 @@ async fn finds_an_independently_initialized_repository_inside_the_child() {
         .git_in(&unrelated, &["init", "--quiet", "--initial-branch=main"])
         .await;
     write(&unrelated, "precious.txt", "preserve\n");
-    assert!(has_unrelated_repository(&child, &[]).await.unwrap());
+    assert!(has_unrelated_repository(&child, &[]).await);
     assert_eq!(
         std::fs::read_to_string(unrelated.join("precious.txt")).unwrap(),
         "preserve\n"
@@ -388,7 +401,7 @@ async fn finds_an_independently_initialized_repository_inside_the_child() {
     let directory = temporary_directory("git-workbench-topology-");
     let root = directory.path().join("child");
     write(&root, "vendor/library/.git", "gitdir: /elsewhere\n");
-    assert!(has_unrelated_repository(&root, &[]).await.unwrap());
+    assert!(has_unrelated_repository(&root, &[]).await);
 }
 
 #[tokio::test]
@@ -402,71 +415,16 @@ async fn accepts_reviewed_nested_children_but_nothing_hidden_inside_them() {
         "gitdir: ../../../.git/modules/child/modules/nested\n",
     );
     write(&root, "modules/nested/file.txt", "nested\n");
-    assert!(has_unrelated_repository(&root, &[]).await.unwrap());
+    assert!(has_unrelated_repository(&root, &[]).await);
 
     let nested = root.join("modules/nested");
-    assert!(!has_unrelated_repository(&root, std::slice::from_ref(&nested))
-        .await
-        .unwrap());
+    assert!(!has_unrelated_repository(&root, std::slice::from_ref(&nested)).await);
     // Listing the root or an unrelated directory does not excuse the nested child.
-    assert!(has_unrelated_repository(&root, &[root.clone(), root.join("modules")])
-        .await
-        .unwrap());
+    assert!(has_unrelated_repository(&root, &[root.clone(), root.join("modules")]).await);
 
     write(&nested, "deeper/unrelated/.git/HEAD", "ref: refs/heads/main\n");
-    assert!(has_unrelated_repository(&root, std::slice::from_ref(&nested))
-        .await
-        .unwrap());
-    assert!(
-        !has_unrelated_repository(&root, &[nested.clone(), nested.join("deeper/unrelated")])
-            .await
-            .unwrap()
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn does_not_follow_symbolic_links_while_searching() {
-    let repository = TempRepo::with_commit().await;
-    let directory = temporary_directory("git-workbench-topology-");
-    let root = directory.path().join("child");
-    write(&root, "file.txt", "content\n");
-    std::os::unix::fs::symlink(&repository.path, root.join("linked-repository")).unwrap();
-    assert!(!has_unrelated_repository(&root, &[]).await.unwrap());
-}
-
-#[tokio::test]
-async fn treats_a_child_too_large_to_search_as_unsafe() {
-    let directory = temporary_directory("git-workbench-topology-");
-    let root = directory.path().join("child");
-    std::fs::create_dir_all(root.join("many")).unwrap();
-    // The directory entry `many` is the first of 20,000.
-    for index in 0..19_999 {
-        std::fs::write(root.join(format!("many/{index}")), "").unwrap();
-    }
-    assert!(!has_unrelated_repository(&root, &[]).await.unwrap());
-    std::fs::write(root.join("many/one-more"), "").unwrap();
-    assert!(has_unrelated_repository(&root, &[]).await.unwrap());
-}
-
-#[tokio::test]
-async fn reports_a_root_that_cannot_be_read() {
-    let directory = temporary_directory("git-workbench-topology-");
-    write(directory.path(), "file.txt", "not a directory\n");
-    let error = has_unrelated_repository(&directory.path().join("file.txt"), &[])
-        .await
-        .unwrap_err();
-    assert!(matches!(error, Error::Io(_)), "{error:?}");
-}
-
-// ---------------------------------------------------------------------------------------------
-// find_unrelated_repository
-// ---------------------------------------------------------------------------------------------
-
-async fn find(root: &Path, allowed: &[PathBuf]) -> RepositorySearch {
-    find_unrelated_repository(root, allowed, REPOSITORY_SEARCH_TIMEOUT)
-        .await
-        .unwrap()
+    assert!(has_unrelated_repository(&root, std::slice::from_ref(&nested)).await);
+    assert!(!has_unrelated_repository(&root, &[nested.clone(), nested.join("deeper/unrelated")]).await);
 }
 
 #[tokio::test]

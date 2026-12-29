@@ -19,10 +19,6 @@ use crate::error::{Error, Result};
 /// The most filesystem entries a fingerprint covers before the scope is refused as unreviewable.
 const FINGERPRINT_ENTRY_LIMIT: usize = 10_000;
 
-/// The most directory entries the search for nested repositories reads before it gives up and
-/// reports that one may exist.
-const REPOSITORY_SEARCH_LIMIT: usize = 20_000;
-
 const TOO_LARGE: &str = "The worktree is too large to review safely for removal.";
 
 /// A reviewed destructive scope expires when files change, even if Git's path count is unchanged.
@@ -214,56 +210,6 @@ fn identity(info: &Metadata) -> String {
     )
 }
 
-/// Refuse deletion of independently initialized repositories hidden inside a reviewed child.
-///
-/// Searches `root` and every directory below it (symbolic links are not followed) for a `.git`
-/// entry, file or directory. The one directly in `root` belongs to the reviewed child itself, and
-/// so do those directly in a directory listed in `allowed_children` (the nested submodules the
-/// review already names; give them as paths built from `root`, as the search builds its own).
-/// Any other `.git` is an unrelated repository and the answer is `true`.
-///
-/// The answer is also `true` when more than 20,000 entries would have to be read: a scope too
-/// large to search is treated as unsafe to delete. A directory that disappears during the search
-/// is skipped; any other filesystem error is returned.
-pub async fn has_unrelated_repository(root: &Path, allowed_children: &[PathBuf]) -> Result<bool> {
-    let root = root.to_owned();
-    let allowed: HashSet<PathBuf> = allowed_children.iter().cloned().collect();
-    tokio::task::spawn_blocking(move || search_for_repository(&root, &allowed))
-        .await
-        .map_err(|_| Error::internal("The worktree could not be searched for repositories."))?
-}
-
-fn search_for_repository(root: &Path, allowed: &HashSet<PathBuf>) -> Result<bool> {
-    let mut queue = vec![root.to_owned()];
-    let mut visited = 0usize;
-    let mut index = 0;
-    while index < queue.len() {
-        let directory = queue[index].clone();
-        index += 1;
-        let entries = match std::fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        for entry in entries {
-            let entry = entry?;
-            visited += 1;
-            if visited > REPOSITORY_SEARCH_LIMIT {
-                return Ok(true);
-            }
-            let name = entry.file_name();
-            if name == ".git" {
-                if directory != root && !allowed.contains(&directory) {
-                    return Ok(true);
-                }
-            } else if entry.file_type()?.is_dir() {
-                queue.push(directory.join(name));
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// How long the search before a removal may take. The removal itself visits every entry too.
 pub const REPOSITORY_SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -285,8 +231,14 @@ pub enum SearchObstacle {
     Unreadable { directory: PathBuf, error: std::io::Error },
 }
 
-/// Looks for the `.git` entries [`has_unrelated_repository`] looks for, with the same exceptions,
-/// but tells a repository that is there from a search that did not finish.
+/// Looks for independently initialized repositories hidden inside a reviewed child, which must not be
+/// deleted with it.
+///
+/// Searches `root` and every directory below it for a `.git` entry, file or directory. The one
+/// directly in `root` belongs to the reviewed child itself, and so do those directly in a directory
+/// listed in `allowed_children` (the nested submodules the review already names; give them as paths
+/// built from `root`, as the search builds its own). Any other `.git` is an unrelated repository.
+/// One that is there is told from a search that did not finish.
 ///
 /// The search is limited by `timeout` and not by a number of entries: a directory with a large
 /// ignored folder, such as the dependencies of a project, can still be removed. The time is
