@@ -621,23 +621,29 @@ async fn opens_a_working_file_and_line_with_exact_argv_and_repository_cwd_and_re
         "External tools do not follow repository symlinks."
     );
 
-    let missing = f
-        .execute(
-            ExternalToolDefinition {
-                executable: text(&f.beside("missing")),
-                ..reader()
-            },
-            target.clone(),
-        )
-        .await;
-    assert_eq!(missing.record.status, OperationStatus::Failed);
-    assert_eq!(
-        missing.record.message,
-        "The configured tool is missing or not executable. Update External Tools settings."
-    );
-    // A directory and a file that may not be executed are refused in the same words.
+    // What is wrong with the program is said: each needs another remedy.
+    use std::os::unix::fs::PermissionsExt;
     std::fs::write(f.beside("plain"), "#!/bin/sh\n").unwrap();
-    for executable in [f.repository.root.path().to_owned(), f.beside("plain")] {
+    std::fs::set_permissions(f.beside("plain"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    for (executable, message) in [
+        (
+            f.beside("missing"),
+            "There is no file at the configured tool's path. Update External Tools settings.",
+        ),
+        (
+            f.beside("plain").join("below-a-file"),
+            "There is no file at the configured tool's path. Update External Tools settings.",
+        ),
+        (
+            f.repository.root.path().to_owned(),
+            "The configured tool is a folder. Select the program itself in External Tools settings.",
+        ),
+        (
+            f.beside("plain"),
+            "The configured tool may not be executed. Make the file executable or select another one in External \
+             Tools settings.",
+        ),
+    ] {
         let refused = f
             .execute(
                 ExternalToolDefinition {
@@ -647,7 +653,8 @@ async fn opens_a_working_file_and_line_with_exact_argv_and_repository_cwd_and_re
                 target.clone(),
             )
             .await;
-        assert_eq!(refused.record.message, missing.record.message);
+        assert_eq!(refused.record.status, OperationStatus::Failed);
+        assert_eq!(refused.record.message, message);
     }
 
     f.repository.write("large", vec![0_u8; 8 * 1024 * 1024 + 1]);

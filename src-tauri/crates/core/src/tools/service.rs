@@ -15,6 +15,7 @@
 //! reaches the operation. A person works in it, so it runs for as long as they want and may print
 //! what it likes: only cancelling the operation, closing its window or ending the application stops it.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -59,6 +60,13 @@ const LINE_LIMIT: u32 = 10_000_000;
 const MOMENT: Duration = Duration::from_secs(5);
 
 const OUTPUT_CUT: &str = " Only the first 64 KiB of its output are kept.";
+const PROGRAM_MISSING: &str = "There is no file at the configured tool's path. Update External Tools settings.";
+const PROGRAM_IS_FOLDER: &str =
+    "The configured tool is a folder. Select the program itself in External Tools settings.";
+const PROGRAM_NOT_EXECUTABLE: &str =
+    "The configured tool may not be executed. Make the file executable or select another one in External Tools settings.";
+const PROGRAM_OUT_OF_REACH: &str =
+    "The configured tool cannot be reached with your permissions. Update External Tools settings.";
 const MERGE_READY: &str = "Merge output is ready for review. Nothing has been written or staged.";
 const MERGE_NOT_SAVED: &str = "The tool closed without saving a merge. The conflicted file is unchanged.";
 const MERGE_HANDED_OVER: &str = " It closed at once: if it handed the file to a window that was already open, add the option \
@@ -370,10 +378,8 @@ impl ExternalToolService {
         if !supported {
             return Err(unavailable("This tool does not support the selected target."));
         }
-        if !is_executable_file(&tool.executable).await {
-            return Err(unavailable(
-                "The configured tool is missing or not executable. Update External Tools settings.",
-            ));
+        if let Some(problem) = program_problem(&tool.executable).await {
+            return Err(unavailable(problem));
         }
         let mut files = Materialized {
             files: &self.files,
@@ -817,7 +823,7 @@ async fn read_merge(output: &Path) -> std::result::Result<String, Unusable> {
         |error: std::io::Error| Unusable::Unreadable(format!("The merge the tool saved could not be read: {error}."));
     let file = match open_in_place(output).await {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(Unusable::Nothing(MERGE_DELETED)),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Err(Unusable::Nothing(MERGE_DELETED)),
         // A link at its place is not opened; Unix has no error kind of its own for that.
         Err(_)
             if tokio::fs::symlink_metadata(output)
@@ -867,24 +873,28 @@ async fn stopped_merge(conflict: &GivenConflict, run: InteractiveRun) -> Result<
     }
 }
 
-/// Whether `executable` names a regular file the user may execute. Windows has no such
-/// permission: there every regular file counts.
-async fn is_executable_file(executable: &str) -> bool {
+/// Why `executable` cannot be started, as far as its file tells, in words the user can act on.
+async fn program_problem(executable: &str) -> Option<&'static str> {
     let path = PathBuf::from(executable);
-    tokio::task::spawn_blocking(move || {
-        std::fs::metadata(&path).is_ok_and(|details| details.is_file()) && may_be_executed(&path)
-    })
-    .await
-    .unwrap_or(false)
+    let looked = tokio::task::spawn_blocking(move || match std::fs::metadata(&path) {
+        Ok(details) if details.is_dir() => Some(PROGRAM_IS_FOLDER),
+        Ok(details) if !details.is_file() || !may_execute(&path) => Some(PROGRAM_NOT_EXECUTABLE),
+        Ok(_) => None,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Some(PROGRAM_MISSING),
+        Err(_) => Some(PROGRAM_OUT_OF_REACH),
+    });
+    // Without an answer, starting it tells.
+    looked.await.unwrap_or(None)
 }
 
 #[cfg(unix)]
-fn may_be_executed(path: &Path) -> bool {
+fn may_execute(path: &Path) -> bool {
     rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
 }
 
+/// Elsewhere there is no such permission: every regular file counts.
 #[cfg(not(unix))]
-fn may_be_executed(_path: &Path) -> bool {
+fn may_execute(_path: &Path) -> bool {
     true
 }
 
