@@ -588,3 +588,161 @@ fn a_details_request_is_strict() {
     let extra = serde_json::json!({ "id": repository_id(), "stashId": "a".repeat(40), "args": [] });
     assert!(serde_json::from_value::<RepositoryStashDetailsRequest>(extra).is_err());
 }
+
+// Changes of the list
+
+/// Runs another program's commands just before a chosen command.
+struct Intervening<'a> {
+    repository: &'a TempRepo,
+    before: &'static str,
+    commands: Mutex<Vec<Vec<String>>>,
+}
+
+impl<'a> Intervening<'a> {
+    fn new(repository: &'a TempRepo, before: &'static str, commands: &[&[&str]]) -> Self {
+        let owned = |args: &&[&str]| args.iter().map(|value| (*value).to_owned()).collect();
+        Self {
+            repository,
+            before,
+            commands: Mutex::new(commands.iter().map(owned).collect()),
+        }
+    }
+}
+
+#[async_trait]
+impl GitRun for Intervening<'_> {
+    fn executable(&self) -> String {
+        self.repository.runner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        if args.join(" ").starts_with(self.before) {
+            let commands = std::mem::take(&mut *self.commands.lock().unwrap());
+            for command in commands {
+                self.repository
+                    .runner
+                    .run(&command, RunOptions::new(&options.cwd))
+                    .await?;
+            }
+        }
+        self.repository.runner.run(args, options).await
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.repository.runner.version().await
+    }
+}
+
+/// Saves a stash per name, the last one on top, and returns their commits.
+async fn stash_names(repository: &TempRepo, names: &[&str]) -> Vec<String> {
+    let mut commits = Vec::new();
+    for name in names {
+        repository.write("a.txt", format!("{name}\n"));
+        repository.git(&["stash", "push", "--quiet", "-m", name]).await;
+        commits.push(repository.git(&["rev-parse", "refs/stash"]).await);
+    }
+    commits
+}
+
+/// The commits of the list with their messages, without the common prefix.
+async fn listed(repository: &TempRepo) -> Vec<(String, String)> {
+    read_stash_list(&*repository.runner, &repository.path)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|line| (line.commit_id, line.message.replace("On main: ", "")))
+        .collect()
+}
+
+fn pairs(expected: &[(&String, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(commit, message)| ((*commit).clone(), (*message).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn deletes_the_chosen_stash_wherever_it_is_now() {
+    let repository = fixture().await;
+    let commits = stash_names(&repository, &["first", "second", "third"]).await;
+    let dropped = drop_stash(&*repository.runner, &repository.path, &commits[1]).await;
+    assert_eq!(dropped.unwrap(), Some(StashDrop::Dropped));
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[(&commits[2], "third"), (&commits[0], "first")])
+    );
+    let gone = drop_stash(&*repository.runner, &repository.path, &commits[1]).await;
+    assert_eq!(gone.unwrap(), None);
+}
+
+#[tokio::test]
+async fn puts_back_a_stash_that_moved_to_the_chosen_position() {
+    let repository = fixture().await;
+    let commits = stash_names(&repository, &["first", "second", "third"]).await;
+    // A renamed stash: its name is in the list only. It moves to where the first one was.
+    repository.git(&["stash", "drop", "--quiet", "stash@{1}"]).await;
+    repository
+        .git(&["stash", "store", "-m", "On main: renamed", &commits[1]])
+        .await;
+    let other = repository
+        .git(&[
+            "commit-tree",
+            "-p",
+            "HEAD",
+            "-p",
+            "refs/stash^2",
+            "-m",
+            "On main: other",
+            "HEAD^{tree}",
+        ])
+        .await;
+    let store: &[&str] = &["stash", "store", "-m", "On main: other", &other];
+
+    let runner = Intervening::new(&repository, "stash drop", &[store]);
+    let dropped = drop_stash(&runner, &repository.path, &commits[0]).await.unwrap();
+    assert_eq!(
+        dropped,
+        Some(StashDrop::AnotherPutBack {
+            message: "On main: third".into()
+        })
+    );
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[
+            (&commits[2], "third"),
+            (&other, "other"),
+            (&commits[1], "renamed"),
+            (&commits[0], "first")
+        ])
+    );
+
+    // A stash that was not in the list when it was read gets the name of its commit.
+    repository.git(&["stash", "drop", "--quiet", "stash@{1}"]).await;
+    let runner = Intervening::new(&repository, "stash drop", &[store]);
+    let dropped = drop_stash(&runner, &repository.path, &commits[2]).await.unwrap();
+    assert_eq!(
+        dropped,
+        Some(StashDrop::AnotherPutBack {
+            message: "On main: other".into()
+        })
+    );
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[
+            (&other, "other"),
+            (&commits[2], "third"),
+            (&commits[1], "renamed"),
+            (&commits[0], "first")
+        ])
+    );
+
+    let runner = Intervening::new(&repository, "stash drop", &[&["stash", "drop", "--quiet", "stash@{0}"]]);
+    let dropped = drop_stash(&runner, &repository.path, &commits[1]).await.unwrap();
+    assert_eq!(
+        dropped,
+        Some(StashDrop::AnotherPutBack {
+            message: "On main: first".into()
+        })
+    );
+    assert_eq!(listed(&repository).await.len(), 3);
+}

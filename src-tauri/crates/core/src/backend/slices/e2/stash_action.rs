@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::dto::FailureReason;
-use crate::error::{Error, Result};
+use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::validate::is_ecmascript_whitespace;
@@ -24,7 +24,7 @@ use crate::repositories::partial_stash::{
 use crate::repositories::recovery::{preview_local_changes, read_recovery, RecoveryContext};
 use crate::repositories::revision::RevisionPathError;
 use crate::repositories::staging::{StaleWorkingSnapshotError, WorkingChangeActionError};
-use crate::repositories::stash::{read_stashes, RepositoryStashEntry};
+use crate::repositories::stash::{drop_stash, read_stashes, RepositoryStashEntry, StashDrop};
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, read_stash_application,
 };
@@ -40,6 +40,11 @@ const LONG_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const FAILURE_OUTPUT_LENGTH: usize = 65_536;
 /// How much of that output the message repeats.
 const FAILURE_MESSAGE_LENGTH: usize = 400;
+
+/// How much of a stash's name a message repeats, in UTF-16 code units.
+const SHOWN_NAME_LENGTH: usize = 120;
+
+const GONE: &str = "That stash no longer exists. Refresh the stash list.";
 
 /// What tells a conflict from another failure in Git's output.
 static CONFLICT: LazyLock<Regex> =
@@ -387,10 +392,7 @@ async fn act_on_stash(
     let cwd = context.cwd;
     let entries = read_stashes(runner, cwd).await?;
     let Some(entry) = entries.iter().find(|candidate| candidate.commit_id == stash_id) else {
-        return Ok(failed(
-            FailureReason::NotFound,
-            "That stash no longer exists. Refresh the stash list.",
-        ));
+        return Ok(failed(FailureReason::NotFound, GONE));
     };
     let recovery = read_recovery(runner, context).await?;
     let application = read_stash_application(context.git_dir).await?;
@@ -430,8 +432,16 @@ async fn act_on_stash(
         }
         Existing::Drop => {
             handle.set_command(&format!("git stash drop {}", quoted(&entry.selector)));
-            return Ok(match drop_stash(runner, &entry.selector, short()).await {
-                Ok(()) => succeeded(format!("Deleted {}.", entry.selector)),
+            if handle.is_cancelled() {
+                return Ok(stash_command_failure(&GitError::Cancelled.into(), ""));
+            }
+            return Ok(match drop_stash(runner, cwd, &entry.commit_id).await {
+                Ok(Some(StashDrop::Dropped)) => succeeded(format!("Deleted {}.", entry.selector)),
+                Ok(Some(StashDrop::AnotherPutBack { message })) => failed(
+                    FailureReason::Other,
+                    format!("{} The chosen stash was not deleted. Try again.", put_back(&message)),
+                ),
+                Ok(None) => failed(FailureReason::NotFound, GONE),
                 Err(error) => stash_command_failure(&error, "Git could not delete that stash."),
             });
         }
@@ -489,16 +499,16 @@ async fn act_on_stash(
             entry.selector
         )));
     }
-    let dropped = async {
-        if read_stashes(runner, cwd).await? != entries {
-            return Err(Error::stale_snapshot(
-                "The stash list changed while applying. The applied stash was retained.",
-            ));
-        }
-        drop_stash(runner, &entry.selector, short()).await
-    };
-    Ok(match dropped.await {
-        Ok(()) => succeeded(format!("Applied and deleted {}.", entry.selector)),
+    Ok(match drop_stash(runner, cwd, &entry.commit_id).await {
+        Ok(Some(StashDrop::Dropped)) => succeeded(format!("Applied and deleted {}.", entry.selector)),
+        Ok(None) => succeeded(format!(
+            "Applied {}. Another program had already deleted it from the list.",
+            entry.selector
+        )),
+        Ok(Some(StashDrop::AnotherPutBack { message })) => failed(
+            FailureReason::Other,
+            format!("The stash was applied but not deleted. {}", put_back(&message)),
+        ),
         Err(error) => {
             let mut failure = stash_command_failure(
                 &error,
@@ -508,6 +518,15 @@ async fn act_on_stash(
             failure
         }
     })
+}
+
+/// What happened to a stash that Git deleted in place of the chosen one.
+fn put_back(message: &str) -> String {
+    format!(
+        "The stash list changed at that moment, so Git deleted another stash, '{}'. It was put back at the top of \
+         the list.",
+        truncate_utf16(message, SHOWN_NAME_LENGTH)
+    )
 }
 
 /// Gives the stash a new message: it is stored again under that message, which puts it on top of
@@ -550,11 +569,11 @@ async fn rename_stash(
         .iter()
         .position(|candidate| candidate.selector == entry.selector)
         .unwrap_or_default();
-    drop_stash(runner, &updated[index + 1].selector, short()).await?;
+    drop_selector(runner, &updated[index + 1].selector, short()).await?;
     Ok(succeeded("Renamed the stash and moved it to the top of the list."))
 }
 
-async fn drop_stash(runner: &dyn GitRun, selector: &str, options: RunOptions) -> Result<()> {
+async fn drop_selector(runner: &dyn GitRun, selector: &str, options: RunOptions) -> Result<()> {
     runner.run(&git_args!["stash", "drop", selector], options).await?;
     Ok(())
 }

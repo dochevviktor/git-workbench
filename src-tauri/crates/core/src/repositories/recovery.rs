@@ -32,6 +32,7 @@ use super::pending_operation::{
     detect_pending_operation, read_operation_info, read_rebase_edit_state, read_single_no_commit_operation,
     RebaseEditState, RepositoryCommitPendingOperation,
 };
+use super::stash::{drop_stash, read_stash_list, StashListLine};
 use super::stash_application::journal_file::{
     remove_if_present, temporary_sibling, write_new_private_file, LiteralOne,
 };
@@ -310,22 +311,14 @@ fn cut_title(title: &str) -> &str {
     truncate_utf16(title, RECOVERY_TITLE_LIMIT)
 }
 
-/// The stash list as lines of a commit and its message.
-async fn stash_messages(runner: &dyn GitRun, cwd: &Path) -> Result<String> {
-    let args = git_args!["stash", "list", "--format=%H%x00%gs"];
-    Ok(runner.run(&args, options(cwd)).await?.text())
-}
-
 /// The commit of the stash that was made for the copy `id`. The ID in its message is unique, so
 /// neither the user's own stashes nor the position in the list can lead to another one.
-fn find_saved_stash(stashes: &str, id: &str) -> Option<String> {
+fn find_saved_stash(stashes: &[StashListLine], id: &str) -> Option<String> {
     let name = format!("Git Workbench recovery {id}:");
     stashes
-        .split('\n')
-        .find(|line| line.contains(&name))
-        .and_then(|line| line.split('\0').next())
-        .filter(|commit| is_object_id(commit))
-        .map(str::to_owned)
+        .iter()
+        .find(|stash| stash.message.contains(&name))
+        .map(|stash| stash.commit_id.clone())
 }
 
 /// Whether a reference with exactly this name exists. A failure to look is an error, not "no".
@@ -371,7 +364,7 @@ async fn load(runner: &dyn GitRun, context: RecoveryContext<'_>) -> Result<Vec<R
         .ok_or_else(unreadable)?;
     // If the app stopped after stash push, its journal entry still identifies the exact saved stash.
     if copies.iter().any(|copy| copy.commit_id.is_none()) {
-        let stashes = stash_messages(runner, context.cwd).await?;
+        let stashes = read_stash_list(runner, context.cwd).await?;
         for copy in copies.iter_mut().filter(|copy| copy.commit_id.is_none()) {
             copy.commit_id = find_saved_stash(&stashes, &copy.id);
         }
@@ -752,7 +745,7 @@ where
     // user made. Only a stash that is new and carries this copy's ID is the saved work.
     let newest = newest_stash(runner, context.cwd).await?;
     let made = if newest.is_some() && newest != previous {
-        find_saved_stash(&stash_messages(runner, context.cwd).await?, &saved.id)
+        find_saved_stash(&read_stash_list(runner, context.cwd).await?, &saved.id)
     } else {
         None
     };
@@ -801,56 +794,8 @@ where
     }
     // Drop only this exact automatic stash, and only after the first application succeeds. Failed
     // cleanup does not undo a successful checkout; the named recovery ref remains.
-    let entries = runner
-        .run(&git_args!["stash", "list", "--format=%H%x00%gd"], options(context.cwd))
-        .await?
-        .text();
-    let _ = drop_stash(runner, context.cwd, &entries, &commit_id).await;
+    let _ = drop_stash(runner, context.cwd, &commit_id).await;
     Ok(result)
-}
-
-/// Drops the entry of `commit_id` from the stash list `entries`.
-///
-/// Git drops by position only. When another program changed the list after it was read, the
-/// position can have become somebody else's stash; Git names the commit it dropped, and one that is
-/// not `commit_id` is put back at the top of the list.
-async fn drop_stash(runner: &dyn GitRun, cwd: &Path, entries: &str, commit_id: &str) -> Result<()> {
-    let Some(selector) = entries
-        .split('\n')
-        .filter_map(|line| line.split_once('\0'))
-        .find_map(|(commit, selector)| (commit == commit_id).then_some(selector))
-        .filter(|selector| is_stash_selector(selector))
-    else {
-        return Ok(());
-    };
-    let output = runner
-        .run(&git_args!["stash", "drop", selector], options(cwd))
-        .await?
-        .text();
-    let dropped = output
-        .trim()
-        .rsplit_once('(')
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
-        .filter(|commit| is_object_id(commit));
-    if let Some(other) = dropped.filter(|commit| *commit != commit_id) {
-        let message = runner
-            .run(&git_args!["show", "-s", "--format=%s", other], options(cwd))
-            .await
-            .map(|result| result.text().trim().to_owned())
-            .unwrap_or_default();
-        runner
-            .run(&git_args!["stash", "store", "--message", message, other], options(cwd))
-            .await?;
-    }
-    Ok(())
-}
-
-/// `stash@{<number>}`, and not the date form a configured date format produces.
-fn is_stash_selector(value: &str) -> bool {
-    value
-        .strip_prefix("stash@{")
-        .and_then(|rest| rest.strip_suffix('}'))
-        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Preserve tracked work without moving HEAD, index entries, or working files before a discard.

@@ -23,6 +23,9 @@ use crate::text::truncate_utf16;
 
 const STASH_READ_TIMEOUT_MS: u64 = 15_000;
 const STASH_READ_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
+/// The whole list has no limit on the number of stashes.
+const STASH_LIST_OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
+const STASH_CHANGE_TIMEOUT_MS: u64 = 120_000;
 const PATCH_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 /// The last second of the year 9999. The contract's dates have four-digit years.
 const LAST_CONTRACT_SECOND: i64 = 253_402_300_799;
@@ -224,6 +227,119 @@ fn parse_subject(subject: &str) -> (Option<&str>, &str) {
         }
     }
     (None, subject)
+}
+
+/// One line of the whole stash list. Its position in the list is the `n` of `stash@{n}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StashListLine {
+    pub commit_id: String,
+    /// The message as the list has it, with Git's `On <branch>:` prefix. A renamed stash has
+    /// another one than its commit.
+    pub message: String,
+}
+
+/// How the removal of one stash from the list ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StashDrop {
+    Dropped,
+    /// Another program changed the list at that moment, so Git deleted another stash. That one is
+    /// at the top of the list again under its message, and the chosen one is still there.
+    AnotherPutBack {
+        message: String,
+    },
+}
+
+/// Commands that change the stash list. They are short and never cancelled: a cancelled one would
+/// not say what it did.
+fn list_change_options(cwd: &Path) -> RunOptions {
+    RunOptions::new(cwd)
+        .timeout_ms(STASH_CHANGE_TIMEOUT_MS)
+        .max_output_bytes(STASH_READ_OUTPUT_LIMIT)
+}
+
+/// Reads the whole stash list, newest first.
+pub(crate) async fn read_stash_list(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<StashListLine>> {
+    let listed = runner
+        .run(
+            &git_args!["stash", "list", "--format=%H%x00%gs"],
+            read_options(cwd, STASH_LIST_OUTPUT_LIMIT),
+        )
+        .await?
+        .text();
+    listed
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| match line.split_once('\0') {
+            Some((commit_id, message)) if is_object_id(commit_id) => Ok(StashListLine {
+                commit_id: commit_id.to_owned(),
+                message: message.to_owned(),
+            }),
+            _ => Err(Error::internal("Git returned an invalid line of the stash list.")),
+        })
+        .collect()
+}
+
+/// Deletes the stash `commit_id` from the list. `None` when the list does not have it.
+pub(crate) async fn drop_stash(runner: &dyn GitRun, cwd: &Path, commit_id: &str) -> Result<Option<StashDrop>> {
+    let list = read_stash_list(runner, cwd).await?;
+    match list.iter().position(|line| line.commit_id == commit_id) {
+        Some(position) => drop_stash_at(runner, cwd, &list, position).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Deletes one entry of `list`, which must have been read just before.
+///
+/// Git deletes by position only, and another program can move the positions after the list was
+/// read. Git names the commit it deleted; one that was not chosen is stored again. That puts it at
+/// the top of the list: Git has no way to put a stash back in its place.
+pub(crate) async fn drop_stash_at(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    list: &[StashListLine],
+    position: usize,
+) -> Result<StashDrop> {
+    let chosen = list
+        .get(position)
+        .ok_or_else(|| Error::internal("The stash list has no such entry."))?;
+    let output = runner
+        .run(
+            &git_args!["stash", "drop", format!("stash@{{{position}}}")],
+            list_change_options(cwd),
+        )
+        .await?
+        .text();
+    // "Dropped stash@{0} (<commit>)"
+    let dropped = output
+        .trim()
+        .rsplit_once('(')
+        .and_then(|(_, rest)| rest.strip_suffix(')'))
+        .filter(|commit| is_object_id(commit));
+    let Some(other) = dropped.filter(|commit| *commit != chosen.commit_id) else {
+        return Ok(StashDrop::Dropped);
+    };
+    let message = match list.iter().find(|line| line.commit_id == other) {
+        Some(line) => line.message.clone(),
+        // It was added after the list was read. Git gives a new stash and its commit one message.
+        None => runner
+            .run(&git_args!["show", "-s", "--format=%s", other], list_change_options(cwd))
+            .await
+            .map(|result| result.text().trim().to_owned())
+            .unwrap_or_default(),
+    };
+    runner
+        .run(
+            &git_args!["stash", "store", "--message", message.as_str(), other],
+            list_change_options(cwd),
+        )
+        .await
+        .map_err(|_| {
+            Error::operation_failed(format!(
+                "The stash list changed at that moment, so Git deleted another stash, and it could not be put back. \
+                 Restore it with git stash store {other}"
+            ))
+        })?;
+    Ok(StashDrop::AnotherPutBack { message })
 }
 
 async fn find_stash(runner: &dyn GitRun, cwd: &Path, stash_id: &str) -> Result<RepositoryStashEntry> {

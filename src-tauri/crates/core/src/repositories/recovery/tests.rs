@@ -610,14 +610,6 @@ async fn a_stash_that_cannot_be_dropped_does_not_undo_the_checkout() {
     assert_eq!(repository.read("base.txt"), "current work\n");
 }
 
-#[test]
-fn only_a_numbered_selector_names_a_stash_to_drop() {
-    assert!(is_stash_selector("stash@{0}") && is_stash_selector("stash@{12}"));
-    for value in ["stash@{}", "stash@{2026-01-31 12:00:00 +0000}", "stash@{0", "x@{0}", ""] {
-        assert!(!is_stash_selector(value), "{value}");
-    }
-}
-
 #[tokio::test]
 async fn retains_index_only_changes_for_recovery_when_an_index_fallback_merges_without_conflicts() {
     let repository = with_topic().await;
