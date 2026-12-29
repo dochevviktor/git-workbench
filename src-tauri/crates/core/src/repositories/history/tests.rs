@@ -1606,3 +1606,48 @@ async fn an_interactive_rebase_plan_lists_a_commit_with_an_unusual_date() {
     let plan = rebase_plan(WITHOUT_A_DATE).await.unwrap();
     assert_eq!(plan.commits[0].author.date, "1970-01-01T00:00:00Z");
 }
+
+/// Lets `git log` wait until the references have been asked for.
+struct LogAfterReferences {
+    inner: std::sync::Arc<dyn GitRun>,
+    listed: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl GitRun for LogAfterReferences {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        match args[0].as_str() {
+            "for-each-ref" => self.listed.notify_one(),
+            "log" => self.listed.notified().await,
+            _ => {}
+        }
+        self.inner.run(args, options).await
+    }
+}
+
+/// Reading the references of a repository with many takes as long as reading the commits, so the
+/// first page must not wait for one after the other.
+#[tokio::test]
+async fn reads_the_references_beside_the_commits() {
+    let repository = TempRepo::with_commit().await;
+    let runner = LogAfterReferences {
+        inner: repository.runner.clone(),
+        listed: tokio::sync::Notify::new(),
+    };
+    let input = input(&repository, 0, 50).await;
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        read_repository_history(&runner, input),
+    );
+    let page = read.await.expect("the log waited for the references").unwrap();
+    assert_eq!(page.commits.len(), 1);
+    assert_eq!(page.commits[0].decorations.len(), 1);
+}

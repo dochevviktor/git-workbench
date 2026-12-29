@@ -365,39 +365,41 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
         stashes: &stashes,
     };
 
-    let lost_output = if reflog {
-        read_lost_commits(runner, &cwd).await?
-    } else {
-        Vec::new()
-    };
-    let lost = parse_lost_commits(&lost_output)?;
-    let offset = match &anchor {
-        Some(anchor) => query.locate(anchor, limit, &lost).await?,
-        None => input.offset,
-    };
-
-    let page_end = offset.saturating_add(limit);
-    let lost_page = &lost[offset.min(lost.len())..page_end.min(lost.len())];
-    let mut commits: Vec<RepositoryHistoryCommit> = lost_page.iter().map(CommitRecord::to_commit).collect();
-    let has_more_from_git = if page_end >= lost.len() {
-        let normal = query.read(offset.saturating_sub(lost.len()), limit).await?;
-        // Behind lost commits the normal history fills only the rest of the page.
-        let normal_slots = if lost_page.is_empty() {
-            normal.commits.len()
+    let commits = async {
+        let lost_output = if reflog {
+            read_lost_commits(runner, &cwd).await?
         } else {
-            limit - lost_page.len()
+            Vec::new()
         };
-        let has_more = normal.has_more || normal.commits.len() > normal_slots;
-        commits.extend(normal.commits.into_iter().take(normal_slots));
-        has_more
-    } else {
-        true
-    };
-    drop(lost);
-    drop(lost_output);
+        let lost = parse_lost_commits(&lost_output)?;
+        let offset = match &anchor {
+            Some(anchor) => query.locate(anchor, limit, &lost).await?,
+            None => input.offset,
+        };
 
+        let page_end = offset.saturating_add(limit);
+        let lost_page = &lost[offset.min(lost.len())..page_end.min(lost.len())];
+        let mut commits: Vec<RepositoryHistoryCommit> = lost_page.iter().map(CommitRecord::to_commit).collect();
+        let has_more = if page_end >= lost.len() {
+            let normal = query.read(offset.saturating_sub(lost.len()), limit).await?;
+            // Behind lost commits the normal history fills only the rest of the page.
+            let normal_slots = if lost_page.is_empty() {
+                normal.commits.len()
+            } else {
+                limit - lost_page.len()
+            };
+            let has_more = normal.has_more || normal.commits.len() > normal_slots;
+            commits.extend(normal.commits.into_iter().take(normal_slots));
+            has_more
+        } else {
+            true
+        };
+        Ok((commits, has_more, offset, page_end))
+    };
+    // The references do not depend on the page, so nobody waits for them after it.
     let reference_args = git_args!["for-each-ref", REFERENCE_FORMAT];
-    let (raw_references, peeled_output) = tokio::try_join!(
+    let ((mut commits, has_more_from_git, offset, page_end), raw_references, peeled_output) = tokio::try_join!(
+        commits,
         runner.run(&reference_args, read_options(&cwd, HISTORY_READ_OUTPUT_LIMIT)),
         read_dereferenced(runner, &cwd),
     )?;
