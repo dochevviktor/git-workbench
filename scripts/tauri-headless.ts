@@ -253,6 +253,21 @@ async function verify(options: Options): Promise<number> {
       consoleLines: loadOutput.filter((line) => /CONSOLE/u.test(line)),
     });
 
+    // The application turns the sandbox of the web process on; a package runs with the system's one.
+    const webProcesses = descendantsOf(applicationPid)
+      .filter((pid) => commandOf(pid).split(' ')[0]?.endsWith('WebKitWebProcess'))
+      .map((pid) => ({
+        pid,
+        state: readFileSync(`/proc/${pid}/status`, 'utf8').match(/^(?:NoNewPrivs|Seccomp):.*$/gmu) ?? [],
+      }));
+    check(
+      'the web process has no way to gain privileges and a filter for its system calls',
+      webProcesses.length === 1 &&
+        webProcesses[0]!.state.map((line) => line.replace(/\s+/gu, ' ')).join() ===
+          'NoNewPrivs: 1,Seccomp: 2',
+      webProcesses,
+    );
+
     // 2. Requests the shell answers.
     const info = await session.evaluate<{ bridge: Envelope; raw: { resolved?: Envelope } }>(`
       ${rawInvoke}
