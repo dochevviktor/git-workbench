@@ -1,0 +1,8 @@
+# The global Git configuration of the tests. Nothing may write to it: a test that changes the
+# global configuration names a file of its own.
+[core]
+	autocrlf = false
+[commit]
+	gpgsign = false
+[tag]
+	gpgsign = false

@@ -18,42 +18,15 @@ use tempfile::TempDir;
 use crate::error::Result;
 use crate::git::{CommandResult, Environment, GitRun, GitRunner, GitRunnerOptions, RunOptions};
 
-struct Isolation {
-    _directory: TempDir,
-    configuration: PathBuf,
-    temporary: PathBuf,
-}
-
-fn isolation() -> &'static Isolation {
-    static ISOLATION: OnceLock<Isolation> = OnceLock::new();
-    ISOLATION.get_or_init(|| {
-        let directory = tempfile::Builder::new()
-            .prefix("workbench-test-config-")
-            .tempdir()
-            .expect("a temporary directory");
-        let configuration = directory.path().join("gitconfig");
-        std::fs::write(
-            &configuration,
-            "[core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n",
-        )
-        .expect("a writable test configuration");
-        // Git expands Windows 8.3 names and macOS /var aliases. Use that identity in fixtures too.
-        let temporary =
-            crate::process::canonicalize_blocking(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
-        Isolation {
-            _directory: directory,
-            configuration,
-            temporary,
-        }
-    })
-}
+/// The global Git configuration of every test. It is a file of the sources, so that no test process
+/// has to leave one behind: nothing runs at the end of a process that could remove it.
+const CONFIGURATION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/testing/gitconfig");
 
 /// The process environment without the developer's Git configuration: fixture repositories must
 /// not inherit line-ending, signing or credential-helper settings.
 pub fn isolated_environment() -> Environment {
-    let isolation = isolation();
     let mut environment = Environment::from_process();
-    environment.set("GIT_CONFIG_GLOBAL", isolation.configuration.clone().into_os_string());
+    environment.set("GIT_CONFIG_GLOBAL", CONFIGURATION);
     environment.set("GIT_CONFIG_NOSYSTEM", "1");
     for name in [
         "GIT_AUTHOR_NAME",
@@ -66,17 +39,21 @@ pub fn isolated_environment() -> Environment {
         environment.remove(name);
     }
     if cfg!(windows) {
-        environment.set("TEMP", isolation.temporary.clone().into_os_string());
-        environment.set("TMP", isolation.temporary.clone().into_os_string());
+        environment.set("TEMP", temporary_root().as_os_str());
+        environment.set("TMP", temporary_root().as_os_str());
     } else {
-        environment.set("TMPDIR", isolation.temporary.clone().into_os_string());
+        environment.set("TMPDIR", temporary_root().as_os_str());
     }
     environment
 }
 
 /// The canonical temporary directory fixtures are created in.
 pub fn temporary_root() -> &'static Path {
-    &isolation().temporary
+    static TEMPORARY: OnceLock<PathBuf> = OnceLock::new();
+    // Git expands Windows 8.3 names and macOS /var aliases. Use that identity in fixtures too.
+    TEMPORARY.get_or_init(|| {
+        crate::process::canonicalize_blocking(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir())
+    })
 }
 
 /// A runner over the installed Git with the isolated configuration.
