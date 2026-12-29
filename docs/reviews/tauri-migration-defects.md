@@ -568,7 +568,7 @@ The Rust backend behaves correctly here; the lines describe what the original di
 - Development builds log the detail of an internal failure; release builds log only the channel (shell).
 - The About dialog shows the versions of Tauri and the web view (shell).
 - The page may connect to Tauri's own message channel; the security policy is otherwise the original's (shell).
-- `npm run dev` starts the Tauri application; the Electron one is `npm run dev:electron` (shell).
+- `npm run dev` starts the Tauri application (shell).
 
 ## Not ported, not tested or not verified
 

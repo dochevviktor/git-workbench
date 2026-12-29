@@ -6,9 +6,8 @@ is a platform change. It claims no new Fork feature-family parity, and P14 remai
 
 State: the Rust backend answers all 158 request channels and emits the 7 event channels. Linux is
 built, tested and packaged. **Windows and macOS compile and lint cleanly, tests included, and have
-not been run.** The Electron
-backend in `src/backend/` is still in the tree as the target of the end-to-end files that are not
-ported yet; nothing ships from it.
+not been run.** The Electron application and the TypeScript backend are removed; commit `6e0d99f` is the
+last one that ran on them alone.
 
 ## What changed
 
@@ -25,7 +24,7 @@ ported yet; nothing ships from it.
   `src/common/ipc/`, and is the only renderer code that imports `@tauri-apps/api`.
 - `tests/contract/` with `vitest.contract.config.ts`: Rust tests record one accepted sample of
   every request and result they send; the check parses each sample with the zod contract.
-- `tests/e2e/support/`, `tests/e2e/tauri/`, `scripts/e2e-tauri.ts`: an end-to-end harness that
+- `tests/e2e/`, `scripts/e2e.ts`: the end-to-end suite and, in `support/`, a harness that
   drives the real Tauri build through WebKitWebDriver on a private headless desktop, with
   Playwright's selector engine and `expect`.
 - Packaging: Tauri's bundler builds the deb and the rpm; the Arch recipe repackages the deb. CI has
@@ -55,12 +54,20 @@ Decisions and their reasons are in [architecture](../architecture.md#tauri-shell
 The six ignored core tests need something a routine run must not touch (the system credential
 store, for one). Git LFS tests ran against a local Git LFS (`GW_TEST_GIT_LFS_DIR`).
 
-What the end-to-end smoke set covers: start-up and the web-process sandbox; trust, cancellation and
-quitting while a Git hook runs; history navigation and search; staging selected text, the discard
-guard and a failing commit; stashing a hunk; refresh after a commit; creating and checking out a
-branch. The other 52 files of `tests/e2e/` (about 100 tests) are not ported.
+56 of the 57 end-to-end files of the Electron build were ported, and their assertions compared with the
+originals before those were removed; the 57th, about the package, became `npm run test:package`. Some of
+it has no counterpart. What only Windows can show (window states and placement, its credential store, Git
+for Windows) and windows recreated from the Dock on macOS wait for a driver of those web views. WebKitGTK
+does not tell the size of a page's heap, so the performance budgets measure what the web process took for
+itself since the launch. The driver was checked against Playwright's own page in Electron one last time:
+they agree, except that Chromium rounds pointer coordinates down.
 
-One regression was found by that set and corrected: under WebKitGTK the process that renders the
+Porting them found five faults of the new build, all corrected: right-clicking a text field did nothing;
+"Copy" in the menu of a file or a diff copied nothing; a damaged image showed as an empty one; copied
+patches lost their carriage returns on Linux; and lines selected in a diff that had only just appeared
+were deselected.
+
+One regression was found by the first ported tests and corrected: under WebKitGTK the process that renders the
 page ran without a sandbox (`NoNewPrivs: 0`, `Seccomp: 0`), because the 4.1 API leaves it off
 unless the embedder asks. The application now sets `WEBKIT_FORCE_SANDBOX=1` before the first web
 process exists, and the ported sandbox test asserts `NoNewPrivs: 1` and `Seccomp: 2` again.
@@ -128,17 +135,11 @@ Ordered by what blocks a release first.
 
 ### Port the remaining end-to-end tests, then remove Electron
 
-- [ ] Port the other 52 files of `tests/e2e/` to `tests/e2e/tauri/`. The harness still lacks: a
-      loopback HTTP helper for the hosting and AI stubs, clipboard and "open externally"
-      assertions, the secret-store commands end to end, recording of "open terminal", several
-      windows, pointer coordinates at a zoom other than 1, axe-core for the accessibility file,
-      heap measurement, `forcedColors`, and request events.
-- [ ] Move the shared fixtures (`tests/operation-fixture.ts`, `tests/e2e/p14-fixture.ts` and
-      others) off `GitRunner` from `src/backend` onto `tests/helpers/git.ts`.
-- [ ] Remove Electron: `src/backend/`, `electron.vite.config.ts`, `electron-builder.json`,
-      `scripts/package-deb.ts`, the `electron*` dependencies and `postinstall`, the scripts
-      `dev:electron`, `build:electron` and `test:e2e`, the Node type-check project's Electron
-      parts, and the unit tests of the TypeScript backend (their Rust ports are in the core crate).
+- [x] Port the other files of `tests/e2e/`. The harness learned what they needed: hosting and AI
+      stand-ins, the clipboard, opened links, several windows, accessibility checks and memory.
+- [x] Move the shared fixtures onto `tests/helpers/git.ts`.
+- [x] Remove Electron: the TypeScript backend, its unit tests, the build and packaging configuration, and
+      the packages. `npm run test:e2e` is the Tauri suite now.
 - [x] Rewrite the sections of `docs/architecture.md` that described main and preload. The dated feature
       notes in it stay as they were written.
 
@@ -187,4 +188,4 @@ Ordered by what blocks a release first.
 ### Small cleanups
 
 - [x] The renderer bundle stays one chunk (see Measurements).
-- [ ] `src-tauri/examples/shell-harness` predates the end-to-end harness and is unused by it.
+- [x] `src-tauri/examples/shell-harness` is removed; its checks are in `tests/e2e/shell-windows.test.ts`.
