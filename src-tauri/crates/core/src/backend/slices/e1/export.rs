@@ -1,10 +1,10 @@
 //! Saving a file of a commit where the user chose.
 
-use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::backend::{Backend, Session};
+use crate::chosen_file::write_chosen_file;
 use crate::error::{Error, Result};
 use crate::ipc::OwnerId;
 use crate::process::canonicalize_blocking;
@@ -29,10 +29,11 @@ fn is_inside(directory: &Path, target: &Path) -> bool {
 
 /// Resolves where the file is written. Choosing a destination is the authority to export there,
 /// never to replace the checkout or Git's own files, however the path leads to them.
-fn checked_target(destination: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
-    let refused = || Error::invalid_request("Choose a regular destination file without links.");
+fn resolved_target(destination: &Path, protected: &[PathBuf]) -> Result<PathBuf> {
     let (Some(parent), Some(name)) = (destination.parent(), destination.file_name()) else {
-        return Err(refused());
+        return Err(Error::invalid_request(
+            "Choose a regular destination file without links.",
+        ));
     };
     let target = canonicalize_blocking(parent)?.join(name);
     if protected.iter().any(|directory| is_inside(directory, &target)) {
@@ -40,52 +41,7 @@ fn checked_target(destination: &Path, protected: &[PathBuf]) -> Result<PathBuf> 
             "Save the historical file outside this repository.",
         ));
     }
-    match std::fs::symlink_metadata(&target) {
-        Ok(details) if !details.is_file() || link_count(&target, &details)? > 1 => Err(refused()),
-        Ok(_) => Ok(target),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(target),
-        Err(error) => Err(error.into()),
-    }
-}
-
-#[cfg(unix)]
-fn link_count(_path: &Path, details: &std::fs::Metadata) -> std::io::Result<u64> {
-    Ok(std::os::unix::fs::MetadataExt::nlink(details))
-}
-
-#[cfg(windows)]
-fn link_count(path: &Path, _details: &std::fs::Metadata) -> std::io::Result<u64> {
-    let handle = winapi_util::Handle::from_path_any(path)?;
-    Ok(winapi_util::file::information(&handle)?.number_of_links())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn link_count(_path: &Path, _details: &std::fs::Metadata) -> std::io::Result<u64> {
-    Ok(1)
-}
-
-/// Writes `bytes` beside `target` and moves the finished file over it. Whatever fails, `target`
-/// is what it was and the unfinished file is removed.
-fn write_export(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = target.with_file_name(format!(".git-workbench-export-{}", uuid::Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary)?;
-    let written = file.write_all(bytes);
-    drop(file);
-    let result = written.and_then(|()| std::fs::rename(&temporary, target));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    result
-}
-
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .map_err(|_| Error::internal("The historical file could not be written."))?
+    Ok(target)
 }
 
 fn protected_directories(session: &Session) -> Vec<PathBuf> {
@@ -131,14 +87,15 @@ pub(super) async fn save_revision_file(
     };
     let bytes = read_historical_file(backend.runner().as_ref(), input).await?;
     let protected = protected_directories(&session);
-    let target = blocking(move || checked_target(&destination, &protected)).await?;
+    let target = tokio::task::spawn_blocking(move || resolved_target(&destination, &protected))
+        .await
+        .map_err(|_| Error::internal("The historical file could not be written."))??;
     // The tab may have been closed, or an operation started, while the file was read.
     backend.operation_session(owner_id, &request.id)?;
     let byte_length =
         u32::try_from(bytes.len()).map_err(|_| Error::internal("The historical file is too large to report."))?;
     let path = target.to_string_lossy().into_owned();
-    // Not dropped halfway: once started, the write completes or cleans up after itself.
-    blocking(move || Ok(write_export(&target, &bytes)?)).await?;
+    write_chosen_file(target, bytes).await?;
     Ok(RepositoryPatchExportResult {
         status: PatchExportStatus::Saved,
         path: Some(path),

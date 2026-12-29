@@ -13,6 +13,7 @@
     allow(dead_code, unused_imports, unused_mut, unused_variables)
 )]
 
+pub mod chosen_file;
 pub mod clock;
 pub mod dto;
 pub mod error;
