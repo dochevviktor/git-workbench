@@ -70,7 +70,7 @@ export function useRepositories() {
     const requestGeneration = generation.current + 1;
     generation.current = requestGeneration;
     if (!api) {
-      setError('Open this application in Electron to manage repositories.');
+      setError('Open the desktop application to manage repositories.');
       setLoading(false);
       return;
     }
@@ -223,7 +223,7 @@ export function useRepositories() {
   const openExisting = useCallback(async () => {
     const api = desktopApi();
     if (!api) {
-      setError('Open this application in Electron to manage repositories.');
+      setError('Open the desktop application to manage repositories.');
       return;
     }
     setBusy('opening');
@@ -246,7 +246,7 @@ export function useRepositories() {
   const initialize = useCallback(async () => {
     const api = desktopApi();
     if (!api) {
-      setError('Open this application in Electron to manage repositories.');
+      setError('Open the desktop application to manage repositories.');
       return;
     }
     setBusy('initializing');
@@ -270,7 +270,7 @@ export function useRepositories() {
     async (path: string) => {
       const api = desktopApi();
       if (!api) {
-        setError('Open this application in Electron to manage repositories.');
+        setError('Open the desktop application to manage repositories.');
         return;
       }
       setBusy('opening');
@@ -422,7 +422,7 @@ export function useRepositories() {
     async (orientation: RepositoryTabOrientation) => {
       const api = desktopApi();
       if (!api) {
-        setError('Open this application in Electron to manage repositories.');
+        setError('Open the desktop application to manage repositories.');
         return;
       }
       const previousOrientation = tabPreferences.tabOrientation;
@@ -466,7 +466,7 @@ export function useRepositories() {
   const addSourceDirectory = useCallback(async () => {
     const api = desktopApi();
     if (!api) {
-      setError('Open this application in Electron to manage repositories.');
+      setError('Open the desktop application to manage repositories.');
       return;
     }
     setBusy('adding-source');

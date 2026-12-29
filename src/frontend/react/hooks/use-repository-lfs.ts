@@ -75,7 +75,7 @@ export function useRepositoryLfs(
   const saveAs = useCallback(async () => {
     if (!repositoryId || !commitId || !path) return;
     const api = window.desktop;
-    if (!api) throw new Error('Open this application in Electron to save an LFS payload.');
+    if (!api) throw new Error('Open the desktop application to save an LFS payload.');
     setSaveError(undefined);
     const requestGeneration = generation.current;
     try {

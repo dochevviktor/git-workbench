@@ -69,7 +69,7 @@ export function useWorktrees(repositoryId: string | undefined, refreshSignal = 0
   const apply = useCallback(
     async (action: RepositoryWorktreeAction, snapshot?: string): Promise<RepositoryWorktreeActionResult> => {
       const api = window.desktop;
-      if (!repositoryId || !api) throw new Error('Open this application in Electron to manage worktrees.');
+      if (!repositoryId || !api) throw new Error('Open the desktop application to manage worktrees.');
       const current = context;
       if (!current) throw new Error('The worktrees could not be read.');
       if (current.repositoryId !== repositoryId || inFlight.current)

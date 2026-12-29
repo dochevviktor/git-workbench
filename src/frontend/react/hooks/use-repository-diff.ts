@@ -90,7 +90,7 @@ export function useRepositoryDiff(
         setLoadedKey(undefined);
         setLoadedWhitespace(undefined);
         setLoading(false);
-        setError('Open this application in Electron to inspect diffs.');
+        setError('Open the desktop application to inspect diffs.');
         return;
       }
 

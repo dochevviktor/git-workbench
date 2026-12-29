@@ -92,7 +92,7 @@ export function useCommitSearch(repositoryId: string | undefined) {
     async (id: string, searchQuery: string, offset: number, requestGeneration: number) => {
       const api = window.desktop;
       if (!api) {
-        setError('Open this application in Electron to search commits.');
+        setError('Open the desktop application to search commits.');
         return;
       }
       setLoading(true);

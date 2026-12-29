@@ -42,7 +42,7 @@ export function useCommitContext(repositoryId: string | undefined, changeToken: 
       setValue(undefined);
       setLoadedKey(key);
       setLoading(false);
-      setError('Open this application in Electron to commit changes.');
+      setError('Open the desktop application to commit changes.');
       return;
     }
 

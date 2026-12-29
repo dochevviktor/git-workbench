@@ -101,7 +101,7 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
     ): Promise<RepositoryReferenceActionResult> => {
       const api = window.desktop;
       if (!repositoryId || !api) {
-        throw new Error('Open this application in Electron to change branches and tags.');
+        throw new Error('Open the desktop application to change branches and tags.');
       }
       if (actionInFlight.current) throw new Error('A reference action is already running.');
       actionInFlight.current = true;
@@ -140,7 +140,7 @@ export function useReferences(repositoryId: string | undefined, refreshSignal = 
   const applyRemote = useCallback(
     async (action: RepositoryRemoteAction): Promise<RepositoryRemoteActionResult> => {
       const api = window.desktop;
-      if (!repositoryId || !api) throw new Error('Open this application in Electron to change remotes.');
+      if (!repositoryId || !api) throw new Error('Open the desktop application to change remotes.');
       setBusy(true);
       const actionGeneration = operationGeneration.current;
       try {

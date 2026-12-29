@@ -50,7 +50,7 @@ export function useOperations() {
   const start = useCallback(
     async (repositoryId: string, request: RepositoryNetworkRequest): Promise<RepositoryOperation> => {
       const api = window.desktop;
-      if (!api) throw new Error('Open this application in Electron to reach a remote.');
+      if (!api) throw new Error('Open the desktop application to reach a remote.');
       const accepted = unwrapResult(
         await api.repository.startNetworkOperation({ id: repositoryId, request }),
       );
@@ -63,7 +63,7 @@ export function useOperations() {
   const startStash = useCallback(
     async (repositoryId: string, request: RepositoryStashAction): Promise<RepositoryOperation> => {
       const api = window.desktop;
-      if (!api) throw new Error('Open this application in Electron to manage saved stashes.');
+      if (!api) throw new Error('Open the desktop application to manage saved stashes.');
       const accepted = unwrapResult(await api.repository.startStashOperation({ id: repositoryId, request }));
       if (mounted.current) setOperations((current) => mergeOperation(current, accepted));
       return accepted;
@@ -74,7 +74,7 @@ export function useOperations() {
   const startMergeRebase = useCallback(
     async (repositoryId: string, action: RepositoryMergeRebaseAction): Promise<RepositoryOperation> => {
       const api = window.desktop;
-      if (!api) throw new Error('Open this application in Electron to merge or rebase.');
+      if (!api) throw new Error('Open the desktop application to merge or rebase.');
       const accepted = unwrapResult(await api.repository.startMergeRebase({ id: repositoryId, action }));
       if (mounted.current) setOperations((current) => mergeOperation(current, accepted));
       return accepted;
@@ -88,7 +88,7 @@ export function useOperations() {
       readonly action: RepositoryHistoryOperationAction;
     }): Promise<RepositoryOperation> => {
       const api = window.desktop;
-      if (!api) throw new Error('Open this application in Electron to edit repository history.');
+      if (!api) throw new Error('Open the desktop application to edit repository history.');
       const accepted = unwrapResult(await api.repository.startHistoryOperation(request));
       if (mounted.current) setOperations((current) => mergeOperation(current, accepted));
       return accepted;
@@ -99,7 +99,7 @@ export function useOperations() {
   const startInteractiveRebase = useCallback(
     async (request: RepositoryInteractiveRebaseRequest): Promise<RepositoryOperation> => {
       const api = window.desktop;
-      if (!api) throw new Error('Open this application in Electron to edit repository history.');
+      if (!api) throw new Error('Open the desktop application to edit repository history.');
       const accepted = unwrapResult(await api.repository.startInteractiveRebase(request));
       if (mounted.current) setOperations((current) => mergeOperation(current, accepted));
       return accepted;
@@ -109,7 +109,7 @@ export function useOperations() {
 
   const startLfsInitialization = useCallback(async (repositoryId: string): Promise<RepositoryOperation> => {
     const api = window.desktop;
-    if (!api) throw new Error('Open this application in Electron to initialize Git LFS.');
+    if (!api) throw new Error('Open the desktop application to initialize Git LFS.');
     const accepted = unwrapResult(await api.repository.startLfsInitialization({ id: repositoryId }));
     if (mounted.current) setOperations((current) => mergeOperation(current, accepted));
     return accepted;

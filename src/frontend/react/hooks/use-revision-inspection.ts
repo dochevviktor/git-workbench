@@ -70,7 +70,7 @@ export function useRevisionInspection(repositoryId: string | undefined, commitId
     setChangesError(undefined);
     try {
       const api = window.desktop;
-      if (!api) throw new Error('Open this application in Electron to inspect commit changes.');
+      if (!api) throw new Error('Open the desktop application to inspect commit changes.');
       const value = unwrapResult(await api.repository.getCommitChanges({ id: repositoryId, commitId }));
       if (revision !== revisionGeneration.current || request !== changesRequestGeneration.current) return;
       setChanges(value);
@@ -102,7 +102,7 @@ export function useRevisionInspection(repositoryId: string | undefined, commitId
       );
       try {
         const api = window.desktop;
-        if (!api) throw new Error('Open this application in Electron to inspect the revision tree.');
+        if (!api) throw new Error('Open the desktop application to inspect the revision tree.');
         const tree = unwrapResult(
           await api.repository.getRevisionTree({
             id: repositoryId,
@@ -147,7 +147,7 @@ export function useRevisionInspection(repositoryId: string | undefined, commitId
       setBlobError(undefined);
       try {
         const api = window.desktop;
-        if (!api) throw new Error('Open this application in Electron to inspect the revision file.');
+        if (!api) throw new Error('Open the desktop application to inspect the revision file.');
         const value = unwrapResult(
           await api.repository.getRevisionBlob({ id: repositoryId, commitId, path }),
         );

@@ -113,7 +113,7 @@ export function InteractiveRebaseDialog({
     setError(undefined);
     void (async () => {
       try {
-        if (!window.desktop) throw new Error('Open this application in Electron to edit history.');
+        if (!window.desktop) throw new Error('Open the desktop application to edit history.');
         const value = unwrapResult(
           await window.desktop.repository.getInteractiveRebasePlan({
             id: repositoryId,

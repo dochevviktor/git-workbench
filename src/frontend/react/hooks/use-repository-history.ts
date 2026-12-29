@@ -149,7 +149,7 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
       const api = window.desktop;
       if (!api) {
         if (mounted.current && generation.current === requestGeneration) {
-          setError('Open this application in Electron to inspect repository history.');
+          setError('Open the desktop application to inspect repository history.');
           setLoading(false);
           setLoadingMore(false);
         }

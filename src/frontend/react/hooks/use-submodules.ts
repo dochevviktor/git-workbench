@@ -79,7 +79,7 @@ export function useSubmodules(repositoryId: string | undefined, refreshSignal = 
       snapshot?: string,
     ): Promise<RepositorySubmoduleActionResult> => {
       const api = window.desktop;
-      if (!repositoryId || !api) throw new Error('Open this application in Electron to manage submodules.');
+      if (!repositoryId || !api) throw new Error('Open the desktop application to manage submodules.');
       const current = context;
       if (!current) throw new Error('The submodules could not be read.');
       if (current.repositoryId !== repositoryId || inFlight.current)

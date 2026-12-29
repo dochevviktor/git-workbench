@@ -34,7 +34,7 @@ export function useRepositoryStashes(repositoryId: string | undefined, refreshSi
     if (!api) {
       setValue([]);
       setLoading(false);
-      setError('Open this application in Electron to inspect saved stashes.');
+      setError('Open the desktop application to inspect saved stashes.');
       return;
     }
     setLoading(true);

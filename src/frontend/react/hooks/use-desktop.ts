@@ -12,7 +12,7 @@ export function useDesktop() {
   useEffect(() => {
     const api = window.desktop;
     if (!api) {
-      setError('Open this application in Electron to connect to the desktop. Run npm run dev.');
+      setError('Open the desktop application to connect to the desktop. Run npm run dev.');
       setLoading(false);
       return;
     }

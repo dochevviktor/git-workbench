@@ -53,7 +53,7 @@ export function CloneDialog({
     !name.trim().startsWith('-');
 
   const api = () => {
-    if (!window.desktop) throw new Error('Open this application in Electron to clone a repository.');
+    if (!window.desktop) throw new Error('Open the desktop application to clone a repository.');
     return window.desktop.repository;
   };
   const fail = (reason: unknown) => {

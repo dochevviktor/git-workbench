@@ -70,7 +70,7 @@ export function useGitFlow(repositoryId: string | undefined, refreshSignal = 0) 
   const apply = useCallback(
     async (action: RepositoryGitFlowAction, snapshot?: string): Promise<RepositoryGitFlowActionResult> => {
       const api = window.desktop;
-      if (!repositoryId || !api) throw new Error('Open this application in Electron to use Git-flow.');
+      if (!repositoryId || !api) throw new Error('Open the desktop application to use Git-flow.');
       const current = context;
       if (!current) throw new Error('The Git-flow state could not be read.');
       if (current.repositoryId !== repositoryId || inFlight.current)

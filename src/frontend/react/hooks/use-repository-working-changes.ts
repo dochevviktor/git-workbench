@@ -39,7 +39,7 @@ export function useRepositoryWorkingChanges(
     if (!api) {
       setValue(undefined);
       setLoading(false);
-      setError('Open this application in Electron to inspect local changes.');
+      setError('Open the desktop application to inspect local changes.');
       return;
     }
 

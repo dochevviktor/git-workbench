@@ -42,7 +42,7 @@ export function useAmendChanges(
     if (!api) {
       setValue(undefined);
       setLoading(false);
-      setError('Open this application in Electron to preview an amended commit.');
+      setError('Open the desktop application to preview an amended commit.');
       return;
     }
 
