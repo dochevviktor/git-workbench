@@ -262,7 +262,7 @@ jobs:
       - name: Install Rust
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
           if [ "$RUNNER_OS" = macOS ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
       - name: Cache Cargo downloads and build output
@@ -278,6 +278,10 @@ jobs:
       - name: Install dependencies
         id: install
         run: npm run ci:step -- install
+      - name: Lint Rust
+        id: rust-lint
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run ci:step -- rust-lint
       - name: Test Rust
         id: rust-test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

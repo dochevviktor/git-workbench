@@ -1,6 +1,10 @@
 //! The credential channel end to end: the installed Git, the helper as a program of its own and
 //! the broker, with a fake account as the source of credentials. Nothing here uses the network.
 
+// Many tests need a POSIX shell and are not compiled elsewhere, which leaves some of their helpers
+// without a use there.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_mut, unused_variables))]
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

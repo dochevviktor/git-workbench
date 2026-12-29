@@ -100,7 +100,7 @@ impl Profile {
         &self.directory
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn is_overridden(&self) -> bool {
         self.overridden
     }

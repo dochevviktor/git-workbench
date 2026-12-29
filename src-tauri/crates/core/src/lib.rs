@@ -6,6 +6,12 @@
 //! of the IPC router.
 
 #![forbid(unsafe_code)]
+// Many tests need a POSIX shell or Linux and are not compiled elsewhere, which leaves some of their
+// helpers without a use there.
+#![cfg_attr(
+    all(test, not(target_os = "linux")),
+    allow(dead_code, unused_imports, unused_mut, unused_variables)
+)]
 
 pub mod clock;
 pub mod dto;

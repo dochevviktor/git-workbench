@@ -635,20 +635,20 @@ impl ExternalToolService {
 async fn is_executable_file(executable: &str) -> bool {
     let path = PathBuf::from(executable);
     tokio::task::spawn_blocking(move || {
-        if !std::fs::metadata(&path).is_ok_and(|details| details.is_file()) {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            rustix::fs::access(&path, rustix::fs::Access::EXEC_OK).is_ok()
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
+        std::fs::metadata(&path).is_ok_and(|details| details.is_file()) && may_be_executed(&path)
     })
     .await
     .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn may_be_executed(path: &Path) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+}
+
+#[cfg(not(unix))]
+fn may_be_executed(_path: &Path) -> bool {
+    true
 }
 
 #[cfg(test)]

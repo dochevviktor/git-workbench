@@ -5,6 +5,10 @@
 //! Every test skips itself, with a printed line, when Git LFS or OpenSSL is not installed.
 //! `GW_TEST_GIT_LFS_DIR` names the directory of a `git-lfs` that is not on the search path.
 
+// Many tests need a POSIX shell and are not compiled elsewhere, which leaves some of their helpers
+// without a use there.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports, unused_mut, unused_variables))]
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};

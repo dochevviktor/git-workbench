@@ -243,6 +243,7 @@ pub async fn create_interactive_rebase_artifacts_with(
 }
 
 fn private_directory() -> tokio::fs::DirBuilder {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = tokio::fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
