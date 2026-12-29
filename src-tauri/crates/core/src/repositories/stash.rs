@@ -234,8 +234,8 @@ fn parse_subject(subject: &str) -> (Option<&str>, &str) {
 /// staged changes and, on top of them, an edit that Git was told to ignore. Git makes the stash
 /// without that edit, and then fails to take the staged changes out of the file.
 ///
-/// Such an edit in any other file is no obstacle: with paths Git touches only those. When the
-/// check itself fails there is no refusal, because nothing would be lost without it.
+/// Such an edit in any other file is no obstacle: it stays where it is. When the check itself fails
+/// there is no refusal, because nothing would be lost without it.
 pub(crate) async fn refuse_saving_hidden_edits(runner: &dyn GitRun, cwd: &Path, paths: &[String]) -> Option<String> {
     let limits = read_options(cwd, HIDDEN_LISTING_LIMIT);
     let mut edits = read_hidden_edits(runner, cwd, limits).await.ok()?;

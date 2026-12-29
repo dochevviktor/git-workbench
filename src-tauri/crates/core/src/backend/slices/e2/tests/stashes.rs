@@ -116,6 +116,34 @@ async fn does_not_begin_to_save_a_staged_file_with_an_edit_git_was_told_to_ignor
     }
 }
 
+/// Git refuses a path its index does not have, which the old name of a staged rename is.
+#[tokio::test]
+async fn saves_all_with_a_staged_rename_and_a_staged_deletion() {
+    let f = Fixture::stash().await;
+    f.repository.git(&["mv", "a.txt", "renamed.txt"]).await;
+    f.repository.git(&["rm", "--quiet", "b.txt"]).await;
+    f.repository.write("new.txt", "new\n");
+    let saved = f
+        .stash_action(json!({
+            "kind": "save", "message": "all", "includeUntracked": true, "paths": [],
+            "changesSnapshot": f.changes_snapshot().await,
+        }))
+        .await;
+    succeeded(&saved);
+    assert_eq!(saved.message, "Saved stash 'all'.");
+    assert_eq!(f.repository.git(&["status", "--short"]).await, "");
+    let stash = &f.stashes().await[0];
+    assert!(stash.includes_untracked);
+    succeeded(
+        &f.stash_action(json!({ "kind": "pop", "stashId": stash.commit_id }))
+            .await,
+    );
+    assert_eq!(
+        f.repository.git(&["status", "--short"]).await,
+        "D  b.txt\nR  a.txt -> renamed.txt\n?? new.txt"
+    );
+}
+
 #[tokio::test]
 async fn renames_the_newest_stash() {
     let f = Fixture::stash().await;

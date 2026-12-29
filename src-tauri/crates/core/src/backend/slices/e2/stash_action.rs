@@ -17,6 +17,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::validate::is_ecmascript_whitespace;
 use crate::operations::{OperationHandle, OperationOutcome};
+use crate::repositories::complete_stash::{save_complete_stash, CompleteStashInput, NewFiles};
 use crate::repositories::network::display_output;
 use crate::repositories::partial_stash::{
     save_partial_stash, save_selected_file_stash, PartialStashInput, RepositoryStashAction, SelectedFileStashInput,
@@ -25,7 +26,7 @@ use crate::repositories::recovery::{preview_local_changes, read_recovery, Recove
 use crate::repositories::revision::RevisionPathError;
 use crate::repositories::staging::{StaleWorkingSnapshotError, WorkingChangeActionError};
 use crate::repositories::stash::{
-    drop_stash, read_stashes, refuse_saving_hidden_edits, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
+    drop_stash, read_stashes, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
 };
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, read_stash_application,
@@ -34,9 +35,7 @@ use crate::repositories::working_tree::{read_working_changes, ReadWorkingChanges
 use crate::text::truncate_utf16;
 
 const STASH_TIMEOUT_MS: u64 = 120_000;
-/// The output limit of `add`.
-const SHORT_OUTPUT_LIMIT: usize = 64 * 1024;
-/// The output limit of `stash push` and `stash apply`.
+/// The output limit of `stash apply`.
 const LONG_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 /// How much of Git's output a failed outcome carries, in UTF-16 code units.
 const FAILURE_OUTPUT_LENGTH: usize = 65_536;
@@ -270,68 +269,43 @@ async fn save_changes(
         ));
     }
 
-    let message = save.message.trim_matches(is_ecmascript_whitespace);
-    let third_parent = save.include_untracked && !save.stage_new_files;
-    // A renamed or copied file is saved together with the name it came from.
-    let stash_paths: Vec<String> = unique(selected.iter().flat_map(|path| {
-        let previous = tracked()
-            .find(|change| change.path == *path)
-            .and_then(|change| change.previous_path.as_deref())
-            .filter(|previous| !previous.is_empty());
-        previous.into_iter().chain(std::iter::once(*path))
-    }))
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
-    let new_paths: Vec<String> = if save.stage_new_files {
-        selected
-            .iter()
-            .filter(|path| untracked.contains(*path))
-            .map(|path| (*path).to_owned())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    if save.paths.is_empty() {
-        if let Some(refusal) = refuse_saving_hidden_edits(runner, cwd, &stash_paths).await {
-            return Ok(failed(FailureReason::Other, refusal));
-        }
-    }
     handle.set_command("git stash push");
-
-    let cancel = Some(handle.cancel.clone());
+    let third_parent = save.include_untracked && !save.stage_new_files;
     let saved = if save.paths.is_empty() {
-        async {
-            // The captured checkbox stages new files before the stash, which gives the stash an
-            // index parent and two parents in all. It deliberately differs from Git's three-parent
-            // `--include-untracked` form.
-            if !new_paths.is_empty() {
-                let mut add = git_args!["add", "--"];
-                add.extend(new_paths.iter().cloned());
-                let options = RunOptions::new(cwd)
-                    .cancel(cancel.clone())
-                    .timeout_ms(STASH_TIMEOUT_MS)
-                    .max_output_bytes(SHORT_OUTPUT_LIMIT);
-                runner.run(&add, options).await?;
-            }
-            let mut push = git_args!["stash", "push"];
-            if !message.is_empty() {
-                push.push(format!("--message={message}"));
-            }
-            if third_parent {
-                push.push("--include-untracked".to_owned());
-            }
-            push.push("--".to_owned());
-            push.extend(stash_paths.iter().map(|path| format!(":(literal){path}")));
-            let options = RunOptions::new(cwd)
-                .cancel(cancel.clone())
-                .timeout_ms(STASH_TIMEOUT_MS)
-                .max_output_bytes(LONG_OUTPUT_LIMIT);
-            runner.run(&push, options).await?;
-            Ok::<_, Error>(None)
-        }
-        .await
+        let input = CompleteStashInput {
+            cwd,
+            git_dir: context.git_dir,
+            changes: &working,
+            new_files: match (save.stage_new_files, save.include_untracked) {
+                (true, _) => NewFiles::Stage,
+                (false, true) => NewFiles::Include,
+                (false, false) => NewFiles::Leave,
+            },
+            message: save.message,
+            cancel: &handle.cancel,
+        };
+        save_complete_stash(runner, input).await
     } else {
+        // A renamed or copied file is saved together with the name it came from.
+        let stash_paths: Vec<String> = unique(selected.iter().flat_map(|path| {
+            let previous = tracked()
+                .find(|change| change.path == *path)
+                .and_then(|change| change.previous_path.as_deref())
+                .filter(|previous| !previous.is_empty());
+            previous.into_iter().chain(std::iter::once(*path))
+        }))
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let new_paths: Vec<String> = if save.stage_new_files {
+            selected
+                .iter()
+                .filter(|path| untracked.contains(*path))
+                .map(|path| (*path).to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let input = SelectedFileStashInput {
             cwd,
             paths: &stash_paths,
@@ -340,28 +314,11 @@ async fn save_changes(
             include_untracked: third_parent,
             cancel: &handle.cancel,
         };
-        save_selected_file_stash(runner, input).await.map(Some)
-    };
-    let saved = match saved {
-        Ok(saved) => saved,
-        Err(error) => {
-            // Unstage only paths that were untracked in the reviewed snapshot. Their files stay.
-            if save.paths.is_empty() && !new_paths.is_empty() {
-                let mut reset = git_args!["reset", "--quiet", "HEAD", "--"];
-                reset.extend(new_paths.iter().cloned());
-                let _ = runner.run(&reset, RunOptions::new(cwd)).await;
-            }
-            return Ok(save_failure(&error));
-        }
+        save_selected_file_stash(runner, input).await
     };
     let commit_id = match saved {
-        Some(commit_id) => commit_id,
-        None => runner
-            .run(&git_args!["rev-parse", "--verify", "refs/stash"], RunOptions::new(cwd))
-            .await?
-            .text()
-            .trim()
-            .to_owned(),
+        Ok(commit_id) => commit_id,
+        Err(error) => return Ok(save_failure(&error)),
     };
     let created = read_stashes(runner, cwd)
         .await?

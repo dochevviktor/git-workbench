@@ -204,7 +204,7 @@ pub struct PartialStashInput<'a> {
     pub cancel: &'a CancellationToken,
 }
 
-fn check_cancelled(cancel: &CancellationToken) -> Result<()> {
+pub(super) fn check_cancelled(cancel: &CancellationToken) -> Result<()> {
     if cancel.is_cancelled() {
         Err(GitError::Cancelled.into())
     } else {
@@ -212,7 +212,7 @@ fn check_cancelled(cancel: &CancellationToken) -> Result<()> {
     }
 }
 
-fn refused<T>(message: impl Into<String>) -> Result<T> {
+pub(super) fn refused<T>(message: impl Into<String>) -> Result<T> {
     Err(WorkingChangeActionError::new(message).into())
 }
 
@@ -222,7 +222,7 @@ fn temporary_directory(prefix: &str) -> Result<tempfile::TempDir> {
 
 /// The commits of the stash list, newest first. The whole list tells whether a stash was added: one
 /// made twice within a second can have the ID of the one before it.
-async fn stash_commits(runner: &dyn GitRun, options: RunOptions) -> Result<Vec<String>> {
+pub(super) async fn stash_commits(runner: &dyn GitRun, options: RunOptions) -> Result<Vec<String>> {
     let output = runner.run(&git_args!["stash", "list", "--format=%H"], options).await?;
     Ok(output.text().lines().map(str::to_owned).collect())
 }

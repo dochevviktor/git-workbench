@@ -49,6 +49,7 @@ pub mod recovery;
 mod branch_deletion;
 pub mod reference;
 
+pub mod complete_stash;
 pub mod partial_stash;
 pub mod staging;
 
