@@ -649,7 +649,7 @@ async fn reports_cancellation_timeouts_and_account_failures_without_git_output()
     let cancelled = run(|| crate::GitError::Cancelled.into()).await;
     assert_eq!(cancelled.status, OperationStatus::Failed);
     assert_eq!(cancelled.failure_reason, Some(FailureReason::Cancelled));
-    assert_eq!(cancelled.message, "The operation was cancelled.");
+    assert_eq!(cancelled.message, CANCELLED);
 
     let account = run(|| Error::expected(ErrorCode::HostingAuth, "Reconnect the GitHub account.")).await;
     assert_eq!(account.failure_reason, Some(FailureReason::Authentication));

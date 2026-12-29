@@ -7,7 +7,7 @@ use super::{pick_file, Services};
 use crate::backend::{Backend, MutationTrust};
 use crate::chosen_file::write_chosen_file;
 use crate::commands::service::{run_custom_command, CustomPreview, CustomPreviewRequest, CustomRun};
-use crate::dto::{OperationKind, OperationSource, RepositoryOperation};
+use crate::dto::{FailureReason, OperationKind, OperationSource, RepositoryOperation};
 use crate::error::{Error, ErrorCode, Result};
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationOutcome};
@@ -58,7 +58,7 @@ pub(super) fn start_tool(
     let work = Arc::clone(backend);
     backend.start_operation(descriptor, move |handle| async move {
         if handle.is_cancelled() {
-            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
+            return Ok(OperationOutcome::failed("Cancelled before launch.", "").reason(FailureReason::Cancelled));
         }
         work.authorized(cached.mutation_key(), || async { Ok(()) }).await?;
         let session = work.session(owner_id, cached.id()).await?;
@@ -112,7 +112,7 @@ pub(super) fn start_command(
     backend.start_operation(descriptor, move |handle| async move {
         work.with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
             if handle.is_cancelled() {
-                return Ok(OperationOutcome::failed("Cancelled before execution.", ""));
+                return Ok(OperationOutcome::failed("Cancelled before execution.", "").reason(FailureReason::Cancelled));
             }
             let session = work.session(owner_id, &id).await?;
             let services = work.extension::<Services>();

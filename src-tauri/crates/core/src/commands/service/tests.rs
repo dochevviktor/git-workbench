@@ -11,7 +11,8 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::dto::{
-    OperationKind, OperationSource, OperationStatus, RepositoryHead, RepositoryOperation, RepositoryWorkingTree,
+    FailureReason, OperationKind, OperationSource, OperationStatus, RepositoryHead, RepositoryOperation,
+    RepositoryWorkingTree,
 };
 use crate::error::{BackendError, ErrorCode};
 use crate::git::GitRun;
@@ -1369,8 +1370,10 @@ async fn reports_nonzero_exit_missing_executable_bounded_output_timeout_and_canc
     assert_eq!(
         cancelled,
         OperationOutcome::failed("Cancelled. Changes already made are not rolled back.", "ready\n")
+            .reason(FailureReason::Cancelled)
     );
     assert_eq!(record.status, OperationStatus::Cancelled);
+    assert_eq!(record.message, "Cancelled. Changes already made are not rolled back.");
 }
 
 #[test]
@@ -2981,7 +2984,10 @@ async fn hands_a_url_to_the_caller_and_starts_nothing() {
         });
         running.cancel();
         let (outcome, record) = running.finish().await;
-        assert_eq!(outcome, OperationOutcome::failed("Cancelled before execution.", ""));
+        assert_eq!(
+            outcome,
+            OperationOutcome::failed("Cancelled before execution.", "").reason(FailureReason::Cancelled)
+        );
         assert_eq!(record.status, OperationStatus::Cancelled);
     }
     assert!(opened.lock().unwrap().is_empty());
@@ -3467,7 +3473,7 @@ async fn a_command_that_is_not_waited_for_and_cannot_start_says_so() {
     cancelled.cancel();
     assert_eq!(
         cancelled.finish().await.0,
-        OperationOutcome::failed("Cancelled before execution.", "")
+        OperationOutcome::failed("Cancelled before execution.", "").reason(FailureReason::Cancelled)
     );
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!marker.exists());

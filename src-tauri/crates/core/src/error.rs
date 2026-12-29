@@ -29,6 +29,9 @@ pub enum ErrorCode {
     HostingRateLimit,
 }
 
+/// What a stopped Git command is called where nothing more is known about it.
+pub const GIT_CANCELLED: &str = "The Git operation was cancelled.";
+
 /// A failure the user can act on. Its message crosses IPC unchanged, so it must never contain
 /// credentials, raw Git output or other backend detail.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]

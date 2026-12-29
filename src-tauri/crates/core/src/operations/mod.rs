@@ -4,5 +4,5 @@ pub mod registry;
 
 pub use registry::{
     OperationDescriptor, OperationHandle, OperationListener, OperationOutcome, OperationRegistry, OperationStart,
-    OwnerId,
+    OwnerId, CANCELLED,
 };

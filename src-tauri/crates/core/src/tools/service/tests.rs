@@ -1151,6 +1151,13 @@ async fn cancelling_a_merge_tool_that_had_saved_keeps_the_merge() {
     assert_eq!((draft.content.as_str(), &draft.snapshot), ("merged\n", &state.snapshot));
     let kept = draft.kept_path.unwrap();
     assert!(record.output.contains(&kept), "{}", record.output);
+    assert!(
+        record
+            .message
+            .starts_with("A merge was saved before the tool was stopped. Until this window closes the saved file is "),
+        "{}",
+        record.message
+    );
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "merged\n");
 
     // Closing the window ends the tool and removes its files, saved or not.

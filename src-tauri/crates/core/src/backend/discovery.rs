@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::Backend;
 use crate::dto::{HeadState, RepositoryHead, RepositorySummary, RepositoryWorkingTree};
-use crate::error::{Error, ErrorCode, Result};
+use crate::error::{Error, ErrorCode, Result, GIT_CANCELLED};
 use crate::git::{CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::process::{canonicalize, canonicalize_blocking};
@@ -38,7 +38,7 @@ pub fn map_git_failure(error: Error, fallback: &str) -> Error {
         return Error::expected(ErrorCode::GitUnavailable, "Git is not available on this computer.");
     }
     if error.is_cancelled() {
-        return Error::operation_failed("The Git operation was cancelled.");
+        return Error::operation_failed(GIT_CANCELLED);
     }
     if error.is_timeout() {
         return Error::operation_failed("Git took too long to respond.");

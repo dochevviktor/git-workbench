@@ -1422,7 +1422,7 @@ mod hooks {
                 FailureReason::Cancelled,
                 &format!("The merge was cancelled. {state}"),
             );
-            // The registry replaces the message of a cancelled operation; the output is what stays.
+            // The registry cuts a long message; the output has all of it.
             assert!(outcome.output.starts_with(&state), "{}", outcome.output);
             let after = bench.state().await;
             assert_eq!((&after.head, after.status.as_str()), (&bench.before, status));

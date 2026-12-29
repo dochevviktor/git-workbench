@@ -766,7 +766,7 @@ async fn command_failure(
     let Some(left) = left else {
         return Ok(OperationOutcome::failed(message, output).reason(reason));
     };
-    // The record of a cancelled operation keeps the output but not the message.
+    // The record cuts a long message; the output has all of it.
     let output = joined(&[&output, &left.state, &left.output], "\n");
     Ok(OperationOutcome::failed(format!("{summary} {}", left.state), output).reason(reason))
 }

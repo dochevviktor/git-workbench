@@ -19,7 +19,7 @@ use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_reference_name, is_remote_name, is_repository_id, is_snapshot,
     is_uuid, items_between, len_between, Validate, Validation,
 };
-use crate::operations::{OperationHandle, OperationOutcome};
+use crate::operations::{OperationHandle, OperationOutcome, CANCELLED};
 use crate::process::ChunkCallback;
 use crate::text::{truncate_utf16, utf16_len};
 use crate::{git_args, Error, Result};
@@ -541,7 +541,7 @@ pub async fn run_network_operation(
         return Ok(OperationOutcome::failed(expected.message.clone(), "").reason(FailureReason::Authentication));
     }
     if error.is_cancelled() {
-        return Ok(OperationOutcome::failed("The operation was cancelled.", "").reason(FailureReason::Cancelled));
+        return Ok(OperationOutcome::failed(CANCELLED, "").reason(FailureReason::Cancelled));
     }
     if error.is_timeout() {
         return Ok(OperationOutcome::failed(

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::service::{run_interactive_program, shown_status, InteractiveEnd, InteractiveRun};
-use crate::dto::{OperationResult, RepositorySummary};
+use crate::dto::{FailureReason, OperationResult, RepositorySummary};
 use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions, SharedRunner};
 use crate::git_args;
@@ -401,7 +401,7 @@ impl ExternalToolService {
         };
         let conflict = self.materialize(&mut files, summary, tool, target, handle).await?;
         if handle.is_cancelled() {
-            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
+            return Ok(OperationOutcome::failed("Cancelled before launch.", "").reason(FailureReason::Cancelled));
         }
         let values: Vec<(&str, &str)> = files
             .values
@@ -493,7 +493,13 @@ impl ExternalToolService {
             None => OperationOutcome::succeeded(format!("{MERGE_READY}{notes}"), run.output),
             Some(problem) => {
                 let message = format!("{problem}{}{notes}", kept_at(&conflict.output));
-                OperationOutcome::failed(message, run.output)
+                let outcome = OperationOutcome::failed(message, run.output);
+                // The user need not wait for the check; where the merge is must be said all the same.
+                if handle.is_cancelled() {
+                    outcome.reason(FailureReason::Cancelled)
+                } else {
+                    outcome
+                }
             }
         };
         Ok(Ended::merge_saved(outcome.result(draft)))
@@ -796,7 +802,9 @@ impl Ended {
 fn tool_outcome(run: InteractiveRun) -> OperationOutcome {
     let mut outcome = match run.end {
         InteractiveEnd::NotStarted(message) => OperationOutcome::failed(message, run.output),
-        InteractiveEnd::Cancelled => OperationOutcome::failed("The tool was stopped.", run.output),
+        InteractiveEnd::Cancelled => {
+            OperationOutcome::failed("The tool was stopped.", run.output).reason(FailureReason::Cancelled)
+        }
         InteractiveEnd::Exited(Some(0)) => OperationOutcome::succeeded("Command completed.", run.output),
         InteractiveEnd::Exited(code) => OperationOutcome::failed(
             format!("Command exited with status {}.", shown_status(code)),
@@ -866,7 +874,7 @@ async fn read_merge(output: &Path) -> std::result::Result<String, Unusable> {
 
 /// What is left when a merge tool was stopped. A merge that had been saved by then is returned: a
 /// tool that never seems to end may have to be cancelled although the work in it is done. The
-/// operation's message is the one of a cancelled operation, so where the merge is goes to its output.
+/// operation cuts a long message, so where the merge is goes to its output too.
 async fn stopped_merge(conflict: &GivenConflict, run: InteractiveRun) -> Result<Ended> {
     let mut outcome = tool_outcome(run);
     match read_merge(&conflict.output).await {
@@ -874,10 +882,12 @@ async fn stopped_merge(conflict: &GivenConflict, run: InteractiveRun) -> Result<
             if !outcome.output.is_empty() && !outcome.output.ends_with('\n') {
                 outcome.output.push('\n');
             }
-            outcome.output.push_str(&format!(
-                "A merge was saved before the tool was stopped.{}\n",
+            outcome.message = format!(
+                "A merge was saved before the tool was stopped.{}",
                 kept_at(&conflict.output)
-            ));
+            );
+            outcome.output.push_str(&outcome.message);
+            outcome.output.push('\n');
             let draft = conflict.draft(conflict.snapshot.clone(), content)?;
             Ok(Ended::merge_saved(outcome.result(draft)))
         }

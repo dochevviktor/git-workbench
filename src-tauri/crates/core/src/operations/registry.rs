@@ -21,7 +21,7 @@ use crate::dto::{
     FailureReason, OperationKind, OperationProgress, OperationResult, OperationSource, OperationStatus,
     RepositoryOperation,
 };
-use crate::error::Result;
+use crate::error::{Result, GIT_CANCELLED};
 use crate::git::sanitize_git_output;
 use crate::text::{tail_utf16, truncate_utf16, utf16_len};
 
@@ -45,6 +45,11 @@ pub struct OperationDescriptor {
     /// The Git command as it will be run, already redacted for display.
     pub command: String,
 }
+
+/// The message of a cancelled operation that says nothing better itself. An operation that knows what
+/// it left behind says so in a failed [`OperationOutcome`] with [`FailureReason::Cancelled`].
+pub const CANCELLED: &str =
+    "Cancellation completed. Refresh to inspect any changes already made; remote changes may have completed.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OperationOutcome {
@@ -202,7 +207,9 @@ impl Inner {
         }
     }
 
-    fn finish(&self, id: &str, outcome: OperationOutcome) {
+    /// `explained` tells that the message of a failed `outcome` was written for the way the work
+    /// really ended, so that a cancelled operation can show it.
+    fn finish(&self, id: &str, outcome: OperationOutcome, explained: bool) {
         let finished_at = iso_timestamp((self.clock)());
         self.update_running(id, |entry| {
             // A cancel that arrived after the work had completed stopped nothing: the operation is
@@ -218,16 +225,19 @@ impl Inner {
             entry.operation.finished_at = Some(finished_at);
             entry.operation.progress = None;
             entry.operation.message = bounded(
-                if cancelled {
-                    "Cancellation completed. Refresh to inspect any changes already made; remote changes may have completed."
+                if cancelled && !(explained && !outcome.message.is_empty()) {
+                    CANCELLED
                 } else {
                     &outcome.message
                 },
                 512,
             );
             entry.operation.output = bounded_output(&outcome.output);
-            entry.operation.failure_reason =
-                if cancelled { Some(FailureReason::Cancelled) } else { outcome.failure_reason };
+            entry.operation.failure_reason = if cancelled {
+                Some(FailureReason::Cancelled)
+            } else {
+                outcome.failure_reason
+            };
             entry.operation.can_force_with_lease = !cancelled && outcome.can_force_with_lease;
             entry.operation.result = outcome.result;
         });
@@ -469,19 +479,22 @@ impl OperationRegistry {
         tokio::spawn(async move {
             // A panic in the work must still end the operation, or its repository stays busy.
             let outcome = AssertUnwindSafe(async move { work(handle).await }).catch_unwind().await;
-            let outcome = match outcome {
+            let (outcome, explained) = match outcome {
                 Ok(Ok(outcome)) => {
-                    let cancelled = lock(&inner.entries).get(&id).is_some_and(|entry| entry.cancelled);
-                    if cancelled && !outcome.succeeded {
-                        cancelled_outcome(outcome)
-                    } else {
-                        outcome
-                    }
+                    let explained = outcome.failure_reason == Some(FailureReason::Cancelled);
+                    (outcome, explained)
                 }
-                Ok(Err(error)) => failure_outcome(&inner, &id, &error.to_string()),
-                Err(_) => failure_outcome(&inner, &id, "The operation failed."),
+                // What went wrong while the work was being stopped is said as well, unless it is
+                // only that it was stopped.
+                Ok(Err(error)) => {
+                    let explained = error
+                        .as_expected()
+                        .is_some_and(|expected| expected.message != GIT_CANCELLED);
+                    (failure_outcome(&inner, &id, &error.to_string()), explained)
+                }
+                Err(_) => (failure_outcome(&inner, &id, "The operation failed."), false),
             };
-            inner.finish(&id, outcome);
+            inner.finish(&id, outcome, explained);
             inner.pending.send_modify(|count| *count -= 1);
         });
 
@@ -554,17 +567,6 @@ fn failure_outcome(inner: &Inner, id: &str, message: &str) -> OperationOutcome {
     OperationOutcome::failed(bounded(message, 512), output).reason(FailureReason::Other)
 }
 
-fn cancelled_outcome(outcome: OperationOutcome) -> OperationOutcome {
-    OperationOutcome {
-        succeeded: false,
-        message: "The operation was cancelled. Refresh the repository to see what it had already done.".to_owned(),
-        output: outcome.output,
-        failure_reason: Some(FailureReason::Cancelled),
-        can_force_with_lease: false,
-        result: outcome.result,
-    }
-}
-
 /// Keeps the newest finished records for a window and drops the rest.
 fn forget(entries: &mut HashMap<String, Entry>, owner_id: OwnerId) {
     let mut finished: Vec<(String, String, u64)> = entries
@@ -585,7 +587,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
-    use crate::error::Error;
+    use crate::error::{Error, GitError};
 
     fn repository(tag: char) -> String {
         format!("repo-{}", tag.to_string().repeat(64))
@@ -757,11 +759,52 @@ mod tests {
         assert_eq!(finished.status, OperationStatus::Cancelled);
         assert_eq!(finished.failure_reason, Some(FailureReason::Cancelled));
         assert_eq!(finished.output, "partial output\n");
-        assert!(finished.message.starts_with("Cancellation completed."));
+        assert_eq!(finished.message, CANCELLED);
         assert_eq!(
             registry.cancel(1, &accepted.id).unwrap().status,
             OperationStatus::Cancelled
         );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_operation_shows_what_its_work_says_about_the_end() {
+        let registry = OperationRegistry::default();
+        let left = "The merge was cancelled. Files from 'topic' may remain.";
+        type End = fn() -> Result<OperationOutcome>;
+        let outcomes: [(End, &str); 4] = [
+            (
+                || {
+                    Ok(
+                        OperationOutcome::failed("The merge was cancelled. Files from 'topic' may remain.", "")
+                            .reason(FailureReason::Cancelled),
+                    )
+                },
+                left,
+            ),
+            (
+                || Err(Error::operation_failed("The edits are kept in 'x'.")),
+                "The edits are kept in 'x'.",
+            ),
+            (|| Err(GitError::Cancelled.into()), CANCELLED),
+            (
+                || Err(crate::backend::map_git_failure(GitError::Cancelled.into(), "")),
+                CANCELLED,
+            ),
+        ];
+        for (end, expected) in outcomes {
+            let accepted = registry
+                .start(descriptor(1, &repository('a')), move |handle| async move {
+                    handle.cancel.cancelled().await;
+                    end()
+                })
+                .unwrap();
+            registry.cancel(1, &accepted.id).unwrap();
+            registry.settled().await;
+            let finished = registry.get(&accepted.id).unwrap();
+            assert_eq!(finished.status, OperationStatus::Cancelled);
+            assert_eq!(finished.failure_reason, Some(FailureReason::Cancelled));
+            assert_eq!(finished.message, expected);
+        }
     }
 
     #[tokio::test]

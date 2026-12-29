@@ -1377,7 +1377,7 @@ async fn pick_failure(
     };
 
     if error.is_cancelled() {
-        // The operation record replaces the message of a cancelled operation, but shows its output.
+        // The record cuts a long message; the output has all of it.
         return Ok(OperationOutcome::failed(
             format!("The {kind} was cancelled. Refresh the repository to see what Git changed.{note}"),
             note.trim_start(),

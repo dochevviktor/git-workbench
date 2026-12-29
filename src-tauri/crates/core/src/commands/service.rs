@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use crate::clock::{system_clock, Clock};
-use crate::dto::RepositorySummary;
+use crate::dto::{FailureReason, RepositorySummary};
 use crate::error::{Error, Result};
 use crate::git::{RunOptions, SharedRunner};
 use crate::git_args;
@@ -1033,7 +1033,7 @@ where
     Opening: Future<Output = Result<()>>,
 {
     if handle.is_cancelled() {
-        return Ok(OperationOutcome::failed("Cancelled before execution.", ""));
+        return Ok(OperationOutcome::failed("Cancelled before execution.", "").reason(FailureReason::Cancelled));
     }
     let invocation = match &preview.action {
         CustomAction::Url { url } => {
@@ -1065,7 +1065,7 @@ where
     }
     set_environment(&mut environment, "GIT_TERMINAL_PROMPT".to_owned(), "0".into());
     if handle.is_cancelled() {
-        return Ok(OperationOutcome::failed("Cancelled before execution.", ""));
+        return Ok(OperationOutcome::failed("Cancelled before execution.", "").reason(FailureReason::Cancelled));
     }
     if preview.wait_for_exit == Some(false) {
         return Ok(
@@ -1092,7 +1092,9 @@ where
             OperationOutcome::failed(format!("Output limit reached (64 KiB). {NOT_ROLLED_BACK}"), output)
         }
         Err(Stopped::Timeout) => OperationOutcome::failed(format!("Command timed out. {NOT_ROLLED_BACK}"), output),
-        Err(Stopped::Cancelled) => OperationOutcome::failed(format!("Cancelled. {NOT_ROLLED_BACK}"), output),
+        Err(Stopped::Cancelled) => {
+            OperationOutcome::failed(format!("Cancelled. {NOT_ROLLED_BACK}"), output).reason(FailureReason::Cancelled)
+        }
         Ok(program) => match program.exit_code {
             Some(0) => OperationOutcome::succeeded("Command completed.", output),
             code => OperationOutcome::failed(format!("Command exited with status {}.", shown_status(code)), output),
