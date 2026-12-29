@@ -65,6 +65,10 @@ npx esbuild scripts/verify-github.ts --bundle --platform=node --format=esm --out
 node out/verify-github.mjs --live
 ```
 
+That script belonged to the Electron backend. Its successor is
+`cargo run -p git-workbench-core --example verify-github -- --live <token file>` in `src-tauri`, which
+nobody has run against a real account yet.
+
 Result: authenticated identity passed; repository enumeration passed; pagination not needed;
 credentials saved: false. The source token remained at `.idea/.githubtoken` and was read only into
 process memory. No token, account identity, repository names, raw response or encrypted credential copy
