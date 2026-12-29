@@ -14,13 +14,15 @@ use super::{
     RepositoryReferenceFailureReason as Reason, RepositoryReferenceStartPoint, RepositoryReferenceTracking,
     StaleReferenceSnapshotError, REFERENCE_READ_TIMEOUT_MS,
 };
-use crate::dto::{HeadState, OperationKind, RepositoryHead};
+use crate::dto::{FailureReason, HeadState, OperationKind, RepositoryHead};
 use crate::git::{redact_url_credentials, AuthPolicy, GitRun, RunOptions};
 use crate::ipc::validate::is_repository_id;
 use crate::repositories::branch_deletion::{
     branch_in_use, branches_changed, deletion_command, deletion_output, forget_configuration, ReviewedBranch,
 };
-use crate::repositories::network::{classify_network_failure, ProgressCollector};
+use crate::repositories::network::{
+    classify_network_failure, last_fetched_commit, ProgressCollector, REMOTE_BRANCH_MOVED,
+};
 use crate::repositories::remote::is_allowed_remote_url;
 use crate::repositories::signing::RepositorySigningMode;
 use crate::text::{truncate_utf16, utf16_len};
@@ -96,6 +98,8 @@ struct RemoteUpdate {
     /// The reference on the remote, which for a branch is its configured upstream.
     full_name: String,
     deleting: bool,
+    /// The commit a branch may be deleted at: the one the last fetch brought here.
+    reviewed: Option<String>,
 }
 
 /// Creates, renames, deletes, checks out, or retargets one reference. The context is read again
@@ -139,7 +143,18 @@ pub async fn apply_reference_action(
         }
     }
 
-    let update = remote_update(&context, action);
+    let mut update = remote_update(&context, action);
+    if let Some(upstream) = deleted_upstream(&context, action) {
+        update.reviewed = last_fetched_commit(runner, cwd, upstream).await?;
+        if update.reviewed.is_none() {
+            return blocked(
+                input,
+                not_found(
+                    "The remote branch is not known in this repository, so its commits cannot be reviewed. Fetch first, or delete only the local branch.",
+                ),
+            );
+        }
+    }
     // Retain the local recovery point if a remote refuses deletion or the transfer is cancelled.
     if update.deleting {
         if let Some(failure) = update_remotes(runner, input, &plan, &update).await {
@@ -242,6 +257,19 @@ pub async fn apply_reference_action(
     };
 
     forget_configuration(runner, cwd, &forced).await;
+    // The remote-tracking branch is gone as well, so the commit is named to bring the branch back with.
+    let deleted_upstream = update
+        .reviewed
+        .iter()
+        .flat_map(|commit| update.remotes.iter().map(move |remote| (remote, commit)))
+        .map(|(remote, commit)| {
+            let name = update
+                .full_name
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&update.full_name);
+            format!("Deleted remote branch {remote}/{name} (was {commit}).\n")
+        })
+        .collect::<String>();
     if !update.deleting {
         if let Some(failure) = update_remotes(runner, input, &plan, &update).await {
             return conforming(failure);
@@ -255,9 +283,9 @@ pub async fn apply_reference_action(
         output: if creates_tag {
             String::new()
         } else if !forced.is_empty() {
-            display_output(&deletion_output(&forced), "")
+            display_output(&format!("{deleted_upstream}{}", deletion_output(&forced)), "")
         } else {
-            display_output(&result.text(), &result.stderr)
+            display_output(&format!("{deleted_upstream}{}", result.text()), &result.stderr)
         },
         head: read_head(runner, cwd).await?,
         requires_recovery: None,
@@ -308,6 +336,7 @@ fn remote_update(context: &RepositoryReferenceContext, action: &Action) -> Remot
             remotes: push_remote.iter().cloned().collect(),
             full_name: format!("refs/tags/{name}"),
             deleting: false,
+            reviewed: None,
         },
         Action::DeleteTag {
             full_name,
@@ -323,6 +352,7 @@ fn remote_update(context: &RepositoryReferenceContext, action: &Action) -> Remot
                     .collect(),
                 full_name: full_name.clone(),
                 deleting: true,
+                reviewed: None,
             }
         }
         Action::DeleteBranch {
@@ -344,13 +374,27 @@ fn remote_update(context: &RepositoryReferenceContext, action: &Action) -> Remot
                         .unwrap_or_default()
                 ),
                 deleting: true,
+                reviewed: None,
             }
         }
         _ => RemoteUpdate {
             remotes: Vec::new(),
             full_name: String::new(),
             deleting: false,
+            reviewed: None,
         },
+    }
+}
+
+/// The remote-tracking branch of the upstream that an action deletes on the remote.
+fn deleted_upstream<'a>(context: &'a RepositoryReferenceContext, action: &Action) -> Option<&'a str> {
+    match action {
+        Action::DeleteBranch {
+            full_name,
+            delete_upstream: Some(true),
+            ..
+        } => find_branch(context, full_name)?.upstream_full_name.as_deref(),
+        _ => None,
     }
 }
 
@@ -365,11 +409,12 @@ async fn update_remotes(
     let full_name = &update.full_name;
     let mut completed: Vec<&str> = Vec::new();
     for remote in &update.remotes {
-        let args = git_args![
-            "push",
-            "--progress",
-            "--porcelain",
-            "--no-follow-tags",
+        let mut args = git_args!["push", "--progress", "--porcelain", "--no-follow-tags"];
+        if let Some(commit) = &update.reviewed {
+            // Commits that somebody else pushed since the last fetch are nowhere here.
+            args.push(format!("--force-with-lease={full_name}:{commit}"));
+        }
+        args.extend(git_args![
             "--",
             remote.as_str(),
             if update.deleting {
@@ -377,7 +422,7 @@ async fn update_remotes(
             } else {
                 format!("{full_name}:{full_name}")
             },
-        ];
+        ]);
         if let Some(on_command) = &input.on_command {
             on_command(&args);
         }
@@ -401,7 +446,12 @@ async fn update_remotes(
         let explanation = if output.is_empty() {
             "Remote update did not complete. Refresh before retrying."
         } else {
-            classify_network_failure(OperationKind::Push, &output).message
+            let failure = classify_network_failure(OperationKind::Push, &output);
+            if update.deleting && failure.reason == FailureReason::Lease {
+                REMOTE_BRANCH_MOVED
+            } else {
+                failure.message
+            }
         };
         let kept = if update.deleting {
             "The local reference was retained."

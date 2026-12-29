@@ -328,7 +328,7 @@ async fn every_action_runs_its_exact_command() {
             json!({ "kind": "delete-branch", "fullName": "refs/heads/topic", "force": true, "deleteUpstream": true }),
             vec![
                 (
-                    "push --progress --porcelain --no-follow-tags -- origin :refs/heads/mapped".into(),
+                    format!("push --progress --porcelain --no-follow-tags --force-with-lease=refs/heads/mapped:{id} -- origin :refs/heads/mapped"),
                     NETWORK,
                 ),
                 ("update-ref --no-deref --stdin -z".into(), READ),

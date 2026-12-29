@@ -130,6 +130,80 @@ async fn retains_local_references_on_denied_remote_deletion_and_deletes_only_the
     assert_eq!(fixture.remote_git(&["tag", "--list"]).await, "");
 }
 
+/// Adds a commit to `branch` in the remote repository, as a push from another clone does.
+async fn push_from_elsewhere(fixture: &Fixture, branch: &str) -> String {
+    let commit = fixture
+        .remote_git(&[
+            "-c",
+            "user.name=Colleague",
+            "-c",
+            "user.email=colleague@example.test",
+            "commit-tree",
+            "-p",
+            branch,
+            "-m",
+            "elsewhere",
+            &format!("{branch}^{{tree}}"),
+        ])
+        .await;
+    fixture
+        .remote_git(&["update-ref", &format!("refs/heads/{branch}"), &commit])
+        .await;
+    commit
+}
+
+#[tokio::test]
+async fn keeps_an_upstream_with_commits_that_were_not_fetched() {
+    let fixture = Fixture::published().await;
+    let local = &fixture.local;
+    local.git(&["branch", "topic"]).await;
+    local.git(&["push", "--quiet", "-u", "origin", "topic"]).await;
+    let pushed = push_from_elsewhere(&fixture, "topic").await;
+    let mut forced = delete_upstream("topic");
+    forced["force"] = json!(true);
+    for action in [delete_upstream("topic"), forced] {
+        let refused = apply(local, action).await;
+        let (message, _) = assert_blocked(&refused, Reason::Other, false);
+        assert_eq!(
+            message,
+            "The local reference was retained. The branch on the remote was changed or deleted since the last fetch, so nothing was deleted there. Fetch with pruning and review it first."
+        );
+        assert_eq!(fixture.remote_git(&["rev-parse", "topic"]).await, pushed);
+        assert!(output(local, &["rev-parse", "refs/heads/topic"]).await.is_some());
+    }
+
+    local.git(&["fetch", "--quiet", "origin"]).await;
+    let deleted = apply(local, delete_upstream("topic")).await;
+    assert_applied(&deleted);
+    // Nothing here names the commit any more, so the output does.
+    assert!(
+        deleted
+            .output()
+            .contains(&format!("Deleted remote branch origin/topic (was {pushed}).")),
+        "{}",
+        deleted.output()
+    );
+    assert_eq!(fixture.remote_git(&["branch", "--list", "topic"]).await, "");
+    assert_eq!(output(local, &["branch", "--list", "topic"]).await, None);
+}
+
+#[tokio::test]
+async fn refuses_to_delete_an_upstream_that_was_never_fetched() {
+    let fixture = Fixture::published().await;
+    let local = &fixture.local;
+    local.git(&["branch", "topic"]).await;
+    local.git(&["push", "--quiet", "-u", "origin", "topic"]).await;
+    local.git(&["update-ref", "-d", "refs/remotes/origin/topic"]).await;
+    let refused = apply(local, delete_upstream("topic")).await;
+    let (message, _) = assert_blocked(&refused, Reason::NotFound, false);
+    assert_eq!(
+        message,
+        "The remote branch is not known in this repository, so its commits cannot be reviewed. Fetch first, or delete only the local branch."
+    );
+    assert!(output(local, &["rev-parse", "refs/heads/topic"]).await.is_some());
+    assert_ne!(fixture.remote_git(&["branch", "--list", "topic"]).await, "");
+}
+
 #[tokio::test]
 async fn names_the_remotes_already_updated_when_a_later_one_fails() {
     let fixture = Fixture::published().await;

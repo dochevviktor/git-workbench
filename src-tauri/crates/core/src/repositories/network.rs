@@ -22,7 +22,7 @@ use crate::ipc::validate::{
 use crate::operations::{OperationHandle, OperationOutcome};
 use crate::process::ChunkCallback;
 use crate::text::{truncate_utf16, utf16_len};
-use crate::{Error, Result};
+use crate::{git_args, Error, Result};
 
 /// Network work waits on a remote host, so it gets its own long bound rather than a read timeout.
 const NETWORK_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -474,6 +474,21 @@ pub fn plan_network_operation(
                 args,
             })
         }
+    }
+}
+
+/// Why a remote branch was not deleted when it is no longer where the last fetch saw it.
+pub(crate) const REMOTE_BRANCH_MOVED: &str =
+    "The branch on the remote was changed or deleted since the last fetch, so nothing was deleted there. Fetch with pruning and review it first.";
+
+/// The commit a remote-tracking branch points at, or `None` when it does not exist. It is the last
+/// state of the branch on the remote that anybody could see here.
+pub(crate) async fn last_fetched_commit(runner: &dyn GitRun, cwd: &Path, full_name: &str) -> Result<Option<String>> {
+    let args = git_args!["rev-parse", "--verify", "--quiet", full_name];
+    match runner.run(&args, RunOptions::new(cwd)).await {
+        Ok(result) => Ok(Some(result.text().trim().to_owned()).filter(|commit| is_object_id(commit))),
+        Err(error) if error.is_git_command() => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
