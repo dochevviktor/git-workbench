@@ -560,3 +560,46 @@ async fn does_not_start_an_application_over_an_edit_git_was_told_to_ignore() {
         assert_eq!(repository.read("a.txt"), "saved\n");
     }
 }
+
+/// A file may be called "conflict"; only unmerged entries of the index are one.
+#[tokio::test]
+async fn a_refused_stash_is_no_conflict_because_of_a_file_name() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.write("conflict.txt", "saved\n");
+    repository.git(&["add", "conflict.txt"]).await;
+    succeeded(&f.save_all("new file").await);
+    let entry = f.stashes().await.remove(0);
+    repository.write("conflict.txt", "another\n");
+    let refused = f
+        .stash_action(json!({ "kind": "apply", "stashId": entry.commit_id }))
+        .await;
+    assert_eq!(
+        (refused.status, refused.failure_reason),
+        (OperationStatus::Failed, Some(FailureReason::Other)),
+        "{}",
+        refused.message
+    );
+    assert!(refused.message.contains("conflict.txt"), "{}", refused.message);
+    assert_eq!(repository.read("conflict.txt"), "another\n");
+}
+
+/// Entries that are still unmerged, but of no operation Git has a record of.
+#[tokio::test]
+async fn a_save_that_git_refuses_over_unmerged_entries_is_a_conflict() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.write("a.txt", "stash change\n");
+    repository.git(&["stash", "push", "--quiet"]).await;
+    repository.write("a.txt", "branch change\n");
+    repository.git(&["commit", "--quiet", "-am", "branch"]).await;
+    repository.try_git(&["stash", "apply"]).await.unwrap_err();
+    let saved = f.save_all("again").await;
+    assert_eq!(
+        (saved.status, saved.failure_reason),
+        (OperationStatus::Failed, Some(FailureReason::Conflict)),
+        "{}",
+        saved.message
+    );
+    assert_eq!(f.stashes().await.len(), 1);
+}

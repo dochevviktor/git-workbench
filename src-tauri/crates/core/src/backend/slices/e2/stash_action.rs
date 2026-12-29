@@ -7,9 +7,6 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use crate::dto::FailureReason;
 use crate::error::{Error, GitError, Result};
@@ -31,7 +28,9 @@ use crate::repositories::stash::{
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, read_stash_application,
 };
-use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeStatus};
+use crate::repositories::working_tree::{
+    read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeStatus, RepositoryWorkingChanges,
+};
 use crate::text::truncate_utf16;
 
 const STASH_TIMEOUT_MS: u64 = 120_000;
@@ -47,10 +46,6 @@ const SHOWN_NAME_LENGTH: usize = 120;
 
 const GONE: &str = "That stash no longer exists. Refresh the stash list.";
 
-/// What tells a conflict from another failure in Git's output.
-static CONFLICT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("(?i)conflict|unmerged").expect("a valid built-in pattern"));
-
 /// A value as the displayed command shows it: a JSON string, as `JSON.stringify` wrote it.
 pub(super) fn quoted(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
@@ -64,23 +59,18 @@ fn succeeded(message: impl Into<String>) -> OperationOutcome {
     OperationOutcome::succeeded(message, "")
 }
 
-/// The outcome of a stash command that failed: Git's own words when it has any, and the reason
-/// the Activity list shows.
-pub(super) fn stash_command_failure(error: &Error, fallback: &str) -> OperationOutcome {
+/// The outcome of a stash command that failed: Git's own words when it has any. It is not a
+/// conflict, whatever words are in them; see [`in_conflict`].
+fn stash_command_failure(error: &Error, fallback: &str) -> OperationOutcome {
     if let Some(command) = error.git_command() {
         let shown = display_output(&command.stdout, &command.stderr);
         let output = truncate_utf16(&shown, FAILURE_OUTPUT_LENGTH);
-        let reason = if CONFLICT.is_match(output) {
-            FailureReason::Conflict
-        } else {
-            FailureReason::Other
-        };
         let message = if output.is_empty() {
             fallback.to_owned()
         } else {
             format!("{fallback} {}", truncate_utf16(output, FAILURE_MESSAGE_LENGTH))
         };
-        return OperationOutcome::failed(message, output).reason(reason);
+        return OperationOutcome::failed(message, output).reason(FailureReason::Other);
     }
     if error.is_cancelled() {
         return failed(FailureReason::Cancelled, "The stash operation was cancelled.");
@@ -89,6 +79,16 @@ pub(super) fn stash_command_failure(error: &Error, fallback: &str) -> OperationO
         return failed(FailureReason::Timeout, "Git took too long to update the stash.");
     }
     failed(FailureReason::Other, fallback)
+}
+
+/// Makes a conflict of a failed command's outcome when the index has unmerged entries. Git's output
+/// does not tell: it names files, and a file can be called anything.
+fn in_conflict(outcome: OperationOutcome, changes: &RepositoryWorkingChanges) -> OperationOutcome {
+    if changes.counts.conflicted > 0 && outcome.failure_reason == Some(FailureReason::Other) {
+        outcome.reason(FailureReason::Conflict)
+    } else {
+        outcome
+    }
 }
 
 /// The outcome of a save that failed. What the stash services say themselves is shown as they
@@ -319,7 +319,7 @@ async fn save_changes(
     };
     let commit_id = match saved {
         Ok(commit_id) => commit_id,
-        Err(error) => return Ok(save_failure(&error)),
+        Err(error) => return Ok(in_conflict(save_failure(&error), &working)),
     };
     let created = read_stashes(runner, cwd)
         .await?
@@ -446,7 +446,12 @@ async fn act_on_stash(
         } else {
             "The stash could not be applied. It was retained."
         };
-        return Ok(stash_command_failure(&error, fallback));
+        let failure = stash_command_failure(&error, fallback);
+        let left = ReadWorkingChangesInput::new(context.id, cwd);
+        return Ok(match read_working_changes(runner, left).await {
+            Ok(left) => in_conflict(failure, &left),
+            Err(_) => failure,
+        });
     }
     if !pop {
         return Ok(succeeded(format!(
