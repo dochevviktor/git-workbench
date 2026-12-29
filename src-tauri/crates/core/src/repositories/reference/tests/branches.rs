@@ -128,6 +128,75 @@ async fn deletes_a_merged_branch_and_only_deletes_an_unmerged_one_when_forced() 
     assert_eq!(output(&repository, &unmerged).await, None);
 }
 
+/// The commit was reviewed. What another program adds until the deletion was not.
+#[tokio::test]
+async fn a_forced_deletion_keeps_a_branch_that_gets_a_commit_at_the_last_moment() {
+    let repository = TempRepo::with_commit().await;
+    repository.git(&["branch", "first"]).await;
+    add_branch_commit(&repository, "topic", "work\n").await;
+    repository.git(&["config", "branch.topic.description", "kept"]).await;
+    let late = repository
+        .git(&["commit-tree", "-p", "topic", "-m", "late", "topic^{tree}"])
+        .await;
+    let before = repository.git(&["rev-parse", "first"]).await;
+    for delete in [
+        json!({ "kind": "delete-branch", "fullName": "refs/heads/topic", "force": true }),
+        json!({ "kind": "delete-references", "fullNames": ["refs/heads/first", "refs/heads/topic"], "force": true }),
+    ] {
+        repository.git(&["branch", "--force", "topic", "topic~0"]).await;
+        let (path, content) = (repository.git_dir().join("refs/heads/topic"), format!("{late}\n"));
+        let reviewed = std::fs::read_to_string(&path).unwrap();
+        let moved = path.clone();
+        let runner = RecordingRunner::intercepting(&repository, move |args| {
+            if args[0] == "update-ref" {
+                std::fs::write(&moved, &content).unwrap();
+            }
+            None
+        });
+        let input = request(&runner, &repository.path, delete).await;
+        let result = apply_input(&runner, &input).await;
+        let (message, _) = assert_blocked(&result, Reason::Other, false);
+        assert_eq!(
+            message,
+            "Local references changed at that moment, so nothing was deleted. Review them again."
+        );
+        assert_eq!(repository.git(&["rev-parse", "topic"]).await, late);
+        assert_eq!(repository.git(&["rev-parse", "first"]).await, before);
+        assert_eq!(repository.git(&["config", "branch.topic.description"]).await, "kept");
+        std::fs::write(&path, reviewed).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_forced_deletion_does_what_git_branch_does() {
+    let repository = TempRepo::with_commit().await;
+    add_branch_commit(&repository, "topic", "work\n").await;
+    let commit = repository.git(&["rev-parse", "topic"]).await;
+    repository.git(&["config", "branch.topic.description", "gone"]).await;
+    let delete = json!({ "kind": "delete-branch", "fullName": "refs/heads/topic", "force": true });
+    let started = repository.git_dir().join("BISECT_START");
+    std::fs::write(&started, "topic\n").unwrap();
+    let refused = apply(&repository, delete.clone()).await;
+    let (message, _) = assert_blocked(&refused, Reason::CheckedOut, false);
+    assert_eq!(
+        message,
+        "'topic' belongs to a rebase or bisect that is not finished in this repository. Finish or abort it first."
+    );
+    std::fs::remove_file(started).unwrap();
+
+    let result = apply(&repository, delete).await;
+    assert_applied(&result);
+    let RepositoryReferenceActionResult::Applied { output: shown, .. } = &result else {
+        unreachable!();
+    };
+    assert_eq!(*shown, format!("Deleted branch topic (was {commit})."));
+    assert_eq!(
+        output(&repository, &["config", "--get-regexp", "^branch\\.topic"]).await,
+        None
+    );
+    assert!(!repository.git_dir().join("logs/refs/heads/topic").exists());
+}
+
 #[tokio::test]
 async fn refuses_to_delete_the_current_branch() {
     let repository = TempRepo::with_commit().await;

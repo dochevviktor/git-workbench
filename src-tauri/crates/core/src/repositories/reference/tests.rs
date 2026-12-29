@@ -221,7 +221,9 @@ impl RecordingRunner {
             .into_iter()
             .filter(|call| {
                 let index = crate::git::runner::git_command_index(&call.args);
-                !READS.contains(&call.args[index].as_str()) && !call.args.iter().any(|argument| argument == "status")
+                !READS.contains(&call.args[index].as_str())
+                    // The configuration of a deleted branch is removed with it.
+                    && !call.args.iter().any(|argument| argument == "status" || argument == "--remove-section")
             })
             .collect()
     }

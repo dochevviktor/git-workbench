@@ -17,6 +17,9 @@ use super::{
 use crate::dto::{HeadState, OperationKind, RepositoryHead};
 use crate::git::{redact_url_credentials, AuthPolicy, GitRun, RunOptions};
 use crate::ipc::validate::is_repository_id;
+use crate::repositories::branch_deletion::{
+    branch_in_use, branches_changed, deletion_command, deletion_output, forget_configuration, ReviewedBranch,
+};
 use crate::repositories::network::{classify_network_failure, ProgressCollector};
 use crate::repositories::remote::is_allowed_remote_url;
 use crate::repositories::signing::RepositorySigningMode;
@@ -30,6 +33,8 @@ const PUSH_TIMEOUT_MS: u64 = 10 * 60_000;
 const OUTPUT_DISPLAY_LIMIT: usize = 64 * 1024;
 const BLOCKED_PATH_LIMIT: usize = 200;
 const MESSAGE_LIMIT: usize = 512;
+const REMOTE_DELETED_ONLY: &str =
+    "Remote deletion completed, but local references changed. The local reference was retained; review it again.";
 
 /// One local Git invocation with backend-owned arguments.
 struct ActionPlan {
@@ -127,6 +132,12 @@ pub async fn apply_reference_action(
         Ok(plan) => plan,
         Err(refusal) => return blocked(input, refusal),
     };
+    let forced = forced_deletion(&context, action);
+    if !forced.is_empty() {
+        if let Some(used) = branch_in_use(runner, cwd, &input.context.git_dir, &forced).await? {
+            return blocked(input, ActionRefusal::new(Reason::CheckedOut, used));
+        }
+    }
 
     let update = remote_update(&context, action);
     // Retain the local recovery point if a remote refuses deletion or the transfer is cancelled.
@@ -141,13 +152,7 @@ pub async fn apply_reference_action(
             };
             let latest = read_reference_context(runner, &latest, ReferencePurpose::Display).await?;
             if latest.snapshot != input.snapshot {
-                return blocked(
-                    input,
-                    ActionRefusal::new(
-                        Reason::Other,
-                        "Remote deletion completed, but local references changed. The local reference was retained; review it again.",
-                    ),
-                );
+                return blocked(input, ActionRefusal::new(Reason::Other, REMOTE_DELETED_ONLY));
             }
         }
     }
@@ -213,6 +218,14 @@ pub async fn apply_reference_action(
                     });
                 }
             }
+            if !forced.is_empty() && branches_changed(runner, cwd, &forced).await? {
+                let message = if update.remotes.is_empty() {
+                    "Local references changed at that moment, so nothing was deleted. Review them again."
+                } else {
+                    REMOTE_DELETED_ONLY
+                };
+                return blocked(input, ActionRefusal::new(Reason::Other, message));
+            }
             let failure = classify_failure(action, &full_output);
             // A signer's own words can name keys and agents, so a tag failure shows no output.
             let output = if creates_tag { String::new() } else { full_output };
@@ -228,6 +241,7 @@ pub async fn apply_reference_action(
         }
     };
 
+    forget_configuration(runner, cwd, &forced).await;
     if !update.deleting {
         if let Some(failure) = update_remotes(runner, input, &plan, &update).await {
             return conforming(failure);
@@ -240,6 +254,8 @@ pub async fn apply_reference_action(
         message: bounded_message(&plan.message),
         output: if creates_tag {
             String::new()
+        } else if !forced.is_empty() {
+            display_output(&deletion_output(&forced), "")
         } else {
             display_output(&result.text(), &result.stderr)
         },
@@ -410,6 +426,29 @@ async fn update_remotes(
     None
 }
 
+/// The branches an action deletes whether or not they are merged. Without force Git itself refuses
+/// a branch whose commits are nowhere else, whatever was added to it.
+fn forced_deletion<'a>(context: &'a RepositoryReferenceContext, action: &'a Action) -> Vec<ReviewedBranch<'a>> {
+    let full_names = match action {
+        Action::DeleteBranch {
+            full_name, force: true, ..
+        } => std::slice::from_ref(full_name),
+        Action::DeleteReferences {
+            full_names,
+            force: true,
+        } if selects_branches(full_names) => full_names.as_slice(),
+        _ => return Vec::new(),
+    };
+    full_names
+        .iter()
+        .filter_map(|full_name| find_branch(context, full_name))
+        .map(|branch| ReviewedBranch {
+            full_name: &branch.full_name,
+            commit: &branch.target,
+        })
+        .collect()
+}
+
 /// Turns one validated action into exactly one Git invocation with backend-owned arguments.
 fn plan_action(
     context: &RepositoryReferenceContext,
@@ -427,22 +466,30 @@ fn plan_action(
             .find(|tag| tag.full_name == full_name)
             .ok_or_else(|| not_found("That tag is no longer in this repository."))
     };
+    let forced = forced_deletion(context, action);
+    let forced_plan = |message: String| {
+        let (args, commands) = deletion_command(&forced);
+        ActionPlan {
+            stdin: Some(commands),
+            ..ActionPlan::new(args, message)
+        }
+    };
     Ok(match action {
-        Action::DeleteReferences { full_names, force } => {
+        Action::DeleteReferences { full_names, .. } => {
             let branches = selects_branches(full_names);
+            let noun = if branches { "branches" } else { "tags" };
+            let message = format!("Deleted {} {noun} locally.", full_names.len());
+            if !forced.is_empty() {
+                return Ok(forced_plan(message));
+            }
             let prefix = reference_prefix(branches);
-            let mut args = git_args![
-                if branches { "branch" } else { "tag" },
-                if branches && *force { "-D" } else { "-d" },
-                "--"
-            ];
+            let mut args = git_args![if branches { "branch" } else { "tag" }, "-d", "--"];
             args.extend(
                 full_names
                     .iter()
                     .map(|name| name.strip_prefix(prefix).unwrap_or(name).to_owned()),
             );
-            let noun = if branches { "branches" } else { "tags" };
-            ActionPlan::new(args, format!("Deleted {} {noun} locally.", full_names.len()))
+            ActionPlan::new(args, message)
         }
         Action::CreateBranch {
             name,
@@ -478,12 +525,12 @@ fn plan_action(
         }
         Action::DeleteBranch { full_name, force, .. } => {
             let name = branch(full_name)?;
-            let mut args = git_args!["branch", "--delete"];
+            let message = format!("Deleted branch '{name}'.");
             if *force {
-                args.push("--force".to_owned());
+                forced_plan(message)
+            } else {
+                ActionPlan::new(git_args!["branch", "--delete", name], message)
             }
-            args.push(name.to_owned());
-            ActionPlan::new(args, format!("Deleted branch '{name}'."))
         }
         Action::SetUpstream { full_name, upstream } => {
             let name = branch(full_name)?;

@@ -596,7 +596,7 @@ async fn resume_finish(
             delete_topic_branch(runner, input, &journal, progress).await?;
         }
         // Also when an interrupted finish has deleted the branch already.
-        forget_configuration(runner, &input.context.cwd, [journal.source.full_name.as_str()]).await;
+        forget_configuration(runner, &input.context.cwd, &reviewed_topic(&journal)).await;
     }
     clear_git_flow_journal(git_dir).await?;
     Ok(progress.message(format!(
@@ -852,10 +852,7 @@ async fn delete_topic_branch(
             )));
         }
     }
-    let topic = [ReviewedBranch {
-        full_name: &journal.source.full_name,
-        commit: &journal.source.target,
-    }];
+    let topic = reviewed_topic(journal);
     let GitFlowContextInput { cwd, git_dir, .. } = &input.context;
     if let Some(used) = branch_in_use(runner, cwd, git_dir, &topic).await? {
         return Err(request_error(format!("{used} The topic branch has been retained.")));
@@ -877,6 +874,13 @@ async fn delete_topic_branch(
     }
     progress.deleted_branch = Some(journal.source.full_name.clone());
     Ok(())
+}
+
+fn reviewed_topic(journal: &GitFlowJournal) -> [ReviewedBranch<'_>; 1] {
+    [ReviewedBranch {
+        full_name: &journal.source.full_name,
+        commit: &journal.source.target,
+    }]
 }
 
 /// Why a topic that no longer points at the merged commit is kept.

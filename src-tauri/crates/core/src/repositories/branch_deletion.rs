@@ -151,16 +151,25 @@ pub(super) fn deletion_output(branches: &[ReviewedBranch<'_>]) -> String {
         .collect()
 }
 
+/// Whether one of the branches is missing or points somewhere else. After a failed deletion that
+/// is the reason for the failure.
+pub(super) async fn branches_changed(runner: &dyn GitRun, cwd: &Path, branches: &[ReviewedBranch<'_>]) -> Result<bool> {
+    let mut args = git_args!["for-each-ref", "--format=%(refname) %(objectname)", "--"];
+    args.extend(branches.iter().map(|branch| branch.full_name.to_owned()));
+    let listed = runner.run(&args, options(cwd)).await?.text();
+    let current: Vec<&str> = listed.lines().collect();
+    Ok(branches.iter().any(|branch| {
+        let expected = format!("{} {}", branch.full_name, branch.commit);
+        !current.contains(&expected.as_str())
+    }))
+}
+
 /// Removes the configuration of deleted branches, such as their upstream. Usually there is some,
 /// but a branch without any is as good, and what cannot be removed harms nobody: the branches are
 /// gone. It is not cancelled for the same reason.
-pub(super) async fn forget_configuration<'a>(
-    runner: &dyn GitRun,
-    cwd: &Path,
-    full_names: impl IntoIterator<Item = &'a str>,
-) {
-    for full_name in full_names {
-        let section = format!("branch.{}", full_name.strip_prefix(NAMESPACE).unwrap_or(full_name));
+pub(super) async fn forget_configuration(runner: &dyn GitRun, cwd: &Path, branches: &[ReviewedBranch<'_>]) {
+    for branch in branches {
+        let section = format!("branch.{}", branch.name());
         let args = git_args!["config", "--local", "--remove-section", section];
         let _ = runner.run(&args, options(cwd)).await;
     }

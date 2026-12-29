@@ -284,7 +284,7 @@ async fn every_action_runs_its_exact_command() {
     // Every changing command is answered without running it, so the cases share one repository.
     let runner = RecordingRunner::intercepting(local, |args| {
         let index = crate::git::runner::git_command_index(args);
-        ["branch", "tag", "checkout", "push"]
+        ["branch", "tag", "checkout", "push", "update-ref"]
             .contains(&args[index].as_str())
             .then(|| {
                 Ok(CommandResult {
@@ -331,7 +331,7 @@ async fn every_action_runs_its_exact_command() {
                     "push --progress --porcelain --no-follow-tags -- origin :refs/heads/mapped".into(),
                     NETWORK,
                 ),
-                ("branch --delete --force topic".into(), READ),
+                ("update-ref --no-deref --stdin -z".into(), READ),
             ],
         ),
         (
@@ -340,7 +340,7 @@ async fn every_action_runs_its_exact_command() {
         ),
         (
             json!({ "kind": "delete-references", "fullNames": ["refs/heads/topic"], "force": true }),
-            vec![("branch -D -- topic".into(), READ)],
+            vec![("update-ref --no-deref --stdin -z".into(), READ)],
         ),
         (
             json!({ "kind": "delete-references", "fullNames": ["refs/tags/v1"], "force": true }),
@@ -426,6 +426,13 @@ async fn every_action_runs_its_exact_command() {
             let policy = if pushes { AuthPolicy::Prompt } else { AuthPolicy::Silent };
             assert_eq!(call.authentication, policy, "{:?}", call.args);
             assert_eq!(call.max_output_bytes, Some(1024 * 1024));
+            // What is deleted goes with the commit it was reviewed at.
+            if call.args[0] == "update-ref" {
+                let topic = input.context.head.commit.as_deref();
+                let commands = format!("delete refs/heads/topic\0{}\0", topic.unwrap());
+                assert_eq!(call.stdin, Some(commands));
+                continue;
+            }
             let creates_tag = call.args.iter().any(|argument| argument == "--annotate");
             assert_eq!(call.stdin.as_deref(), creates_tag.then_some("a\nb\nc\n"));
         }
