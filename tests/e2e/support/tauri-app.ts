@@ -182,7 +182,11 @@ export class TauriApplication implements PageOwner {
   async labelOf(page: TauriPage): Promise<string> {
     const known = this.labels.get(page);
     if (known) return known;
-    const label = await page.evaluate('window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label');
+    // Past the page's own runtime: its calls may be waiting for something that needs the label.
+    const label = await this.session.execute(
+      page.handle,
+      'return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label',
+    );
     if (typeof label !== 'string')
       throw new Error('The window does not know its label: is this the application document?');
     this.labels.set(page, label);
@@ -217,6 +221,14 @@ export class TauriApplication implements PageOwner {
 
   async setTheme(theme: 'light' | 'dark' | null): Promise<void> {
     await this.control.send('window.set-theme', { theme });
+  }
+
+  async watchRequests(page: TauriPage): Promise<void> {
+    await this.control.send('window.watch-requests', { window: await this.labelOf(page) });
+  }
+
+  async takeRequests(page: TauriPage): Promise<string[]> {
+    return (await this.control.send('window.requests', { window: await this.labelOf(page) })) as string[];
   }
 
   substituted(what: string): void {

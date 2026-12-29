@@ -46,6 +46,10 @@ export interface PageOwner {
   /** Lets the window become smaller than the application allows a user to make it. */
   liftMinimumSize(page: TauriPage): Promise<void>;
   setTheme(theme: 'light' | 'dark' | null): Promise<void>;
+  /** Starts to record what the page asks the web view to load. */
+  watchRequests(page: TauriPage): Promise<void>;
+  /** The addresses asked for since the last call. */
+  takeRequests(page: TauriPage): Promise<string[]>;
   /** Records that a substitute stood in for something the driver cannot do. */
   substituted(what: string): void;
   /** Presses or releases the right or middle button in the page's web view, as the display would. */
@@ -167,6 +171,8 @@ export class TauriPage {
   private closed = false;
   private pump: NodeJS.Timeout | undefined;
   private viewport: { width: number; height: number } | null = null;
+  /** Set once something listens for requests; the page is not used before the recording started. */
+  private watching: Promise<void> | undefined;
   /** Console messages of the page, for the evidence of a failed test. */
   readonly consoleLines: string[] = [];
 
@@ -218,10 +224,15 @@ export class TauriPage {
   // Events ---------------------------------------------------------------------------------------
 
   on(event: string, listener: Listener): this {
-    if (!['console', 'pageerror', 'close'].includes(event))
+    if (!['console', 'pageerror', 'request', 'close'].includes(event))
       throw new UnsupportedError(
-        `page.on('${event}') is not implemented by the Tauri driver: it reports 'console', 'pageerror' and 'close'.`,
+        `page.on('${event}') is not implemented by the Tauri driver: it reports 'console', 'pageerror', 'request' and 'close'.`,
       );
+    if (event === 'request' && !this.watching) {
+      this.watching = this.owner.watchRequests(this);
+      // The next use of the page reports the failure.
+      this.watching.catch(() => undefined);
+    }
     let known = this.listeners.get(event);
     if (!known) this.listeners.set(event, (known = new Set()));
     known.add(listener);
@@ -237,7 +248,7 @@ export class TauriPage {
     if (this.pump || this.closed) return;
     const ask = async () => {
       this.pump = undefined;
-      const listening = ['console', 'pageerror'].some((event) => this.listeners.get(event)?.size);
+      const listening = ['console', 'pageerror', 'request'].some((event) => this.listeners.get(event)?.size);
       if (this.closed || !listening) return;
       await this.drain();
       this.pump = setTimeout(() => void ask(), 150);
@@ -287,6 +298,16 @@ export class TauriPage {
         this.emit('pageerror', error);
       }
     }
+  }
+
+  /**
+   * Reports the requests the page has made. Done after every answer of the page, so that a request
+   * that came before the answer is known when the test goes on. Only `url()` of a request is known.
+   */
+  private async deliverRequests(): Promise<void> {
+    if (!this.watching || this.closed) return;
+    for (const url of await this.owner.takeRequests(this).catch(() => []))
+      this.emit('request', guarded({ url: () => url }, 'request'));
   }
 
   /** The window is gone. Called by the application when its handle disappears. */
@@ -342,6 +363,7 @@ export class TauriPage {
 
   private async exchange(script: string, args: unknown[]): Promise<unknown> {
     if (this.closed) throw new TargetClosedError();
+    await this.watching;
     for (let attempt = 0; ; attempt += 1) {
       let answer: Answer;
       try {
@@ -360,6 +382,7 @@ export class TauriPage {
         continue;
       }
       this.deliver(answer.events);
+      await this.deliverRequests();
       if (answer.timeout) throw new Error('the page did not answer in time');
       if (answer.error)
         throw new PageScriptError(answer.error.name, answer.error.message, answer.error.stack);
@@ -500,6 +523,7 @@ export class TauriPage {
   }
 
   async reload(): Promise<null> {
+    await this.watching;
     try {
       await this.owner.session.refresh(this.handle);
     } catch (error) {

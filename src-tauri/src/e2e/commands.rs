@@ -14,6 +14,8 @@
 //! | `window.lift-minimum-size` | `window?` | lets the window become smaller than a user could make it |
 //! | `window.set-zoom` | `window?`, `factor` | the web view's zoom, not remembered |
 //! | `window.set-theme` | `theme` (`light`, `dark`, null) | the theme of every window, as the system setting would |
+//! | `window.watch-requests` | `window?` | records what the document asks the web view to load (`requests.rs`) |
+//! | `window.requests` | `window?` | the addresses asked for since the last call |
 //! | `screen.work-areas` | | the work area of every display |
 //! | `dialogs.script` | `rules` | adds rules that answer native dialogs |
 //! | `ipc.failures` | | every request of the renderer that was answered with an error: channel and error |
@@ -400,6 +402,17 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
                 ThemeName::Dark => Theme::Dark,
             }));
             Ok(Value::Null)
+        }
+        "window.watch-requests" => {
+            let target: WindowTarget = parameters(params)?;
+            let (_, window) = window_of(shell, target.window.as_deref())?;
+            super::requests::watch(&window)?;
+            Ok(Value::Null)
+        }
+        "window.requests" => {
+            let target: WindowTarget = parameters(params)?;
+            let (entry, _) = window_of(shell, target.window.as_deref())?;
+            Ok(json!(super::requests::take(&entry.label)))
         }
         "screen.work-areas" => {
             parameters::<Nothing>(params)?;

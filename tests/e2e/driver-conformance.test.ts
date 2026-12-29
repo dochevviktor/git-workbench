@@ -642,9 +642,14 @@ test('the page: console, errors, pictures, size, reload', async () => {
     await page.emulateMedia({ colorScheme: 'light' });
     expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(false);
 
+    // Requests are reported from the moment something listens.
+    const requests: string[] = [];
+    page.on('request', (request) => requests.push(request.url()));
     await page.reload();
     await expect(page.locator('#root')).toBeAttached();
     await expect(root).toHaveCount(0);
+    expect(requests).toContain(await page.evaluate(() => location.href));
+    expect(requests.some((url) => url.endsWith('.js'))).toBe(true);
     expect(await page.evaluate(() => document.readyState)).toBe('complete');
   });
 });

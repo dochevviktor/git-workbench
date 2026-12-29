@@ -33,6 +33,7 @@ compile_error!(
     "the `e2e` feature is the end-to-end test control channel; it cannot be built in release mode or bundled"
 );
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -50,6 +51,7 @@ mod commands;
 mod doubles;
 mod focus;
 mod pointer;
+mod requests;
 pub use doubles::ClipboardAccess;
 pub mod gate;
 mod http;
@@ -113,6 +115,9 @@ pub(crate) struct Control {
     pub focus: Mutex<Vec<String>>,
     /// The requests of the renderer that were answered with an error: channel and error.
     pub failures: Mutex<Vec<serde_json::Value>>,
+    /// The windows whose requests are recorded, and the requests not yet read: window and address.
+    pub watched: Mutex<HashSet<String>>,
+    pub requests: Mutex<Vec<(String, String)>>,
 }
 
 impl Control {
@@ -125,6 +130,8 @@ impl Control {
             keys: Arc::new(key.map_or_else(MemoryKeyProvider::new, MemoryKeyProvider::with_key)),
             focus: Mutex::new(Vec::new()),
             failures: Mutex::new(Vec::new()),
+            watched: Mutex::new(HashSet::new()),
+            requests: Mutex::new(Vec::new()),
         }
     }
 }
