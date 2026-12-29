@@ -1025,17 +1025,30 @@ async fn an_application_that_stops_while_saving_finds_the_work_again() {
 }
 
 #[tokio::test]
-async fn a_failed_operation_leaves_the_copy_pending() {
+async fn a_failed_operation_leaves_the_copy_pending_only_after_it_changed_something() {
+    let missing: &[&str] = &["checkout", "--quiet", "missing"];
     let repository = base().await;
     repository.write("base.txt", "edit\n");
     let bench = Bench::new(&repository);
+    let error = bench.around(Policy::Stash, "work", &[missing]).await.unwrap_err();
+    assert!(error.is_git_command());
+    assert!(!bench.state().await.copies[0].pending);
+    assert_eq!(status(&repository).await, " M base.txt");
+    assert_eq!(repository.read("base.txt"), "edit\n");
+
+    let moving: &[&str] = &["commit", "--quiet", "--allow-empty", "-m", "moved"];
     let error = bench
-        .around(Policy::Stash, "work", &[&["checkout", "--quiet", "missing"]])
+        .around(Policy::Stash, "work", &[moving, missing])
         .await
         .unwrap_err();
-    assert!(error.is_git_command());
+    let (cause, kept) = ChangesKeptInRecovery::cause(&error);
+    assert!(kept && cause.is_git_command());
+    assert_eq!(
+        ChangesKeptInRecovery::explain(error, "The work").to_string(),
+        "The work did not complete. Saved changes are available in Recovery."
+    );
     let state = bench.state().await;
-    assert!(state.copies[0].pending);
+    assert!(state.copies.iter().any(|copy| copy.pending));
     assert_eq!(status(&repository).await, "");
     // The next operation must not pile a second copy on the unhandled one.
     repository.write("unrelated.txt", "more\n");
@@ -1791,11 +1804,12 @@ async fn reapplies_the_saved_state_once_a_conflicting_merge_or_rebase_is_left() 
             let before = repository.head().await;
             repository.write("saved.txt", "saved\n");
             repository.git(&["add", "--", "saved.txt"]).await;
-            assert!(bench
+            let error = bench
                 .around(Policy::Stash, "Pull", &[&[command, "feature"]])
                 .await
-                .unwrap_err()
-                .is_git_command());
+                .unwrap_err();
+            let (cause, kept) = ChangesKeptInRecovery::cause(&error);
+            assert!(kept && cause.is_git_command());
             let state = bench.state().await;
             assert_eq!(state.pending_operation.unwrap().as_str(), command);
             assert!(!repository.path.join("saved.txt").exists());

@@ -846,6 +846,41 @@ async fn a_conflicted_pull_stops_in_recovery_with_the_saved_changes_kept() {
     }
 }
 
+/// Nothing happened, so the changes are in the files again, staged as they were.
+#[tokio::test]
+async fn a_pull_from_a_remote_out_of_reach_gives_the_saved_changes_back() {
+    let site = Site::published().await;
+    let local = &site.fixture.local;
+    let gone = local.sibling("gone");
+    site.git(&["remote", "set-url", "origin", text(&gone)]).await;
+    let before = site.git(&["rev-parse", "HEAD"]).await;
+    local.write("saved.txt", "saved\n");
+    site.git(&["add", "--", "saved.txt"]).await;
+    local.write("new.txt", "new\n");
+    let pulled = site
+        .network(json!({
+            "kind": "pull",
+            "remote": "origin",
+            "branch": "main",
+            "into": "refs/heads/main",
+            "expectedHead": before,
+            "rebase": false,
+            "autostash": true,
+            "changesSnapshot": site.changes_snapshot().await,
+            "prune": false,
+        }))
+        .await;
+    assert_eq!(pulled.status, OperationStatus::Failed, "{pulled:?}");
+    assert!(!pulled.message.contains("Recovery"), "{}", pulled.message);
+    assert!(pulled.output.contains("gone"), "{}", pulled.output);
+    assert_eq!(site.git(&["rev-parse", "HEAD"]).await, before);
+    assert_eq!(site.git(&["status", "--porcelain"]).await, "A  saved.txt\n?? new.txt");
+    assert_eq!(site.git(&["stash", "list"]).await, "");
+    let recovery = site.recovery().await;
+    assert_eq!(recovery.pending_operation, None);
+    assert!(!recovery.copies[0].pending);
+}
+
 #[tokio::test]
 async fn refuses_fast_forward_when_the_target_is_checked_out_in_another_worktree() {
     let site = Site::published().await;

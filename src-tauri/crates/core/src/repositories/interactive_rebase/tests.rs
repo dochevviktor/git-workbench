@@ -1120,8 +1120,7 @@ async fn a_plan_the_editor_cannot_install_leaves_the_history_and_the_backup() {
             request(&plan, actions)
         };
         let outcome = f.start_with(&runner, &input).await.unwrap();
-        let saved = if autostash { SAVED } else { "" };
-        assert_stopped(&outcome, FailureReason::Other, &format!("{NOT_COMPLETED}{saved}"));
+        assert_stopped(&outcome, FailureReason::Other, NOT_COMPLETED);
         assert!(
             outcome
                 .output
@@ -1132,34 +1131,11 @@ async fn a_plan_the_editor_cannot_install_leaves_the_history_and_the_backup() {
         f.assert_untouched(&plan.head_commit).await;
         assert_eq!(f.backups().await, [plan.head_commit]);
         if autostash {
-            assert_eq!(f.repository.read("base.txt"), "base\n");
-            assert_eq!(f.git(&["show", "refs/stash:base.txt"]).await, "mine");
-            assert!(f.recovery().await.copies[0].pending);
-            f.act_copy(Action::Apply).await;
+            // Nothing happened, so the saved changes are back.
+            assert_eq!(f.status().await, " M base.txt");
             assert_eq!(f.repository.read("base.txt"), "mine\n");
+            assert!(!f.recovery().await.copies[0].pending);
         }
-    }
-}
-
-impl Fixture {
-    async fn act_copy(&self, action: Action) {
-        let state = self.recovery().await;
-        let (id, head) = (repository_id(), self.head().await);
-        let context = RecoveryContext {
-            id: &id,
-            cwd: &self.repository.path,
-            git_dir: &self.git_dir,
-            head: &head,
-        };
-        let request = RepositoryRecoveryRequest {
-            id: id.clone(),
-            snapshot: state.snapshot,
-            action,
-            copy_id: Some(state.copies[0].id.clone()),
-        };
-        recover(self.runner(), context, &request, &CancellationToken::new())
-            .await
-            .unwrap();
     }
 }
 
@@ -1221,14 +1197,22 @@ async fn saved_changes_are_mentioned_only_when_this_start_saved_some() {
     let outcome = f.start_with(&runner, &input).await.unwrap();
     assert_stopped(&outcome, FailureReason::Other, NOT_COMPLETED);
 
-    // This start saves a copy.
+    // This start saves a copy, and a file changes before it could be put back.
     f.repository.write("base.txt", "mine\n");
     let changed = f.plan(Some(&f.base)).await;
     let input = stashing(&changed, with_actions(&changed, &[("B", Drop)]));
-    let outcome = f.start_with(&runner, &input).await.unwrap();
+    let (fail, path) = (not_installed(&f), f.repository.path.join("base.txt"));
+    let edited = Interceptor::new(&f, move |args, options| {
+        if is_rebase(args) {
+            std::fs::write(&path, "formatted\n").unwrap();
+        }
+        fail(args, options)
+    });
+    let outcome = f.start_with(&edited, &input).await.unwrap();
     assert_stopped(&outcome, FailureReason::Other, &format!("{NOT_COMPLETED}{SAVED}"));
     let copies = f.recovery().await.copies;
     assert!(copies.len() == 1 && copies[0].pending);
+    f.git(&["checkout", "--quiet", "--", "base.txt"]).await;
 
     // That copy still waits, but the next start saves nothing of its own.
     let clean = f.plan(Some(&f.base)).await;

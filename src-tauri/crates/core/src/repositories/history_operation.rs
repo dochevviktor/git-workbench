@@ -33,8 +33,8 @@ use super::integration_preview::{
 use super::network::display_output;
 use super::pending_operation::{detect_pending_operation, RepositoryCommitPendingOperation};
 use super::recovery::{
-    preview_local_changes, read_recovery, save_discard_recovery, with_local_changes, LocalChangesInput,
-    RecoveryContext, RepositoryLocalChangesPolicy, RepositoryLocalChangesPreview,
+    preview_local_changes, read_recovery, save_discard_recovery, with_local_changes, ChangesKeptInRecovery,
+    LocalChangesInput, RecoveryContext, RepositoryLocalChangesPolicy, RepositoryLocalChangesPreview,
 };
 use super::reference::{read_reference_context, ReferenceContextInput, ReferencePurpose, RepositoryReferenceContext};
 use super::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChanges};
@@ -700,6 +700,10 @@ pub async fn run_history_operation(runner: &dyn GitRun, input: &HistoryOperation
         (Ok(outcome), _) if has_changes && !(outcome.succeeded && pick.commit_changes) => {
             Ok(with_saved_changes_note(runner, context, outcome).await)
         }
+        (Err(error), None) => Err(ChangesKeptInRecovery::explain(
+            error,
+            &format!("The {}", pick.command.pending().as_str()),
+        )),
         (result, _) => result,
     }
 }

@@ -27,8 +27,8 @@ use super::network::display_output;
 use super::pending_operation::{detect_pending_operation, is_javascript_whitespace, RepositoryCommitPendingOperation};
 use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
 use super::recovery::{
-    preview_local_changes, read_recovery, with_local_changes, LocalChangesInput, RecoveryContext,
-    RepositoryLocalChangesPolicy, RepositoryLocalChangesPreview,
+    preview_local_changes, read_recovery, with_local_changes, ChangesKeptInRecovery, LocalChangesInput,
+    RecoveryContext, RepositoryLocalChangesPolicy, RepositoryLocalChangesPreview,
 };
 use crate::clock::now_iso;
 use crate::dto::{FailureReason, HeadState, RepositoryHead};
@@ -350,8 +350,8 @@ impl From<StaleInteractiveRebasePlanError> for Error {
     }
 }
 
-/// Carries an unfinished rebase through [`with_local_changes`], which keeps the saved changes for
-/// Recovery only when its work fails.
+/// Carries an unfinished rebase through [`with_local_changes`] as an error, which puts the saved
+/// changes back if nothing happened and otherwise keeps them for Recovery.
 #[derive(Debug, thiserror::Error)]
 #[error("{}", .0.message)]
 struct UnfinishedRebase(OperationOutcome);
@@ -1013,7 +1013,7 @@ async fn carry_out(
                 .max_output_bytes(REBASE_OUTPUT_LIMIT)
                 .cancel(Some(handle.cancel.clone()))
                 .env("GIT_SEQUENCE_EDITOR", &artifacts.sequence_editor);
-            let mut outcome = match runner.run(&args, options).await {
+            let outcome = match runner.run(&args, options).await {
                 Ok(result) => {
                     let output = display_output(&result.stdout, &result.stderr);
                     rebase_outcome(runner, context, output, true).await?
@@ -1023,9 +1023,6 @@ async fn carry_out(
             if outcome.succeeded {
                 let _ = completed.set(outcome.clone());
             } else if saved {
-                outcome
-                    .message
-                    .push_str(" The saved changes are available in Recovery.");
                 return Err(Error::other(UnfinishedRebase(outcome)));
             }
             Ok(outcome)
@@ -1038,10 +1035,19 @@ async fn carry_out(
         // Git finished, so what failed is the return of the saved changes. The branch is rewritten
         // and must not read as if it were not.
         (Err(error), Some(outcome)) => changes_not_reapplied(outcome, &error),
-        (Err(error), None) => match error.downcast_ref::<UnfinishedRebase>() {
-            Some(UnfinishedRebase(outcome)) => outcome.clone(),
-            None => return Err(error),
-        },
+        (Err(error), None) => {
+            let (cause, kept) = ChangesKeptInRecovery::cause(&error);
+            let Some(UnfinishedRebase(outcome)) = cause.downcast_ref() else {
+                return Err(ChangesKeptInRecovery::explain(error, "The rebase"));
+            };
+            let mut outcome = outcome.clone();
+            if kept {
+                outcome
+                    .message
+                    .push_str(" The saved changes are available in Recovery.");
+            }
+            outcome
+        }
     };
     // A stash application that waits for the user does not need the files of the rebase.
     if outcome.succeeded

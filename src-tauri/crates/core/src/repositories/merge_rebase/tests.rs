@@ -1378,7 +1378,7 @@ mod hooks {
     }
 
     #[tokio::test]
-    async fn a_stopped_merge_leaves_saved_changes_in_recovery() {
+    async fn a_stopped_merge_gives_the_saved_changes_back() {
         for (mode, hook_name) in MERGES {
             let bench = Bench::divergent().await;
             edit(&bench.repository, "base.txt").await;
@@ -1387,19 +1387,11 @@ mod hooks {
             assert_failed(
                 Ok(outcome),
                 FailureReason::Cancelled,
-                &format!("The merge was cancelled. {ROLLED_BACK} The saved changes are available in Recovery."),
+                &format!("The merge was cancelled. {ROLLED_BACK}"),
             );
-            let state = bench.state().await;
-            assert_eq!((&state.head, &state.branches), (&before.head, &before.branches));
-            assert_eq!((state.status.as_str(), state.pending), ("", None));
-            let copies = bench.worktree().recovery().await.copies;
-            assert!(copies[0].pending);
-            assert_eq!(copies[0].commit_id.as_deref(), Some(state.stashes.as_str()));
-            bench
-                .repository
-                .git(&["stash", "apply", "--quiet", "--index", &state.stashes])
-                .await;
+            assert_eq!(bench.state().await, before);
             assert_edited(&bench.repository, "base.txt").await;
+            assert!(!bench.worktree().recovery().await.copies[0].pending);
         }
     }
 
@@ -1672,10 +1664,23 @@ mod hooks {
     }
 
     #[tokio::test]
-    async fn a_failing_hook_with_saved_changes_leaves_them_in_recovery() {
+    async fn a_failing_hook_gives_the_saved_changes_back() {
         let bench = Bench::divergent().await;
         edit(&bench.repository, "base.txt").await;
+        let before = bench.state().await;
         hook(&bench.repository, "pre-rebase", "exit 1");
+        assert_failed(bench.run(stashing(rebase())).await, FailureReason::Other, FAILED);
+        assert_eq!(bench.state().await, before);
+        assert_edited(&bench.repository, "base.txt").await;
+        assert!(!bench.worktree().recovery().await.copies[0].pending);
+    }
+
+    /// Something else changed a file meanwhile, so the changes are not put on top of that.
+    #[tokio::test]
+    async fn a_failing_hook_that_changed_a_file_leaves_the_saved_changes_in_recovery() {
+        let bench = Bench::divergent().await;
+        edit(&bench.repository, "base.txt").await;
+        hook(&bench.repository, "pre-rebase", "echo formatted > base.txt\nexit 1");
         assert_failed(
             bench.run(stashing(rebase())).await,
             FailureReason::Other,
@@ -1684,8 +1689,9 @@ mod hooks {
         let state = bench.state().await;
         assert_eq!(
             (&state.head, state.status.as_str(), state.pending),
-            (&bench.before, "", None)
+            (&bench.before, " M base.txt", None)
         );
+        assert_eq!(bench.repository.read("base.txt"), "formatted\n");
         assert!(bench.worktree().recovery().await.copies[0].pending);
     }
 

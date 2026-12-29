@@ -278,10 +278,33 @@ pub enum CheckoutRecoveryOutcome {
     NotReapplied(String),
 }
 
-/// The failure of a checkout whose saved changes were not put back: something had changed by then.
+/// The failure of work whose saved changes were not put back: something had changed by then.
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
-pub struct ChangesKeptInRecovery(pub Error);
+pub struct ChangesKeptInRecovery(Error);
+
+impl ChangesKeptInRecovery {
+    /// Why the work failed, and whether its saved changes are still in Recovery.
+    pub fn cause(error: &Error) -> (&Error, bool) {
+        match error.downcast_ref::<Self>() {
+            Some(Self(cause)) => (cause, true),
+            None => (error, false),
+        }
+    }
+
+    /// `error` as the user reads it: when the saved changes are still in Recovery it says so. `what`
+    /// is the work, as in "The pull".
+    pub fn explain(error: Error, what: &str) -> Error {
+        let (cause, true) = Self::cause(&error) else {
+            return error;
+        };
+        let message = cause.as_expected().map_or_else(
+            || format!("{what} did not complete."),
+            |expected| expected.message.clone(),
+        );
+        Error::operation_failed(format!("{message} Saved changes are available in Recovery."))
+    }
+}
 
 /// Turns the result of a checkout into one that tells the user about the unfinished
 /// reapplication. Giving one to [`with_local_changes`] marks the work as a checkout.
@@ -705,8 +728,9 @@ async fn refuse_unsaved_hidden_edits(runner: &dyn GitRun, cwd: &Path) -> Result<
 /// `Stash` they are applied again afterwards, unless the work paused in an operation or left
 /// changes of its own: then the copy stays pending for Recovery. With `Discard` the copy is only
 /// kept. A cancellation that arrives while the changes are saved puts them back; one that arrives
-/// after `work` has completed stops nothing. When `work` fails, the copy stays pending and that
-/// error is returned.
+/// after `work` has completed stops nothing. When `work` fails, its error is returned and the changes
+/// are put back, unless the branch moved, an operation is unfinished or a file changed: then the copy
+/// stays pending and the error is a [`ChangesKeptInRecovery`].
 ///
 /// `checkout_recovery` marks the work as a checkout. Conflicts, or a staged state that could not
 /// be restored, then become part of the result instead of an error; the stash application stays
@@ -773,6 +797,8 @@ where
         pending: true,
     };
     let previous = newest_stash(runner, context.cwd).await?;
+    // The session's position can be older than a commit made outside the application.
+    let head = read_head(runner, context.cwd).await?;
     copies.push(saved.clone());
     save(context, &copies).await?;
     // Do not interrupt the saving step. Cancellation after it leaves a named, recoverable stash.
@@ -817,7 +843,7 @@ where
     save(context, &copies).await?;
     if let Err(cancelled) = check_cancelled(cancel) {
         // Nothing has begun, so the changes go back to where they were.
-        return Err(if put_back(runner, context, &saved, &commit_id).await {
+        return Err(if put_back(runner, context, &saved, &commit_id, &head).await {
             cancelled
         } else {
             Error::operation_failed(
@@ -828,9 +854,7 @@ where
     }
     let result = match work().await {
         Ok(result) => result,
-        Err(error) if checkout_recovery.is_none() || put_back(runner, context, &saved, &commit_id).await => {
-            return Err(error)
-        }
+        Err(error) if put_back(runner, context, &saved, &commit_id, &head).await => return Err(error),
         Err(error) => return Err(Error::other(ChangesKeptInRecovery(error))),
     };
     if policy == RepositoryLocalChangesPolicy::Discard {
@@ -882,10 +906,9 @@ async fn put_back(
     context: RecoveryContext<'_>,
     saved: &RepositoryRecoveryCopy,
     commit_id: &str,
+    before: &RepositoryHead,
 ) -> bool {
-    let unmoved = read_head(runner, context.cwd)
-        .await
-        .is_ok_and(|head| head == *context.head);
+    let unmoved = read_head(runner, context.cwd).await.is_ok_and(|head| head == *before);
     let back = unmoved
         && accepts_saved_changes(runner, context).await.unwrap_or(false)
         && reapply(runner, context, saved, false).await.is_ok();

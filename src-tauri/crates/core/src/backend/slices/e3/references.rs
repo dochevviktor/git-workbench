@@ -220,17 +220,14 @@ struct NotCheckedOut(RepositoryReferenceActionResult);
 /// The result of a checkout that was refused or stopped after the local changes had been saved: they
 /// are back, or the message says where they are.
 fn not_checked_out(error: Error) -> Result<RepositoryReferenceActionResult> {
-    let kept = error.downcast_ref::<ChangesKeptInRecovery>();
-    let cause = kept.map_or(&error, |kept| &kept.0);
-    match (cause.downcast_ref::<NotCheckedOut>(), kept) {
-        (Some(NotCheckedOut(result)), None) => Ok(result.clone()),
-        (None, None) => Err(error),
-        (refused, Some(_)) => {
-            let message = refused.map_or("The checkout did not complete.", |refused| refused.0.message());
-            Err(Error::operation_failed(format!(
-                "{message} Saved changes are available in Recovery."
-            )))
-        }
+    let (cause, kept) = ChangesKeptInRecovery::cause(&error);
+    match cause.downcast_ref::<NotCheckedOut>() {
+        Some(NotCheckedOut(result)) if kept => Err(Error::operation_failed(format!(
+            "{} Saved changes are available in Recovery.",
+            result.message()
+        ))),
+        Some(NotCheckedOut(result)) => Ok(result.clone()),
+        None => Err(ChangesKeptInRecovery::explain(error, "The checkout")),
     }
 }
 

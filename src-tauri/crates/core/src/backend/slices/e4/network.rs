@@ -25,7 +25,7 @@ use crate::repositories::network::{
     RepositoryNetworkRequestEnvelope,
 };
 use crate::repositories::recovery::{
-    read_recovery, with_local_changes, CheckoutRecovery, LocalChangesInput, RecoveryContext,
+    read_recovery, with_local_changes, ChangesKeptInRecovery, CheckoutRecovery, LocalChangesInput, RecoveryContext,
     RepositoryLocalChangesPolicy,
 };
 use crate::repositories::reference::{
@@ -132,6 +132,12 @@ pub(super) async fn start(
     };
     backend.start_operation(descriptor, move |handle| job.run(handle))
 }
+
+/// Carries a pull that did not complete through [`with_local_changes`] as an error, which puts the
+/// saved changes back if nothing happened and otherwise keeps them for Recovery.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.message)]
+struct PullStopped(OperationOutcome);
 
 /// One accepted network operation.
 struct Job {
@@ -419,14 +425,11 @@ impl Job {
             let git_dir = current.git_dir();
             let result = run_pull(runner.as_ref(), &self.plan, cwd, git_dir, handle, self.authentication).await?;
             if autostash && !result.succeeded {
-                return Err(Error::operation_failed(format!(
-                    "{} Saved changes are available in Recovery.",
-                    result.message
-                )));
+                return Err(Error::other(PullStopped(result)));
             }
             Ok(result)
         };
-        with_local_changes(
+        let result = with_local_changes(
             runner.as_ref(),
             RecoveryContext {
                 id,
@@ -447,7 +450,18 @@ impl Job {
             work,
             None::<CheckoutRecovery<'_, OperationOutcome>>,
         )
-        .await
+        .await;
+        result.or_else(|error| {
+            let (cause, kept) = ChangesKeptInRecovery::cause(&error);
+            let Some(PullStopped(outcome)) = cause.downcast_ref() else {
+                return Err(ChangesKeptInRecovery::explain(error, "The pull"));
+            };
+            let mut outcome = outcome.clone();
+            if kept {
+                outcome.message.push_str(" Saved changes are available in Recovery.");
+            }
+            Ok(outcome)
+        })
     }
 }
 

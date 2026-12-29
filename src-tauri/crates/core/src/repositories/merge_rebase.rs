@@ -32,7 +32,7 @@ use crate::repositories::integration_preview::{
 use crate::repositories::network::display_output;
 use crate::repositories::pending_operation::{detect_pending_operation, RepositoryCommitPendingOperation};
 use crate::repositories::recovery::{
-    with_local_changes, LocalChangesInput, RecoveryContext, RepositoryLocalChangesPolicy,
+    with_local_changes, ChangesKeptInRecovery, LocalChangesInput, RecoveryContext, RepositoryLocalChangesPolicy,
 };
 use crate::repositories::reference::{
     read_reference_context, ReferenceContextInput, ReferencePurpose, RepositoryReferenceContext,
@@ -272,8 +272,8 @@ impl From<MergeRebaseRequestError> for Error {
     }
 }
 
-/// Carries a failed outcome out of [`with_local_changes`] as an error, which is what keeps the
-/// saved copy pending for Recovery instead of applying it over an unfinished operation.
+/// Carries a failed outcome out of [`with_local_changes`] as an error, which puts the saved changes
+/// back if nothing happened and otherwise keeps them for Recovery.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 struct MergeRebaseStopped {
@@ -388,7 +388,7 @@ pub async fn run_merge_rebase(
             let outcome = run_plan(runner, input, action, &plan, handle).await?;
             if action.autostash() && has_changes && !outcome.succeeded {
                 return Err(Error::other(MergeRebaseStopped {
-                    message: format!("{} The saved changes are available in Recovery.", outcome.message),
+                    message: outcome.message,
                     output: outcome.output,
                     reason: outcome.failure_reason.unwrap_or(FailureReason::Other),
                 }));
@@ -405,12 +405,23 @@ pub async fn run_merge_rebase(
         Ok(outcome) => return Ok(outcome),
         Err(error) => error,
     };
-    if let Some(stopped) = error.downcast_ref::<MergeRebaseStopped>() {
-        return Ok(OperationOutcome::failed(&stopped.message, &stopped.output).reason(stopped.reason));
+    let (cause, kept) = ChangesKeptInRecovery::cause(&error);
+    if let Some(stopped) = cause.downcast_ref::<MergeRebaseStopped>() {
+        let mut message = stopped.message.clone();
+        if kept {
+            message.push_str(" The saved changes are available in Recovery.");
+        }
+        return Ok(OperationOutcome::failed(message, &stopped.output).reason(stopped.reason));
     }
     match completed.into_inner() {
         Some(done) => Ok(not_reapplied(done, &error)),
-        None => Err(error),
+        None => {
+            let what = match action.kind() {
+                MergeRebaseKind::Merge => "The merge",
+                MergeRebaseKind::Rebase => "The rebase",
+            };
+            Err(ChangesKeptInRecovery::explain(error, what))
+        }
     }
 }
 
