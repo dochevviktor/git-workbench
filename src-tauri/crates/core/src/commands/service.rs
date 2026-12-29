@@ -855,7 +855,8 @@ struct Followed {
 
 /// Runs a program as the leader of its own process group until it ends or is stopped: when the
 /// operation is cancelled, after `timeout`, or for what it prints, as `output` says. Its output
-/// reaches the operation while it runs.
+/// reaches the operation while it runs. What the program left running in its process group when it
+/// ended on its own is ended with it if `end_group_after_exit` says so.
 async fn follow(
     invocation: ProgramInvocation,
     cwd: &str,
@@ -863,6 +864,7 @@ async fn follow(
     handle: &OperationHandle,
     timeout: Duration,
     output: CombinedLimit,
+    end_group_after_exit: bool,
 ) -> Followed {
     let printed = Arc::new(Mutex::new(String::new()));
     let on_output: ChunkCallback = {
@@ -890,7 +892,7 @@ async fn follow(
         grace: COMMAND_GRACE,
         combined_limit: Some(output),
         read_while_stopping: true,
-        end_group_after_exit: true,
+        end_group_after_exit,
         drop_incomplete_text: true,
     })
     .await;
@@ -924,6 +926,10 @@ pub struct InteractiveRun {
 /// It is started like a custom command, but it has no time limit and is not stopped for what it
 /// prints: the first 64 KiB are kept and the rest is read and thrown away. Only cancelling the
 /// operation, closing its window or ending the application stops it, with its whole process tree.
+///
+/// A program can end and leave the person a window: it handed its files to one that was open, or went
+/// on in the background. What it left running is not touched, and when that still holds the output
+/// of the program, the run goes on until it lets go of it.
 pub async fn run_interactive_program(
     executable: &str,
     args: &[String],
@@ -952,6 +958,7 @@ pub async fn run_interactive_program(
         // Longer than any session: the timer ends centuries from now.
         Duration::MAX,
         CombinedLimit::Discard(OUTPUT_LIMIT),
+        false,
     )
     .await;
     let output_cut = run.ended.as_ref().is_ok_and(|program| program.output_cut);
@@ -1076,6 +1083,7 @@ where
         handle,
         timeout,
         CombinedLimit::Stop(OUTPUT_LIMIT),
+        true,
     )
     .await;
     Ok(match ended {

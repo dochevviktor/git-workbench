@@ -64,7 +64,7 @@ pub(super) fn start_tool(
         work.authorized(cached.mutation_key(), || async { Ok(()) }).await?;
         let session = work.session(owner_id, cached.id()).await?;
         let services = work.extension::<Services>();
-        services.tools.run(&session.summary, &request, &handle).await
+        services.tools.run(owner_id, &session.summary, &request, &handle).await
     })
 }
 

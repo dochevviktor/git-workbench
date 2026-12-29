@@ -264,7 +264,7 @@ impl Fixture {
                     command: String::new(),
                 },
                 move |handle| async move {
-                    let result = service.run(&summary, &request, &handle).await;
+                    let result = service.run(1, &summary, &request, &handle).await;
                     let reported = match &result {
                         Ok(outcome) => Ok(outcome.clone()),
                         Err(error) => Err(match error.as_expected() {
@@ -372,13 +372,16 @@ async fn hands_off_exact_historical_versions_and_byte_preserving_binary_copies_w
     assert_eq!(decode_hex(&parts[1]), b"base\r\n");
     assert_eq!(decode_hex(&parts[3]), b"middle\r\n");
     for (side, path) in [("REMOTE", &parts[0]), ("LOCAL", &parts[2])] {
-        // Each side is a file of its own, named like the repository's file, in a private directory
-        // that is gone when the tool has ended.
+        // Each side is a file of its own, named like the repository's file, in a private directory.
+        // It stays after the tool has ended, which may have handed it to an open window.
         assert!(path.contains("git-workbench-tool-"), "{path}");
         assert!(path.ends_with(&format!("/{side}/{HOSTILE_NAME}")), "{path}");
         assert!(Path::new(path).is_absolute());
-        assert!(!Path::new(path).exists());
+        assert!(Path::new(path).exists());
     }
+    f.service.dispose_owner(1);
+    f.service.settled().await;
+    assert!(!Path::new(&parts[0]).exists() && !Path::new(&parts[2]).exists());
     assert_eq!(f.repository.read(&f.path), "latest\r\n");
     assert_eq!(f.repository.git(&["show-ref"]).await, before);
     assert_eq!(f.repository.git(&["write-tree"]).await, index);
@@ -639,12 +642,15 @@ async fn a_merge_tool_is_shown_every_side_and_what_it_saved_decides_the_result()
         ("MERGED", &parts[6]),
     ] {
         assert!(path.ends_with(&format!("/{key}/conflict.txt")), "{path}");
-        assert!(!Path::new(path).exists());
     }
     // The tool saved nothing: the file with its conflict markers is never offered as a merge.
     let nothing_saved = "The tool closed without saving a merge. The conflicted file is unchanged.";
     assert_eq!(sides.record.status, OperationStatus::Failed);
-    assert_eq!(sides.record.message, nothing_saved);
+    let handed_over = format!(
+        "{nothing_saved} It closed at once: if it handed the file to a window that was already open, add the option \
+         that makes it wait (often --wait) to its arguments in External Tools and launch it again."
+    );
+    assert_eq!(sides.record.message, handed_over);
     assert_eq!(sides.record.result, None);
 
     let merge = |script: &str| tool(ExternalToolKind::Merge, script, &["$MERGED"]);
@@ -676,11 +682,7 @@ async fn a_merge_tool_is_shown_every_side_and_what_it_saved_decides_the_result()
             format!("{nothing_saved} The tool exited with status 1."),
         ),
         // Writing the same bytes again is not a merge either.
-        (
-            "cp \"$1\" \"$1.new\"; mv \"$1.new\" \"$1\"",
-            None,
-            nothing_saved.to_owned(),
-        ),
+        ("cp \"$1\" \"$1.new\"; mv \"$1.new\" \"$1\"", None, handed_over.clone()),
         (
             "rm \"$1\"",
             None,
@@ -877,7 +879,60 @@ async fn a_folder_that_may_not_be_written_neither_fails_the_run_nor_stays_behind
     assert_eq!(run.record.status, OperationStatus::Succeeded, "{}", run.record.message);
     assert_eq!(run.record.result.as_ref().unwrap().value["content"], "merged\n");
     let folder = Path::new(run.output());
-    assert!(folder.is_absolute() && !folder.exists(), "{folder:?}");
+    assert!(folder.is_absolute() && folder.exists(), "{folder:?}");
+    f.service.dispose();
+    f.service.settled().await;
+    assert!(!folder.exists());
+}
+
+/// Like `code` without `--wait`: the program ends at once and another process shows the file.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tool_that_hands_its_files_over_leaves_them_to_whoever_shows_them() {
+    let f = Fixture::new("conflict.txt").await;
+    let (go, seen) = (f.beside("go"), f.beside("seen"));
+    // The process stays in the group of the tool, as one that a script started in the background does.
+    let detached = "(while [ ! -e \"$2\" ]; do sleep 0.05; done; cat \"$1\" > \"$3.new\"; mv \"$3.new\" \"$3\"; \
+                    echo later > \"$1\") </dev/null >/dev/null 2>&1 &";
+    let run = f
+        .execute(
+            tool(
+                ExternalToolKind::Editor,
+                detached,
+                &["$LOCAL", &text(&go), &text(&seen)],
+            ),
+            revision(&f.path, &f.middle),
+        )
+        .await;
+    assert_eq!(run.record.message, "Command completed.");
+    std::fs::write(&go, "").unwrap();
+    assert_eq!(eventually(|| std::fs::read_to_string(&seen).ok()).await, "middle\r\n");
+
+    std::fs::remove_file(&go).unwrap();
+    std::fs::remove_file(&seen).unwrap();
+    let state = f.conflict().await;
+    let merge = f
+        .execute(
+            tool(
+                ExternalToolKind::Merge,
+                detached,
+                &["$MERGED", &text(&go), &text(&seen)],
+            ),
+            ExternalTarget::Conflict {
+                path: f.path.clone(),
+                snapshot: state.snapshot.clone(),
+            },
+        )
+        .await;
+    assert_eq!(merge.record.status, OperationStatus::Failed);
+    assert!(
+        merge.record.message.contains("add the option that makes it wait"),
+        "{}",
+        merge.record.message
+    );
+    std::fs::write(&go, "").unwrap();
+    let shown = eventually(|| std::fs::read_to_string(&seen).ok()).await;
+    assert_eq!(shown, state.selected.unwrap().result.content);
 }
 
 /// The time limit of a custom command is five minutes; a person takes as long as they need.

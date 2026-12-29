@@ -2,10 +2,12 @@
 //! sides of a change or a conflict.
 //!
 //! The tool never works on Git's own data. Versions that only exist in the object database, and
-//! the sides of a conflict, are written to a temporary directory of their own, which is removed
-//! when the run has ended, however it ended. An editor on a working file is the one exception: it
-//! is given the file itself. A merge tool works on a copy of the conflicted file; what it leaves
-//! there is returned as a draft for review, and nothing is written to the working tree or staged.
+//! the sides of a conflict, are written to a temporary directory of their own. It is removed when
+//! the run was cancelled or never started a tool, and otherwise kept until the window closes,
+//! because a tool can end while a window it handed its files to still shows them. An editor on a
+//! working file is the one exception: it is given the file itself. A merge tool works on a copy of
+//! the conflicted file; what it leaves there is returned as a draft for review, and nothing is
+//! written to the working tree or staged.
 //!
 //! The tool is a saved definition named by ID and revision, never a program taken from the
 //! request. It runs without a shell, in the repository, as the operation of the caller: its output
@@ -14,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +26,7 @@ use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions, SharedRunner};
 use crate::git_args;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, Validate, Validation};
+use crate::ipc::OwnerId;
 use crate::operations::{OperationHandle, OperationOutcome};
 use crate::repositories::conflict::text::has_conflict_markers;
 use crate::repositories::conflict::{
@@ -38,7 +42,7 @@ use crate::stores::external_tools::{
     expand_tool_arguments, ExternalTool, ExternalToolKind, ExternalToolSelection, ExternalToolStore,
 };
 use crate::stores::support::{basename, is_text};
-use crate::tools::files::remove_tree;
+use crate::tools::files::{RunDirectory, ToolFiles};
 
 /// The largest blob or working file a tool is given, and the output limit of the Git reads.
 const LIMIT: u64 = 8 * 1024 * 1024;
@@ -47,9 +51,15 @@ const MERGE_OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
 const GIT_TIMEOUT_MS: u64 = 10_000;
 const LINE_LIMIT: u32 = 10_000_000;
 
+/// A person does not merge a file in less time than this. A merge tool that closed sooner, with a
+/// status that means success and without saving, most likely never waited for one.
+const MOMENT: Duration = Duration::from_secs(5);
+
 const OUTPUT_CUT: &str = " Only the first 64 KiB of its output are kept.";
 const MERGE_READY: &str = "Merge output is ready for review. Nothing has been written or staged.";
 const MERGE_NOT_SAVED: &str = "The tool closed without saving a merge. The conflicted file is unchanged.";
+const MERGE_HANDED_OVER: &str = " It closed at once: if it handed the file to a window that was already open, add the option \
+                                 that makes it wait (often --wait) to its arguments in External Tools and launch it again.";
 const MERGE_DELETED: &str = "The tool deleted its output file, so there is no merge to review.";
 const MERGE_REPLACED: &str =
     "The tool put a link or a folder in the place of its output file, so there is no merge to review.";
@@ -250,9 +260,11 @@ fn regular_tree_entry(listing: &str) -> Option<(&str, &str, &str)> {
     .then_some((mode, object_id, path))
 }
 
-/// The temporary directory of one run and the values its files give the tool's arguments.
+/// The files of one run and the values they give the tool's arguments.
 struct Materialized<'a> {
-    directory: &'a Path,
+    files: &'a ToolFiles,
+    /// The directory of the run, once a file was written.
+    directory: Option<RunDirectory>,
     /// The name every copy gets inside the folder of its side.
     name: &'a str,
     values: Vec<(&'static str, String)>,
@@ -262,7 +274,11 @@ impl Materialized<'_> {
     /// Writes one side as `<directory>/<key>/<name>`, readable and writable by the user only.
     async fn write(&mut self, key: &'static str, bytes: &[u8]) -> Result<PathBuf> {
         use tokio::io::AsyncWriteExt;
-        let folder = self.directory.join(key);
+        let directory = match &mut self.directory {
+            Some(directory) => directory,
+            None => self.directory.insert(self.files.directory()?),
+        };
+        let folder = directory.path().join(key);
         tokio::fs::create_dir(&folder).await?;
         let file = folder.join(self.name);
         let mut options = tokio::fs::OpenOptions::new();
@@ -288,11 +304,37 @@ impl Materialized<'_> {
 pub struct ExternalToolService {
     store: Arc<ExternalToolStore>,
     git: SharedRunner,
+    files: Arc<ToolFiles>,
 }
 
 impl ExternalToolService {
     pub fn new(store: Arc<ExternalToolStore>, git: SharedRunner) -> Self {
-        Self { store, git }
+        Self {
+            store,
+            git,
+            files: ToolFiles::new(std::env::temp_dir()),
+        }
+    }
+
+    /// Removes the files of tools whose application was killed. Call it at the start.
+    pub fn remove_abandoned_files(&self) {
+        self.files.remove_abandoned();
+    }
+
+    /// Removes the files kept for a window that is gone.
+    pub fn dispose_owner(&self, owner: OwnerId) {
+        self.files.release_owner(owner);
+    }
+
+    /// Removes every kept file and keeps none from now on.
+    pub fn dispose(&self) {
+        self.files.close();
+    }
+
+    /// Completes when the removals that were started have ended.
+    pub fn settled(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let files = Arc::clone(&self.files);
+        async move { files.settled().await }
     }
 
     /// The saved tools, for the list, save and remove requests.
@@ -300,7 +342,7 @@ impl ExternalToolService {
         &self.store
     }
 
-    /// Runs the selected tool on the target, to its end, as the operation behind `handle`.
+    /// Runs the selected tool on the target, to its end, as the operation of `owner` behind `handle`.
     ///
     /// Fails before anything is started when the tool's definition changed since the caller saw
     /// it, when the tool does not fit the target, when its program is missing, and when the
@@ -308,10 +350,12 @@ impl ExternalToolService {
     /// outcome that says how it ended. For a merge tool that saved a merge, the outcome carries it as
     /// an `external-merge` result, whatever the tool's exit status; nothing is written or staged here.
     ///
-    /// The temporary directory is removed before this returns, in every case. That something in it
-    /// cannot be removed changes nothing about how the run ended.
+    /// The temporary files of a tool that ran to its end stay until the window closes; those of any
+    /// other run are removed before this returns. That something cannot be removed changes nothing
+    /// about how the run ended.
     pub async fn run(
         &self,
+        owner: OwnerId,
         summary: &RepositorySummary,
         request: &ExternalToolRun,
         handle: &OperationHandle,
@@ -334,14 +378,35 @@ impl ExternalToolService {
                 "The configured tool is missing or not executable. Update External Tools settings.",
             ));
         }
-        // Only the user may enter the directory; dropping it removes it, should this run be
-        // dropped before it has removed the directory itself.
-        let directory = tempfile::Builder::new()
-            .prefix("git-workbench-tool-")
-            .tempdir_in(std::env::temp_dir())?;
-        let outcome = self.run_in(directory.path(), summary, tool, target, handle).await;
-        let directory = directory.keep();
-        let _ = tokio::task::spawn_blocking(move || remove_tree(&directory)).await;
+        let mut files = Materialized {
+            files: &self.files,
+            directory: None,
+            name: target.path().map(basename).unwrap_or("content"),
+            values: vec![("REPO", summary.path.clone()), ("LINE", target.line().to_string())],
+        };
+        let conflict = self.materialize(&mut files, summary, tool, target, handle).await?;
+        if handle.is_cancelled() {
+            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
+        }
+        let values: Vec<(&str, &str)> = files
+            .values
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
+        handle.set_command(&tool.name);
+        let started = Instant::now();
+        let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
+        if !matches!(run.end, InteractiveEnd::Exited(_)) {
+            return Ok(tool_outcome(run));
+        }
+        let outcome = match conflict {
+            Some(conflict) => merge_outcome(&conflict, run, started.elapsed()).await,
+            None => Ok(tool_outcome(run)),
+        };
+        if let Some(directory) = files.directory.take() {
+            self.files.keep(owner, directory).await;
+        }
         outcome
     }
 
@@ -381,37 +446,6 @@ impl ExternalToolService {
             .run(&git_args!["cat-file", "blob", id], options.clone())
             .await?
             .stdout)
-    }
-
-    async fn run_in(
-        &self,
-        directory: &Path,
-        summary: &RepositorySummary,
-        tool: &ExternalTool,
-        target: &ExternalTarget,
-        handle: &OperationHandle,
-    ) -> Result<OperationOutcome> {
-        let mut files = Materialized {
-            directory,
-            name: target.path().map(basename).unwrap_or("content"),
-            values: vec![("REPO", summary.path.clone()), ("LINE", target.line().to_string())],
-        };
-        let conflict = self.materialize(&mut files, summary, tool, target, handle).await?;
-        if handle.is_cancelled() {
-            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
-        }
-        let values: Vec<(&str, &str)> = files
-            .values
-            .iter()
-            .map(|(name, value)| (*name, value.as_str()))
-            .collect();
-        let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
-        handle.set_command(&tool.name);
-        let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
-        match conflict {
-            Some(conflict) if matches!(run.end, InteractiveEnd::Exited(_)) => merge_outcome(&conflict, run).await,
-            _ => Ok(tool_outcome(run)),
-        }
     }
 
     /// Writes what the tool is given and records it in `files`. For a merge tool, returns what its
@@ -682,7 +716,7 @@ async fn read_merge(output: &Path) -> std::result::Result<String, String> {
 /// What became of a merge whose tool has ended. What was saved decides, not the exit status: tools
 /// differ in what a status means, and a person who saved has merged. A file that is byte for byte
 /// what the tool was given was not merged, whatever the status says.
-async fn merge_outcome(conflict: &GivenConflict, run: InteractiveRun) -> Result<OperationOutcome> {
+async fn merge_outcome(conflict: &GivenConflict, run: InteractiveRun, took: Duration) -> Result<OperationOutcome> {
     let mut notes = String::new();
     if let InteractiveEnd::Exited(code) = run.end {
         if code != Some(0) {
@@ -694,6 +728,9 @@ async fn merge_outcome(conflict: &GivenConflict, run: InteractiveRun) -> Result<
     }
     let content = match read_merge(&conflict.output).await {
         Ok(content) if content == conflict.content => {
+            if run.end == InteractiveEnd::Exited(Some(0)) && took < MOMENT {
+                notes.insert_str(0, MERGE_HANDED_OVER);
+            }
             return Ok(OperationOutcome::failed(
                 format!("{MERGE_NOT_SAVED}{notes}"),
                 run.output,

@@ -66,6 +66,11 @@ impl Extension for Services {
     fn window_disposed(&self, owner_id: OwnerId) {
         self.ai.cancel(owner_id, None);
         self.commands.dispose_owner(owner_id);
+        self.tools.dispose_owner(owner_id);
+    }
+
+    fn main_window_opened(&self, _owner_id: OwnerId) {
+        self.tools.remove_abandoned_files();
     }
 
     /// The tokens of a window's previews lived in the document that is replaced.
@@ -76,11 +81,14 @@ impl Extension for Services {
 
     fn shutdown(&self) {
         self.ai.disable();
+        self.tools.dispose();
     }
 
     fn settled(&self) -> BoxFuture<'static, ()> {
-        let ai = Arc::clone(&self.ai);
-        Box::pin(async move { ai.settled().await })
+        let (ai, tools) = (Arc::clone(&self.ai), self.tools.settled());
+        Box::pin(async move {
+            tokio::join!(ai.settled(), tools);
+        })
     }
 }
 

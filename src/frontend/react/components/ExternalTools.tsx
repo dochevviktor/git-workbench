@@ -273,7 +273,7 @@ function Settings({
             </p>
             <p className="muted">
               Use the tool’s wait option (for example, Code: ["--wait", "$LOCAL"]). Historical and diff files
-              are temporary copies, removed when the process exits. Tools run with your permissions until you
+              are temporary copies, removed when the window closes. Tools run with your permissions until you
               close or cancel them.
             </p>
             {definition.kind === 'terminal' && (

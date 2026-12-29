@@ -252,6 +252,36 @@ async fn cancels_running_tools_keeps_the_repository_free_and_reports_how_a_tool_
 }
 
 #[tokio::test]
+async fn the_files_of_a_tool_that_ended_stay_until_the_window_or_the_application_closes() {
+    let h = History::new("value.txt").await;
+    let saved = h.save(tool("editor", "printf %s \"$1\"", &["$LOCAL"])).await;
+    let mut paths = Vec::new();
+    for _ in 0..2 {
+        let accepted = h.start(&saved, h.revision()).await;
+        let ended = h.f.finish(&accepted).await;
+        assert_eq!(ended.status, OperationStatus::Succeeded, "{ended:?}");
+        assert_eq!(std::fs::read_to_string(&ended.output).unwrap(), "middle\r\n");
+        paths.push(ended.output);
+        h.f.app.backend.document_loading(1);
+    }
+    assert!(paths.iter().all(|path| Path::new(path).exists()));
+    h.f.app.backend.dispose_window(1);
+    h.f.eventually("the files go with the window", || {
+        paths.iter().all(|path| !Path::new(path).exists())
+    })
+    .await;
+
+    h.f.app.open_trusted(2, &h.f.repository).await;
+    let request = h.request(&saved, h.revision());
+    let accepted: RepositoryOperation =
+        serde_json::from_value(h.f.call(2, EXTERNAL_TOOLS_RUN, request).await.unwrap()).unwrap();
+    let ended = h.f.app.finished(2, &accepted.id).await;
+    assert!(Path::new(&ended.output).exists());
+    h.f.app.backend.drain().await;
+    assert!(!Path::new(&ended.output).exists());
+}
+
+#[tokio::test]
 async fn a_tool_is_not_started_for_a_repository_that_is_not_trusted() {
     let h = History::new("value.txt").await;
     let marker = h.f.repository.sibling("started");
