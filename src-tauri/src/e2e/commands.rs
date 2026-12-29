@@ -4,6 +4,7 @@
 //! | --- | --- | --- |
 //! | `app.info` | | process id, executable, arguments, profile directory, `app:get-info` |
 //! | `app.quit` | | starts the drained quit of the application menu |
+//! | `app.open-paths` | `paths` | opens repositories as the system asks it to on macOS (Finder, the Dock) |
 //! | `reset` | | forgets every script, record, gate, route and failure |
 //! | `windows.list` | | every window: label, role, title, state, bounds, zoom, URL |
 //! | `window.command` | `window?`, `action` | minimize, unminimize, maximize, unmaximize, focus, close, destroy, show, hide, reload |
@@ -211,6 +212,12 @@ struct Script {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Paths {
+    paths: Vec<std::path::PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Text {
     text: String,
 }
@@ -328,6 +335,13 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
         "app.quit" => {
             parameters::<Nothing>(params)?;
             shell.request_quit();
+            Ok(Value::Null)
+        }
+        // The two calls of `RunEvent::Opened` in `lib.rs`, which only macOS sends.
+        "app.open-paths" => {
+            let request: Paths = parameters(params)?;
+            shell.open_requested_paths(request.paths);
+            shell.focus_main_window();
             Ok(Value::Null)
         }
         "reset" => {

@@ -27,6 +27,7 @@ import { isRunning, privateEnvironment, ProcessGroup, startDesktop } from './hea
 import type { Desktop } from './headless-desktop.ts';
 import { UnsupportedError } from './progress.ts';
 import { TauriApplication } from './tauri-app.ts';
+import type { TauriPage } from './tauri-page.ts';
 import type { TauriRun } from './tauri-app.ts';
 
 export type Target = 'electron' | 'tauri';
@@ -91,6 +92,8 @@ export interface Application {
   /** Resolves with the next window the application opens. */
   waitForWindow(options?: { timeout?: number }): Promise<Page>;
   close(): Promise<void>;
+  /** Tauri only: the label of a window, by which the commands of {@link control} name it. */
+  labelOf(page: Page): Promise<string>;
   readonly desktop: DesktopDouble;
   /**
    * The control channel of the Tauri test build, for what {@link DesktopDouble} does not cover:
@@ -182,6 +185,9 @@ async function launchElectron(state: Running, options: LaunchOptions): Promise<A
     windows: () => application.windows(),
     waitForWindow: (waitOptions) => application.waitForEvent('window', waitOptions),
     close: () => application.close(),
+    labelOf: () => {
+      throw new UnsupportedError('A window has a label only when the target is Tauri.');
+    },
     desktop: electronDesktop(application),
     get control(): ControlConnection {
       throw new UnsupportedError(
@@ -230,6 +236,7 @@ async function launchTauri(state: Running, options: LaunchOptions): Promise<Appl
     waitForWindow: (waitOptions) =>
       application.waitForEvent('window', waitOptions) as unknown as Promise<Page>,
     close: () => application.close(),
+    labelOf: (page) => application.labelOf(page as unknown as TauriPage),
     desktop: {
       scriptDialogs: (rules) => control.scriptDialogs(rules),
       dialogsAsked: () => control.dialogsAsked(),
@@ -284,9 +291,10 @@ export interface SecondLaunch {
 /**
  * Starts the application a second time on a profile that is in use, as a user does who opens a
  * repository from a file manager. The second process hands its arguments to the first and ends.
- * It is not driven: it shows no window of its own.
+ * It is not driven: it shows no window of its own. `cwd` is the directory it is started in, which
+ * relative paths among the arguments refer to.
  */
-export function launchSecondInstance(options: LaunchOptions): SecondLaunch {
+export function launchSecondInstance(options: LaunchOptions & { cwd?: string }): SecondLaunch {
   const state = current();
   let output = '';
   const collect = (chunk: Buffer) => (output += chunk.toString('utf8'));
@@ -296,12 +304,16 @@ export function launchSecondInstance(options: LaunchOptions): SecondLaunch {
     const child = spawn(
       electronBinary,
       [
-        ...(executablePath ? [] : ['.']),
+        ...(executablePath ? [] : [repository]),
         `--user-data-dir=${options.profile}`,
         ...(process.platform === 'linux' ? ['--ozone-platform=headless', '--disable-gpu'] : []),
         ...(options.args ?? []),
       ],
-      { cwd: repository, env: electronEnvironment(options.env ?? {}), stdio: ['ignore', 'pipe', 'pipe'] },
+      {
+        cwd: options.cwd ?? repository,
+        env: electronEnvironment(options.env ?? {}),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
     );
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
@@ -313,6 +325,7 @@ export function launchSecondInstance(options: LaunchOptions): SecondLaunch {
     options.binary ?? run.binary,
     [`--user-data-dir=${options.profile}`, ...(options.args ?? [])],
     privateEnvironment(run.desktop.display, run.desktop.bus, options.env ?? {}),
+    options.cwd,
   );
   started.child.stdout?.on('data', collect);
   started.child.stderr?.on('data', collect);
