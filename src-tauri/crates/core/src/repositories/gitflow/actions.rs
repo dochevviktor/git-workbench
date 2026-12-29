@@ -15,15 +15,18 @@ use super::read::{
     SAME_BASE_MESSAGE, SAME_PREFIX_MESSAGE, SAVED_FINISH_MESSAGE,
 };
 use super::{
-    read_git_flow_context, GitFlowActionInput, GitFlowRequestError, GitFlowSnapshotError, RepositoryGitFlowAction,
-    RepositoryGitFlowActionKind as Kind, RepositoryGitFlowActionResult, RepositoryGitFlowConfig,
-    RepositoryGitFlowContext, RepositoryGitFlowFailureReason as Reason, RepositoryGitFlowLocalBranch,
-    RepositoryGitFlowStatus as Status, RepositoryGitFlowType, BRANCH_NAMESPACE, FULL_NAME_LIMIT, MESSAGE_LIMIT,
-    READ_TIMEOUT_MS,
+    read_git_flow_context, GitFlowActionInput, GitFlowContextInput, GitFlowRequestError, GitFlowSnapshotError,
+    RepositoryGitFlowAction, RepositoryGitFlowActionKind as Kind, RepositoryGitFlowActionResult,
+    RepositoryGitFlowConfig, RepositoryGitFlowContext, RepositoryGitFlowFailureReason as Reason,
+    RepositoryGitFlowLocalBranch, RepositoryGitFlowStatus as Status, RepositoryGitFlowType, BRANCH_NAMESPACE,
+    FULL_NAME_LIMIT, MESSAGE_LIMIT, READ_TIMEOUT_MS,
 };
 use crate::dto::HeadState;
 use crate::git::{CommandResult, GitRun, RunOptions};
 use crate::ipc::validate::is_reference_name;
+use crate::repositories::branch_deletion::{
+    branch_in_use, deletion_command, deletion_output, forget_configuration, ReviewedBranch,
+};
 use crate::repositories::gitflow_journal::{
     clear_git_flow_journal, read_git_flow_journal, write_git_flow_journal, GitFlowJournal, GitFlowJournalTarget,
 };
@@ -588,8 +591,12 @@ async fn resume_finish(
         let tip = target.result.as_ref().unwrap_or(&target.before);
         checkout_branch(runner, input, &context, &target.branch, tip, progress).await?;
     }
-    if !journal.keep_branch && source_exists {
-        delete_topic_branch(runner, input, &journal, progress).await?;
+    if !journal.keep_branch {
+        if source_exists {
+            delete_topic_branch(runner, input, &journal, progress).await?;
+        }
+        // Also when an interrupted finish has deleted the branch already.
+        forget_configuration(runner, &input.context.cwd, [journal.source.full_name.as_str()]).await;
     }
     clear_git_flow_journal(git_dir).await?;
     Ok(progress.message(format!(
@@ -827,10 +834,9 @@ async fn checkout_branch(
 /// commit this finish merged, and the branch still points at it.
 ///
 /// `git branch --delete` alone compares with the branch's upstream instead, and refuses a topic that
-/// was pushed before its last commits. With the checks made here the comparison is not needed, so it
-/// is overridden with `--force`. Unlike `update-ref -d` the command also removes the branch's
-/// configuration and refuses a branch that another worktree has checked out; `--` keeps the name
-/// from being read as an option. The upstream itself is not touched.
+/// was pushed before its last commits. With `--force` it would also delete a commit that another
+/// program adds at the last moment. The module `branch_deletion` says what is done instead. The upstream
+/// itself is not touched.
 async fn delete_topic_branch(
     runner: &dyn GitRun,
     input: &GitFlowActionInput,
@@ -846,24 +852,28 @@ async fn delete_topic_branch(
             )));
         }
     }
-    // Last, so that as little time as possible passes between the comparison and the deletion.
-    let args = git_args!["rev-parse", "--verify", "--quiet", journal.source.full_name.as_str()];
-    match optional_output(runner, &input.context.cwd, args).await? {
-        None => return Ok(()),
-        Some(tip) if tip != journal.source.target => {
-            return Err(moved_topic(runner, input, journal, &tip).await?);
-        }
-        Some(_) => {}
+    let topic = [ReviewedBranch {
+        full_name: &journal.source.full_name,
+        commit: &journal.source.target,
+    }];
+    let GitFlowContextInput { cwd, git_dir, .. } = &input.context;
+    if let Some(used) = branch_in_use(runner, cwd, git_dir, &topic).await? {
+        return Err(request_error(format!("{used} The topic branch has been retained.")));
     }
-    let args = git_args!["branch", "--delete", "--force", "--", source_branch(journal)];
-    match run_git(runner, input, args, None).await {
-        Ok(result) => progress.record(&result),
-        Err(error) => {
-            if !recover(runner, input, &error, |context| find_source(context, journal).is_none()).await {
-                return Err(error);
+    let (args, commands) = deletion_command(&topic);
+    match run_git(runner, input, args, Some(commands)).await {
+        Ok(_) => progress.output.push(deletion_output(&topic).trim_end().to_owned()),
+        Err(error) if error.is_git_command() => {
+            let args = git_args!["rev-parse", "--verify", "--quiet", journal.source.full_name.as_str()];
+            match optional_output(runner, cwd, args).await? {
+                None => progress.record_failure(&error),
+                Some(tip) if tip != journal.source.target => {
+                    return Err(moved_topic(runner, input, journal, &tip).await?);
+                }
+                Some(_) => return Err(error),
             }
-            progress.record_failure(&error);
         }
+        Err(error) => return Err(error),
     }
     progress.deleted_branch = Some(journal.source.full_name.clone());
     Ok(())

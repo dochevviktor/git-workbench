@@ -134,7 +134,7 @@ async fn runs_the_steps_of_a_release_in_order() {
         checkout("develop"),
         merge("develop"),
         checkout("develop"),
-        crate::git_args!["branch", "--delete", "--force", "--", "release/one"],
+        crate::git_args!["update-ref", "--no-deref", "--stdin", "-z"],
     ];
     assert_eq!(probe.writes(), expected);
     let seen = seen.lock().unwrap().clone();
@@ -436,6 +436,93 @@ async fn compares_again_at_the_deletion_itself() {
         assert!(state.branches.contains_key("release/one"));
         assert_eq!(state.journal.unwrap().next, 2);
     }
+}
+
+/// Does something of another program's just before a command.
+struct Beforehand<F> {
+    command: &'static str,
+    act: F,
+}
+
+#[async_trait]
+impl<F: Fn() + Send + Sync> GitRun for Beforehand<F> {
+    fn executable(&self) -> String {
+        test_runner().executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        if args[0] == self.command {
+            (self.act)();
+        }
+        test_runner().run(args, options).await
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        test_runner().version().await
+    }
+}
+
+/// Nothing passes between the comparison and the deletion: Git does both in one step.
+#[tokio::test]
+async fn keeps_a_commit_that_another_program_adds_to_the_topic_at_the_last_moment() {
+    let flow = Flow::with_topic(Feature).await;
+    flow.git(&["config", "branch.feature/one.description", "kept"]).await;
+    let late = flow
+        .git(&["commit-tree", "-p", "feature/one", "-m", "late", "feature/one^{tree}"])
+        .await;
+    // Git's own reference file, as the late commit of another program leaves it.
+    let (path, content) = (flow.git_dir.join("refs/heads/feature/one"), format!("{late}\n"));
+    let runner = Beforehand {
+        command: "update-ref",
+        act: move || std::fs::write(&path, &content).unwrap(),
+    };
+    let result = flow.apply_with(&runner, finish(Feature, "one")).await;
+    assert_blocked(
+        &result,
+        Reason::Other,
+        "The branch 'feature/one' has new commits that this finish did not merge. It has been retained. Stop this finish to keep working on it.",
+    );
+    assert_eq!(flow.rev("feature/one").await, late);
+    assert_eq!(flow.git(&["config", "branch.feature/one.description"]).await, "kept");
+}
+
+/// What `git branch --delete` refuses is refused here too.
+#[tokio::test]
+async fn keeps_a_topic_that_another_worktree_uses() {
+    let (flow, _) = before_deletion().await;
+    let linked = flow.repository.sibling("linked");
+    let path = linked.to_str().unwrap();
+    flow.git(&["worktree", "add", "--quiet", path, "release/one"]).await;
+    let message = format!(
+        "'release/one' is checked out in the worktree at {}. The topic branch has been retained.",
+        std::fs::canonicalize(&linked).unwrap().display()
+    );
+    let assert_kept = async |message: &str| {
+        let result = flow.apply(json!({ "kind": "continue" })).await;
+        assert_blocked(&result, Reason::Other, message);
+        assert!(flow.state().await.branches.contains_key("release/one"));
+    };
+    assert_kept(&message).await;
+
+    // Git detaches HEAD while it rebases, and returns to the branch afterwards.
+    let git_in = async |args: &[&str]| flow.repository.git_in(&linked, args).await;
+    git_in(&["checkout", "--quiet", "--detach"]).await;
+    let state = PathBuf::from(git_in(&["rev-parse", "--absolute-git-dir"]).await);
+    let unfinished = "'release/one' belongs to a rebase or bisect that is not finished in this repository. Finish or abort it first. The topic branch has been retained.";
+    for (file, content) in [
+        ("rebase-merge/head-name", "refs/heads/release/one\n"),
+        ("rebase-apply/head-name", "refs/heads/release/one\n"),
+        ("rebase-merge/update-refs", "refs/heads/release/one\n0\n0\n"),
+        ("BISECT_START", "release/one\n"),
+    ] {
+        let file = state.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, content).unwrap();
+        assert_kept(unfinished).await;
+        std::fs::remove_file(&file).unwrap();
+    }
+    assert_applied(&flow.apply(json!({ "kind": "continue" })).await);
+    assert!(!flow.state().await.branches.contains_key("release/one"));
 }
 
 /// Control characters take six bytes each in the journal, so a message the contract accepts can

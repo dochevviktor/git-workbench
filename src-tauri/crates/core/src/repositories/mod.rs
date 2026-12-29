@@ -46,6 +46,7 @@ pub mod conflict;
 
 pub mod recovery;
 
+mod branch_deletion;
 pub mod reference;
 
 pub mod partial_stash;

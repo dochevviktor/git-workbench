@@ -400,8 +400,11 @@ impl Probe {
 
 fn is_write(args: &[String]) -> bool {
     match args[git_command_index(args)].as_str() {
-        "checkout" | "merge" | "tag" | "branch" => true,
-        "config" => !args.iter().any(|argument| argument == "--get"),
+        "checkout" | "merge" | "tag" | "branch" | "update-ref" => true,
+        // The configuration of a deleted topic is removed with it.
+        "config" => !args
+            .iter()
+            .any(|argument| argument == "--get" || argument == "--remove-section"),
         _ => false,
     }
 }

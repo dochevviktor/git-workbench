@@ -56,7 +56,7 @@ async fn a_finish_interrupted_at_any_command_continues_with_exactly_the_remainin
                     for (command, times) in [
                         ("merge", if topic == Feature { 1 } else { 2 }),
                         ("tag", usize::from(topic != Feature)),
-                        ("branch", 1),
+                        ("update-ref", 1),
                     ] {
                         let again = if stopped_at == command { repeated } else { 0 };
                         assert_eq!(ran(command), times + again, "{label} {command}");
