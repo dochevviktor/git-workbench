@@ -656,6 +656,29 @@ async fn opens_a_working_file_and_line_with_exact_argv_and_repository_cwd_and_re
     let large = f.execute(reader(), revision("large", &f.repository.head().await)).await;
     assert_eq!(large.record.status, OperationStatus::Failed);
     assert_eq!(large.record.message, "External tools support blobs up to 8 MiB.");
+    // The limit is one of copies. The working file is opened itself, however large it is.
+    let opened = f
+        .execute(reader(), working("large", ExternalWorkingArea::Unstaged))
+        .await;
+    assert_eq!(
+        opened.record.status,
+        OperationStatus::Succeeded,
+        "{}",
+        opened.record.message
+    );
+    assert_eq!(opened.parts()[2], format!("{}/large", f.cwd()));
+
+    // What is not a file is refused without waiting for it.
+    std::fs::remove_file(f.repository.path.join("large")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(f.repository.path.join("large"))
+        .status();
+    assert!(made.unwrap().success());
+    let pipe = f
+        .execute(reader(), working("large", ExternalWorkingArea::Unstaged))
+        .await;
+    assert_eq!(pipe.record.status, OperationStatus::Failed);
+    assert_eq!(pipe.record.message, "External tools open regular files only.");
 
     let terminal = f
         .execute(

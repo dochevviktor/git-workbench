@@ -221,25 +221,8 @@ async fn open_in_place(path: &Path) -> std::io::Result<tokio::fs::File> {
     options.open(path).await
 }
 
-/// Reads a regular file of at most `max` bytes, without following a link at its place.
-async fn regular_bytes(path: &Path, max: u64) -> Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt;
-    let file = open_in_place(path).await?;
-    let details = file.metadata().await?;
-    if !details.is_file() || details.len() > max {
-        return Err(unavailable("External tools support regular files up to 8 MiB."));
-    }
-    // The size is taken from what was read: the file may have grown since it was looked at.
-    let mut bytes = Vec::new();
-    file.take(max + 1).read_to_end(&mut bytes).await?;
-    if bytes.len() as u64 > max {
-        return Err(unavailable("The tool file exceeds the supported size."));
-    }
-    Ok(bytes)
-}
-
 /// The place of a repository path in the working tree, provided no part of it is a symbolic link
-/// and it is a regular file a tool can be given.
+/// and it is a regular file the user may read. Its size does not matter: it is not copied.
 async fn working_path(root: &str, path: &str) -> Result<PathBuf> {
     let mut current = PathBuf::from(root);
     for part in path.split('/') {
@@ -248,7 +231,9 @@ async fn working_path(root: &str, path: &str) -> Result<PathBuf> {
             return Err(unavailable("External tools do not follow repository symlinks."));
         }
     }
-    regular_bytes(&current, LIMIT).await?;
+    if !open_in_place(&current).await?.metadata().await?.is_file() {
+        return Err(unavailable("External tools open regular files only."));
+    }
     Ok(current)
 }
 
