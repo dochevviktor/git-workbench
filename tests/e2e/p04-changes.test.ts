@@ -8,8 +8,14 @@ import type { Application } from './support';
 import { openTrustedFixture } from './trusted-fixture';
 import { start } from './fixture';
 
+/**
+ * Selects the text of a line with the mouse. Nothing is selected before: pressing the button on
+ * selected text drags that text instead, and GTK before 3.24.52 ends the application when a drag
+ * starts while no pointer is over the window, which is so for a scripted one.
+ */
 async function dragText(page: Page, line: Locator) {
   const rect = await line.locator('code').evaluate((code) => {
+    window.getSelection()!.removeAllRanges();
     const range = document.createRange();
     range.selectNodeContents(code);
     const box = range.getBoundingClientRect();
