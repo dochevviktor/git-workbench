@@ -284,3 +284,28 @@ test('P05 force preview refuses a moved remote after fetch, and stale-branch bat
     await f.close();
   }
 });
+
+// New behaviour of the Tauri application, without a counterpart in tests/e2e.
+test('a remote with a slash in its name is one entry, and a branch is deleted on that remote', async () => {
+  const f = await fixture();
+  const { page } = f;
+  try {
+    await f.git(['remote', 'add', 'team', join(f.root, 'elsewhere.git')]);
+    await f.git(['remote', 'rename', 'origin', 'team/fork']);
+    await f.git(['push', '--quiet', 'team/fork', 'main:refs/heads/shared']);
+    await page.reload();
+    const remote = page.getByRole('treeitem', { name: 'team/fork', exact: true });
+    await remote.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: "Fetch 'team/fork'", exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('treeitem', { name: 'shared', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: "Delete 'team/fork/shared'…", exact: true }).click();
+    const dialog = page.getByTestId('reference-dialog');
+    await dialog.getByTestId('reference-dialog-submit').click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => f.git(['for-each-ref', '--format=%(refname)'], f.bare)).toBe('refs/heads/main');
+    await expect(page.getByRole('treeitem', { name: 'shared', exact: true })).toHaveCount(0);
+  } finally {
+    await f.close();
+  }
+});

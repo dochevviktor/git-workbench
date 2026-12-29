@@ -80,6 +80,7 @@ import { useDesktop } from '../hooks/use-desktop';
 import { isNumberBetween, isOneOf, usePersistentState } from '../hooks/use-persistent-state';
 import { runningOperation, useOperations } from '../hooks/use-operations';
 import { useReferences } from '../hooks/use-references';
+import { splitRemoteBranch } from '../lib/references';
 import { useRepositories } from '../hooks/use-repositories';
 import { useRepositoryHistory } from '../hooks/use-repository-history';
 import { useRepositoryStashes } from '../hooks/use-repository-stashes';
@@ -2584,6 +2585,10 @@ function Workbench({
     const current = context?.branches.find((candidate) => candidate.isHead);
     const branch = context?.branches.find((candidate) => candidate.fullName === reference.fullName);
     const tag = context?.tags.find((candidate) => candidate.fullName === reference.fullName);
+    const onRemote = splitRemoteBranch(
+      reference.name,
+      remotes.map((remote) => remote.name),
+    );
     const stash = stashes.value.find((candidate) => candidate.commitId === reference.target);
     const target = referenceTarget(reference);
     const worktreeReason = branch?.worktreePath
@@ -2838,16 +2843,17 @@ function Workbench({
             id: 'delete',
             label: `Delete '${reference.name}'…`,
             danger: true,
-            disabled: activeOperation !== undefined,
-            disabledReason: networkBusyReason,
+            disabled: activeOperation !== undefined || !onRemote,
+            disabledReason: onRemote
+              ? networkBusyReason
+              : `No remote of this repository has '${reference.name}'.`,
             run: () => {
-              const separator = reference.name.indexOf('/');
-              if (separator <= 0) return;
-              openNetworkDialog({
-                kind: 'delete-remote-branch',
-                remote: reference.name.slice(0, separator),
-                remoteBranch: reference.name.slice(separator + 1),
-              });
+              if (onRemote)
+                openNetworkDialog({
+                  kind: 'delete-remote-branch',
+                  remote: onRemote.remote,
+                  remoteBranch: onRemote.branch,
+                });
             },
           },
           menuSeparator,
@@ -3324,6 +3330,7 @@ function Workbench({
               view={view}
               references={references}
               branches={referenceContext?.branches ?? []}
+              remotes={remotes}
               worktrees={worktreesReady ? worktreeContext.worktrees : []}
               submodules={submoduleContext?.submodules ?? []}
               referencesLoading={history.loading}

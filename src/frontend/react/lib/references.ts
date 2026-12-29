@@ -156,10 +156,28 @@ function matches(reference: RepositoryHistoryReference, filter: string): boolean
   return filter.length === 0 || reference.name.toLocaleLowerCase().includes(filter);
 }
 
-/** Groups references into Fork-style sidebar sections, splitting names into folders at `/`. */
+/**
+ * The remote and the branch in the name of a remote-tracking branch. Both can contain slashes, so
+ * only the list of remotes tells where one ends: of `team` and `team/fork`, the longer name wins.
+ */
+export function splitRemoteBranch(
+  name: string,
+  remotes: readonly string[],
+): { readonly remote: string; readonly branch: string } | undefined {
+  let found: string | undefined;
+  for (const remote of remotes)
+    if (name.startsWith(`${remote}/`) && remote.length > (found?.length ?? 0)) found = remote;
+  return found === undefined ? undefined : { remote: found, branch: name.slice(found.length + 1) };
+}
+
+/**
+ * Groups references into Fork-style sidebar sections, splitting names into folders at `/`. A remote
+ * is one folder, whatever its name contains.
+ */
 export function referenceSections(
   references: readonly RepositoryHistoryReference[],
   rawFilter: string,
+  remoteNames: readonly string[] = [],
 ): ReferenceSections {
   const filter = rawFilter.trim().toLocaleLowerCase();
   const branches = emptyFolder();
@@ -176,10 +194,12 @@ export function referenceSections(
         insert(branches, segments, reference);
         counts.branches += 1;
         break;
-      case 'remote':
-        insert(remotes, segments, reference);
+      case 'remote': {
+        const known = splitRemoteBranch(reference.name, remoteNames);
+        insert(remotes, known ? [known.remote, ...known.branch.split('/')] : segments, reference);
         counts.remotes += 1;
         break;
+      }
       case 'tag':
         insert(tags, segments, reference);
         counts.tags += 1;
@@ -232,9 +252,8 @@ export function referenceNameProblem(name: string, kind: 'branch' | 'tag'): stri
 
 /** Suggests the local branch name for a remote-tracking branch, as `origin/topic` becomes `topic`. */
 export function localBranchNameFor(remoteBranch: string, remotes: readonly string[]): string {
-  for (const remote of remotes) {
-    if (remoteBranch.startsWith(`${remote}/`)) return remoteBranch.slice(remote.length + 1);
-  }
+  const known = splitRemoteBranch(remoteBranch, remotes);
+  if (known) return known.branch;
   const separator = remoteBranch.indexOf('/');
   return separator > 0 ? remoteBranch.slice(separator + 1) : remoteBranch;
 }

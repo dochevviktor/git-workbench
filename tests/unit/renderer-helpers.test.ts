@@ -22,6 +22,7 @@ import {
   referenceChips,
   referenceNameProblem,
   referenceSections,
+  splitRemoteBranch,
 } from '../../src/frontend/react/lib/references';
 import type { ReferenceTreeNode } from '../../src/frontend/react/lib/references';
 
@@ -135,6 +136,16 @@ describe('sidebar reference tree', () => {
     expect(names(sections.tags)).toEqual(['v1.0.0']);
     expect(names(sections.stashes)).toEqual(['stash']);
     expect(sections.counts).toEqual({ branches: 3, remotes: 3, tags: 1, stashes: 1 });
+  });
+
+  it('shows a remote with a slash in its name as one folder, which is what its menu acts on', () => {
+    const sections = referenceSections(
+      [reference('refs/remotes/team/fork/main', 'remote'), reference('refs/remotes/team/fork/a/b', 'remote')],
+      '',
+      ['origin', 'team/fork'],
+    );
+    expect(names(sections.remotes)).toEqual([{ 'team/fork': [{ a: ['b'] }, 'main'] }]);
+    expect(sections.remotes[0]!.key).toBe('remotes/team/fork');
   });
 
   it('filters by name without regard to case', () => {
@@ -403,6 +414,20 @@ describe('reference name validation', () => {
     // A remote whose name contains a slash is matched before the first separator is used.
     expect(localBranchNameFor('my/remote/topic', ['my/remote'])).toBe('topic');
     expect(localBranchNameFor('unknown/topic', [])).toBe('topic');
+    expect(localBranchNameFor('team/fork/topic', ['team', 'team/fork'])).toBe('topic');
+  });
+
+  it('finds the remote of a branch in the list of remotes, the longest name first', () => {
+    const remotes = ['origin', 'team', 'team/fork'];
+    expect(splitRemoteBranch('origin/feature/login', remotes)).toEqual({
+      remote: 'origin',
+      branch: 'feature/login',
+    });
+    expect(splitRemoteBranch('team/fork/topic', remotes)).toEqual({ remote: 'team/fork', branch: 'topic' });
+    expect(splitRemoteBranch('team/other', remotes)).toEqual({ remote: 'team', branch: 'other' });
+    // A remote that is gone, or a name that only begins alike.
+    expect(splitRemoteBranch('removed/topic', remotes)).toBeUndefined();
+    expect(splitRemoteBranch('originals/topic', remotes)).toBeUndefined();
   });
 });
 

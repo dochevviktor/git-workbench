@@ -4,6 +4,7 @@ import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, ReactN
 import type {
   RepositoryBranch,
   RepositoryHistoryReference,
+  RepositoryRemote,
   RepositorySummary,
   RepositorySubmodule,
   RepositoryWorktree,
@@ -41,6 +42,7 @@ interface RepositorySidebarProps {
   readonly references: readonly RepositoryHistoryReference[];
   /** Branch details from the reference read, which carry the tracking counts and worktree state. */
   readonly branches: readonly RepositoryBranch[];
+  readonly remotes: readonly RepositoryRemote[];
   readonly worktrees: readonly RepositoryWorktree[];
   readonly submodules: readonly RepositorySubmodule[];
   readonly referencesLoading: boolean;
@@ -166,6 +168,7 @@ export function RepositorySidebar({
   view,
   references,
   branches,
+  remotes,
   worktrees,
   submodules,
   referencesLoading,
@@ -203,7 +206,15 @@ export function RepositorySidebar({
     sidebarSessions.set(repository.id, { mode, filter, toggled, activeKey, selection });
   }, [repository.id, mode, filter, toggled, activeKey, selection]);
   const filtering = filter.trim().length > 0;
-  const sections = useMemo(() => referenceSections(references, filter), [references, filter]);
+  const sections = useMemo(
+    () =>
+      referenceSections(
+        references,
+        filter,
+        remotes.map((remote) => remote.name),
+      ),
+    [references, filter, remotes],
+  );
   const branchesByFullName = useMemo(
     () => new Map(branches.map((branch) => [branch.fullName, branch])),
     [branches],
