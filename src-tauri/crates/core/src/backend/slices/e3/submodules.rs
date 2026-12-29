@@ -98,6 +98,33 @@ fn failure_reason(value: &RepositorySubmoduleActionResult) -> Option<FailureReas
     })
 }
 
+/// What a stopped action says of itself. Git is ended in the middle of a clone or a checkout, or
+/// between the submodules of a recursive update, and takes nothing back.
+fn stopped(action: &RepositorySubmoduleAction, error: &Error) -> Option<OperationOutcome> {
+    let (how, reason) = if error.is_cancelled() {
+        ("was cancelled", FailureReason::Cancelled)
+    } else if error.is_timeout() {
+        ("took too long and was stopped", FailureReason::Timeout)
+    } else {
+        return None;
+    };
+    let (what, next) = match action {
+        RepositorySubmoduleAction::Add { .. } => (
+            "Adding the submodule",
+            "If it is listed, update it to finish. Otherwise look at its folder before adding it again.",
+        ),
+        RepositorySubmoduleAction::Init { .. } => ("Initializing the submodule", "Update the submodule to finish it."),
+        RepositorySubmoduleAction::Update { .. } => ("Updating the submodule", "Update it again to finish it."),
+        RepositorySubmoduleAction::Sync { .. } => ("Synchronizing the submodule", "Synchronize it again to finish it."),
+        RepositorySubmoduleAction::Remove { .. } => (
+            "Removing the submodule",
+            "Look at Local Changes before removing it again.",
+        ),
+    };
+    let message = format!("{what} {how}. Part of the work may remain. {next}");
+    Some(OperationOutcome::failed(message, "").reason(reason))
+}
+
 fn submodule_failure(error: Error) -> Error {
     if let Some(stale) = error.downcast_ref::<StaleSubmoduleSnapshotError>() {
         return Error::stale_snapshot(stale.to_string());
@@ -156,7 +183,15 @@ pub(super) fn start_submodule_operation(
                 }
                 Ok(value)
             };
-            let value = applied.await.map_err(submodule_failure)?;
+            let value = match applied.await {
+                Ok(value) => value,
+                Err(error) => {
+                    return match stopped(&request.action, &error) {
+                        Some(outcome) => Ok(outcome),
+                        None => Err(submodule_failure(error)),
+                    }
+                }
+            };
             let outcome = if value.is_applied() {
                 OperationOutcome::succeeded(value.message(), value.output())
             } else {

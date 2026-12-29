@@ -2,9 +2,14 @@
 //! own, addressed by its path.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+use async_trait::async_trait;
 
 use super::*;
-use crate::dto::{OperationKind, RepositorySummary};
+use crate::dto::{FailureReason, OperationKind, RepositorySummary};
+use crate::error::GitError;
+use crate::git::{CommandResult, GitVersion, RunOptions};
 
 const NOT_REGISTERED: &str = "That submodule is no longer registered.";
 
@@ -245,4 +250,86 @@ async fn reads_a_conflicted_gitlink_and_its_resolution_without_changing_the_dirt
     let unknown = json!({ "id": f.id, "submoduleId": format!("submodule-{}", "b".repeat(64)), "area": "staged" });
     let answer = f.call(REPOSITORY_GET_SUBMODULE_COMPARISON, unknown).await;
     refused(answer, ErrorCode::InvalidRequest, NOT_REGISTERED);
+}
+
+/// Runs the update of a submodule and then ends it as a stopped command.
+struct Stopping {
+    inner: Arc<dyn GitRun>,
+    next: Mutex<Option<GitError>>,
+}
+
+#[async_trait]
+impl GitRun for Stopping {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        let result = self.inner.run(args, options).await;
+        if args.iter().any(|arg| arg == "submodule") && args.iter().any(|arg| arg == "update") {
+            if let Some(error) = self.next.lock().unwrap().take() {
+                return Err(error.into());
+            }
+        }
+        result
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_submodule_action_says_that_part_of_it_may_remain() {
+    let source = TempRepo::with_commit().await;
+    let parent = sibling_repository(&source, "parent", "parent.txt", "parent\n").await;
+    let origin = source.path.to_string_lossy().into_owned();
+    let add = [
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "--quiet",
+        "add",
+        "--",
+        &origin,
+        "demo",
+    ];
+    source.git_in(&parent, &add).await;
+    let runner = Arc::new(Stopping {
+        inner: consenting_runner(source.root.path()),
+        next: Mutex::default(),
+    });
+    let app = TestBackend::builder().runner(runner.clone()).build();
+    let id = app.open_path(1, &parent).await.id;
+    app.trust(1, &id).await;
+    let f = Fixture {
+        app,
+        repository: source,
+        id,
+    };
+    for (error, reason, how) in [
+        (GitError::Cancelled, FailureReason::Cancelled, "was cancelled"),
+        (
+            GitError::Timeout,
+            FailureReason::Timeout,
+            "took too long and was stopped",
+        ),
+    ] {
+        let context = submodules(&f).await;
+        *runner.next.lock().unwrap() = Some(error);
+        let action = json!({
+            "kind": "update", "submoduleId": context["submodules"][0]["id"], "recursive": true
+        });
+        let ended = f
+            .operation(
+                REPOSITORY_START_SUBMODULE_OPERATION,
+                json!({ "id": f.id, "action": action, "snapshot": context["snapshot"] }),
+            )
+            .await;
+        assert_eq!(ended.failure_reason, Some(reason));
+        assert_eq!(
+            ended.message,
+            format!("Updating the submodule {how}. Part of the work may remain. Update it again to finish it.")
+        );
+    }
 }
