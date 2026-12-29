@@ -97,6 +97,10 @@ pub struct RepositoryWorkingChange {
     /// reading the file contents.
     #[serde(deserialize_with = "strict::nullable")]
     pub new_object_id: Option<String>,
+    /// An untracked folder that is a repository (or a linked worktree) of its own. Its path ends
+    /// with a slash. Git does not list its files here, and cannot stage them as files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested_repository: bool,
 }
 
 impl RepositoryWorkingChange {
@@ -665,6 +669,8 @@ fn to_change(record: &RawWorkingChange, area: RepositoryWorkingChangeArea, code:
         old_object_id: side(&record.head_object_id, &record.index_object_id),
         // Porcelain-v2 does not expose a worktree object ID without reading the file contents.
         new_object_id: if staged { record.index_object_id.clone() } else { None },
+        // Git lists every untracked file by its name, except below a repository it does not enter.
+        nested_repository: area == RepositoryWorkingChangeArea::Untracked && record.path.ends_with('/'),
     }
 }
 

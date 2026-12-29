@@ -52,6 +52,7 @@ fn change(area: RepositoryWorkingChangeArea, path: &str) -> RepositoryWorkingCha
         new_mode: None,
         old_object_id: None,
         new_object_id: None,
+        nested_repository: false,
     }
 }
 
@@ -160,6 +161,7 @@ async fn matches_reference_tokens_for_a_fixed_tree() {
         new_mode: Some("100755".into()),
         old_object_id: Some("a".repeat(40)),
         new_object_id: None,
+        nested_repository: false,
     };
     assert_eq!(
         create_working_snapshot(root, &renamed.target(), &renamed)

@@ -57,6 +57,17 @@ const areaLabels: Record<RepositoryWorkingChange['area'], string> = {
   ignored: 'Ignored',
 };
 
+const nestedRepositoryReason =
+  'This folder is a repository of its own, so Git does not track its files here and Stage leaves it out. ' +
+  'Commit its files in that repository, or add it as a submodule.';
+
+/** Whether Git can stage, stash, or compare the row: ignored files and nested repositories are only shown. */
+function isWorkingFile(change: RepositoryWorkingChange): change is RepositoryWorkingChange & {
+  readonly area: Exclude<RepositoryWorkingChange['area'], 'ignored'>;
+} {
+  return change.area !== 'ignored' && !change.nestedRepository;
+}
+
 interface WorkingEntry extends FileChangeEntry {
   readonly kind: 'working';
   readonly change: RepositoryWorkingChange;
@@ -79,8 +90,10 @@ function workingEntry(change: RepositoryWorkingChange, submodule?: RepositorySub
     status: change.status,
     path: change.path,
     previousPath: change.previousPath,
-    detail:
-      submodule?.state === 'dirty'
+    note: change.nestedRepository ? nestedRepositoryReason : undefined,
+    detail: change.nestedRepository
+      ? 'nested repository'
+      : submodule?.state === 'dirty'
         ? `${submodule.dirtyFileCount ?? 0} uncommitted ${submodule.dirtyFileCount === 1 ? 'file' : 'files'}`
         : change.previousPath
           ? `from ${change.previousPath}`
@@ -112,7 +125,7 @@ function workingTarget(
   stagedByPath: ReadonlyMap<string, WorkingEntry>,
 ): RepositoryWorkingChangeTarget | undefined {
   const working = entry.kind === 'working' ? entry : stagedByPath.get(entry.path);
-  if (!working || working.change.area === 'ignored') return undefined;
+  if (!working || !isWorkingFile(working.change)) return undefined;
   return {
     area: working.change.area,
     path: working.change.path,
@@ -153,7 +166,8 @@ function ChangesPane({
   actionDisabledReason,
   children,
 }: ChangesPaneProps) {
-  const chosen = entries.filter((entry) => selectedKeys.has(entry.key)).length;
+  const actionable = entries.filter((entry) => entry.kind !== 'working' || !entry.change.nestedRepository);
+  const chosen = actionable.filter((entry) => selectedKeys.has(entry.key)).length;
   const verb = action[0]!.toLocaleUpperCase() + action.slice(1);
   return (
     <section
@@ -174,7 +188,9 @@ function ChangesPane({
             actionDisabledReason ??
             (chosen > 0
               ? `${verb} the ${chosen === 1 ? 'selected file' : `${chosen} selected files`}.`
-              : `${verb} every file in this pane.`)
+              : actionable.length < entries.length
+                ? `${verb} every file in this pane except nested repositories.`
+                : `${verb} every file in this pane.`)
           }
           data-testid={`working-${id}-action`}
           onClick={onAction}
@@ -304,6 +320,12 @@ function ChangePreview({
       />
     );
   }
+  if (entry.kind === 'working' && entry.change.nestedRepository)
+    return (
+      <p className="preview-empty" data-testid="nested-repository-note">
+        {nestedRepositoryReason}
+      </p>
+    );
   return (
     <div className="file-preview" data-testid="working-change-preview">
       <div className="preview-header">
@@ -607,7 +629,7 @@ export function ChangesView({
         ...new Set(
           selectedEntries
             .filter((candidate): candidate is WorkingEntry => candidate.kind === 'working')
-            .filter((candidate) => candidate.change.area !== 'ignored')
+            .filter((candidate) => isWorkingFile(candidate.change))
             .map((candidate) => candidate.path),
         ),
       ];
@@ -615,7 +637,7 @@ export function ChangesView({
         anchor: contextMenuAnchor(event, event.currentTarget),
         label: paths.length === 1 ? paths[0]! : `${paths.length} changed files`,
         items: compactMenu([
-          ...(paths.length === 1 && entry.kind === 'working' && entry.change.area !== 'ignored'
+          ...(paths.length === 1 && entry.kind === 'working' && isWorkingFile(entry.change)
             ? externalTools.items(repository.id, {
                 kind: 'working',
                 path: entry.path,
@@ -691,7 +713,8 @@ export function ChangesView({
   );
   const diffTarget = useMemo<RepositoryDiffTarget | undefined>(() => {
     if (!selected) return undefined;
-    if (selected.kind === 'working' && selected.submodule) return undefined;
+    if (selected.kind === 'working' && (selected.submodule || selected.change.nestedRepository))
+      return undefined;
     return selected.kind === 'amend'
       ? { kind: 'amend', path: selected.path, previousPath: selected.previousPath }
       : {
@@ -809,9 +832,11 @@ export function ChangesView({
   }, [stagedEntries, unstaged]);
 
   const stageEntries = useMemo<PaneEntry[]>(
-    () => unstaged.filter((entry) => entry.kind === 'working' && entry.change.area !== 'ignored'),
+    () => unstaged.filter((entry) => isWorkingFile(entry.change)),
     [unstaged],
   );
+  const nestedEntries = unstaged.filter((entry) => entry.change.nestedRepository);
+  const nestedRepositories = nestedEntries.length;
   const selectedIn = useCallback(
     (entries: readonly PaneEntry[]) => entries.filter((entry) => selectedKeys.has(entry.key)),
     [selectedKeys],
@@ -886,7 +911,7 @@ export function ChangesView({
         if (
           matchesShortcut(event.nativeEvent, 'Mod+D', detectPlatform()) &&
           selected?.kind === 'working' &&
-          selected.change.area !== 'ignored'
+          isWorkingFile(selected.change)
         ) {
           event.preventDefault();
           event.stopPropagation();
@@ -987,10 +1012,17 @@ export function ChangesView({
             operationBusy ||
             (loading && !value) ||
             stageEntries.length === 0 ||
-            (selection.activeKey !== undefined && selectedIn(stageEntries).length === 0)
+            (selection.activeKey !== undefined &&
+              selectedIn(stageEntries).length === 0 &&
+              // Selected alone, a nested repository leaves nothing chosen: the button stages the rest.
+              !nestedEntries.some((entry) => selectedKeys.has(entry.key)))
           }
           actionDisabledReason={
-            stageEntries.length === 0 ? 'There are no unstaged files to stage.' : undefined
+            stageEntries.length === 0
+              ? nestedRepositories > 0
+                ? 'There are only nested repositories, which cannot be staged as files.'
+                : 'There are no unstaged files to stage.'
+              : undefined
           }
         >
           {value && value.counts.conflicted > 0 && (
@@ -998,6 +1030,13 @@ export function ChangesView({
               {value.counts.conflicted === 1
                 ? '1 file has conflicts.'
                 : `${value.counts.conflicted} files have conflicts.`}
+            </p>
+          )}
+          {nestedRepositories > 0 && (
+            <p className="changes-nested-note" role="status" data-testid="nested-repositories">
+              {nestedRepositories === 1
+                ? 'A nested repository is listed. Stage leaves it out.'
+                : `${nestedRepositories} nested repositories are listed. Stage leaves them out.`}
             </p>
           )}
         </ChangesPane>

@@ -3418,7 +3418,8 @@ p {
   font-weight: 600;
 }
 
-.changes-amend-note {
+.changes-amend-note,
+.changes-nested-note {
   flex: none;
   margin: 0;
   padding: 6px 12px;

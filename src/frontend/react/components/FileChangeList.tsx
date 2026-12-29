@@ -17,6 +17,8 @@ export interface FileChangeEntry {
   readonly previousPath: string | null;
   /** Extra detail after the name, such as a rename source. */
   readonly detail?: string | undefined;
+  /** What the row's tooltip says after the path. */
+  readonly note?: string | undefined;
 }
 
 interface FileChangeListProps<Entry extends FileChangeEntry> {
@@ -44,7 +46,8 @@ function fileIcon(entry: FileChangeEntry) {
 }
 
 function entryTitle(entry: FileChangeEntry): string {
-  return entry.previousPath ? `${entry.previousPath} → ${entry.path}` : entry.path;
+  const path = entry.previousPath ? `${entry.previousPath} → ${entry.path}` : entry.path;
+  return entry.note ? `${path}\n${entry.note}` : path;
 }
 
 /** Changed files as a folder tree or as Name/Location rows, each with a status badge. */

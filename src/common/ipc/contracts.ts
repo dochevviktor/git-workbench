@@ -647,6 +647,8 @@ export const repositoryWorkingChangeSchema = z.strictObject({
   newMode: repositoryGitModeSchema.nullable(),
   oldObjectId: gitObjectIdSchema.nullable(),
   newObjectId: gitObjectIdSchema.nullable(),
+  /** An untracked folder that is a repository of its own. Git cannot stage its files here. */
+  nestedRepository: z.boolean().optional(),
 });
 
 export const repositoryWorkingChangeCountsSchema = z.strictObject({

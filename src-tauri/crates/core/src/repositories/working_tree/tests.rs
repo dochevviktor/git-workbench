@@ -30,7 +30,10 @@ async fn read_everything(repository: &TempRepo) -> RepositoryWorkingChanges {
         .flatten()
     {
         sample("repositoryWorkingChangeSchema", change);
-        sample("repositoryWorkingChangeTargetSchema", &change.target());
+        // A folder that is a repository of its own is only listed. No request can name it.
+        if !change.path.ends_with('/') {
+            sample("repositoryWorkingChangeTargetSchema", &change.target());
+        }
     }
     sample("repositoryWorkingChangeCountsSchema", &changes.counts);
     changes
@@ -507,6 +510,7 @@ async fn assigns_each_area_the_modes_and_objects_of_its_two_sides() {
             new_mode: Some("100644".into()),
             old_object_id: Some(head_blob),
             new_object_id: Some(index_blob.clone()),
+            nested_repository: false,
         }]
     );
     assert_eq!(
@@ -525,6 +529,7 @@ async fn assigns_each_area_the_modes_and_objects_of_its_two_sides() {
             old_object_id: Some(index_blob),
             // The worktree side is never hashed by status.
             new_object_id: None,
+            nested_repository: false,
         }]
     );
     assert_eq!(
@@ -1349,6 +1354,7 @@ fn a_change_round_trips_through_its_contract_form() {
         new_mode: Some("100755".into()),
         old_object_id: Some("a".repeat(40)),
         new_object_id: None,
+        nested_repository: false,
     };
     let value = sample("repositoryWorkingChangeSchema", &change);
     assert_eq!(
@@ -1410,4 +1416,44 @@ async fn reports_an_unknown_code_as_an_unknown_status() {
     assert_eq!(changes.staged[0].status_code, 'X');
     assert_eq!(changes.unstaged[0].status, RepositoryWorkingChangeStatus::Modified);
     sample("repositoryWorkingChangesSchema", &changes);
+}
+
+/// Git does not look into a repository inside this one, so its files cannot be staged here.
+#[tokio::test]
+async fn marks_an_untracked_folder_that_is_a_repository_of_its_own() {
+    let repository = TempRepo::with_commit().await;
+    repository.write("folder/file", "a file\n");
+    repository.write("deep/nested/file", "a file\n");
+    repository.write("new/file", "a file\n");
+    repository.write("ignored/file", "a file\n");
+    repository.write(".git/info/exclude", "/ignored/\n");
+    for (folder, commits) in [("deep/nested", true), ("new", false), ("ignored", true)] {
+        let nested = repository.path.join(folder);
+        repository.git_in(&nested, &["init", "--quiet"]).await;
+        if commits {
+            repository.git_in(&nested, &["add", "--all"]).await;
+            let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+            let commit = [&identity[..], &["commit", "--quiet", "-m", "nested"]].concat();
+            repository.git_in(&nested, &commit).await;
+        }
+    }
+    repository
+        .git(&["worktree", "add", "--quiet", "--detach", "linked"])
+        .await;
+    let changes = read_everything(&repository).await;
+    let listed: Vec<(&str, bool)> = changes
+        .untracked
+        .iter()
+        .map(|change| (change.path.as_str(), change.nested_repository))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("deep/nested/", true),
+            ("folder/file", false),
+            ("linked/", true),
+            ("new/", true),
+        ]
+    );
+    assert!(changes.ignored.iter().all(|change| !change.nested_repository));
 }
