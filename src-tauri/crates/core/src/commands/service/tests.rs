@@ -3193,7 +3193,8 @@ async fn what_a_command_prints_while_it_stops_is_kept() {
     running.cancel();
     let (outcome, _) = running.finish().await;
     assert_eq!(outcome.message, "Cancelled. Changes already made are not rolled back.");
-    assert!(outcome.output.ends_with("cleaning up\n"), "{:?}", outcome.output);
+    // Not the end of the output: the signal also ends the `sleep`, and bash may report that after it.
+    assert!(outcome.output.contains("cleaning up\n"), "{:?}", outcome.output);
 }
 
 /// A process the command left in the background does not outlive the operation: the command's
