@@ -2,7 +2,7 @@
 //!
 //! The document is read once and kept in memory. Every change is applied to that state and then
 //! saved, one change at a time; a read waits for the changes requested before it. A document that
-//! cannot be understood is set aside as `<name>.corrupt-<milliseconds>` and the workspace starts
+//! cannot be understood is set aside as `<name>.corrupt-<milliseconds>-<uuid>` and the workspace starts
 //! empty, and a version 1 document is rewritten as version 2 when it is first read, if possible.
 
 use std::collections::HashSet;
@@ -846,9 +846,6 @@ mod tests {
             let kept = names_in(root.path());
             assert_eq!(kept.len(), 1, "{text}");
             assert!(kept[0].starts_with("tabs.json.corrupt-"), "{text}");
-            assert!(kept[0]["tabs.json.corrupt-".len()..]
-                .bytes()
-                .all(|byte| byte.is_ascii_digit()));
             assert_eq!(std::fs::read_to_string(root.path().join(&kept[0])).unwrap(), text);
             // The workspace then starts from an empty document.
             tabs.add_tab(one.clone()).await.unwrap();

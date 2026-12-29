@@ -3,7 +3,7 @@
 //! The document lists, per repository, the remotes that are not fetched in the background, and
 //! whether background fetching is enabled at all. Changes are applied to the state in memory and
 //! saved one at a time. A document that cannot be understood is set aside as
-//! `<name>.corrupt-<milliseconds>` and nothing is opted out, so every remote stays enabled.
+//! `<name>.corrupt-<milliseconds>-<uuid>` and nothing is opted out, so every remote stays enabled.
 
 use std::path::PathBuf;
 

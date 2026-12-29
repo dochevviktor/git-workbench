@@ -570,10 +570,12 @@ pub async fn replace_through_new_file(path: &Path, content: &str) -> std::io::Re
     written
 }
 
-/// Moves an unreadable document aside as `<name>.corrupt-<milliseconds>` so it can be recovered.
-/// A file that has already gone is not an error.
+/// Moves an unreadable document aside as `<name>.corrupt-<milliseconds>-<uuid>` so it can be
+/// recovered. The time alone is not enough: a rename replaces a file of the same name without a
+/// word. A file that has already gone is not an error.
 pub async fn quarantine_document(path: &Path) -> std::io::Result<()> {
-    let recovery = with_suffix(path, &format!(".corrupt-{}", epoch_milliseconds()));
+    let unique = uuid::Uuid::new_v4();
+    let recovery = with_suffix(path, &format!(".corrupt-{}-{unique}", epoch_milliseconds()));
     match tokio::fs::rename(path, recovery).await {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -841,10 +843,31 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names.len(), 1);
-        assert!(names[0].starts_with("document.json.corrupt-"));
-        assert!(names[0]["document.json.corrupt-".len()..]
-            .bytes()
-            .all(|byte| byte.is_ascii_digit()));
+        let (time, id) = names[0]
+            .strip_prefix("document.json.corrupt-")
+            .and_then(|suffix| suffix.split_once('-'))
+            .unwrap();
+        assert!(
+            time.bytes().all(|byte| byte.is_ascii_digit()) && is_uuid(id),
+            "{names:?}"
+        );
+    }
+
+    /// Several of them fall into one millisecond.
+    #[tokio::test]
+    async fn every_corrupt_document_is_kept() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("document.json");
+        for index in 0..200 {
+            std::fs::write(&path, index.to_string()).unwrap();
+            quarantine_document(&path).await.unwrap();
+        }
+        let mut kept: Vec<u32> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap().parse().unwrap())
+            .collect();
+        kept.sort_unstable();
+        assert_eq!(kept, (0..200).collect::<Vec<u32>>());
     }
 
     #[tokio::test]
