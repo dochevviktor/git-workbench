@@ -73,6 +73,9 @@ with a case in the conformance test, instead of working around it in one port. `
 - Wayland does not let a window place itself, and does not tell it that it is minimized (`window.commanded` says
   what it was told).
 - `page.url()` is synchronous in Playwright and cannot be here: `page.evaluate(() => location.href)`.
+- WebDriver runs one script of a page at a time: a click waits for a `page.evaluate` that is still pending.
+- Select text with `selectText` of `fixture.ts`. WebKit drops a selection made in code when it is clicked.
+- WebKit rounds the colour of half-transparent pixels down when a canvas is read, by up to two steps.
 
 ## When a port fails
 
