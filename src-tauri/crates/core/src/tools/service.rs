@@ -245,6 +245,18 @@ async fn working_path(root: &str, path: &str) -> Result<PathBuf> {
     Ok(current)
 }
 
+/// The name of a copy: that of the repository's file, whose ending tells the tool what is in it.
+/// What a name can do besides naming is left out. A launcher script, a list of recent files or a
+/// terminal the tool prints to may take a line break for the end of the name and act on the rest.
+fn copy_name(path: &str) -> String {
+    let harmless = |character: char| match character {
+        '\u{2028}' | '\u{2029}' => '_',
+        _ if character.is_control() => '_',
+        _ => character,
+    };
+    basename(path).chars().map(harmless).collect()
+}
+
 fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -271,7 +283,7 @@ struct Materialized<'a> {
     /// The directory of the run, once a file was written.
     directory: Option<RunDirectory>,
     /// The name every copy gets inside the folder of its side.
-    name: &'a str,
+    name: String,
     values: Vec<(&'static str, String)>,
 }
 
@@ -285,7 +297,7 @@ impl Materialized<'_> {
         };
         let folder = directory.path().join(key);
         tokio::fs::create_dir(&folder).await?;
-        let file = folder.join(self.name);
+        let file = folder.join(&self.name);
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -384,7 +396,7 @@ impl ExternalToolService {
         let mut files = Materialized {
             files: &self.files,
             directory: None,
-            name: target.path().map(basename).unwrap_or("content"),
+            name: target.path().map_or_else(|| "content".to_owned(), copy_name),
             values: vec![("REPO", summary.path.clone()), ("LINE", target.line().to_string())],
         };
         let conflict = self.materialize(&mut files, summary, tool, target, handle).await?;

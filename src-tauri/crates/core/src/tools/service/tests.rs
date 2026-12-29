@@ -31,6 +31,8 @@ const SEPARATOR: char = '\u{1e}';
 
 /// A file name that would do harm if a shell or an option parser ever read it.
 const HOSTILE_NAME: &str = "-value ' $(touch injected);\n.txt";
+/// What a copy of that file is called.
+const HOSTILE_COPY: &str = "-value ' $(touch injected);_.txt";
 
 /// Prints the name and the bytes (in hexadecimal) of every file it is given.
 const DUMP: &str =
@@ -372,10 +374,11 @@ async fn hands_off_exact_historical_versions_and_byte_preserving_binary_copies_w
     assert_eq!(decode_hex(&parts[1]), b"base\r\n");
     assert_eq!(decode_hex(&parts[3]), b"middle\r\n");
     for (side, path) in [("REMOTE", &parts[0]), ("LOCAL", &parts[2])] {
-        // Each side is a file of its own, named like the repository's file, in a private directory.
+        // Each side is a file of its own, named like the repository's file but for the line break, in
+        // a private directory.
         // It stays after the tool has ended, which may have handed it to an open window.
         assert!(path.contains("git-workbench-tool-"), "{path}");
-        assert!(path.ends_with(&format!("/{side}/{HOSTILE_NAME}")), "{path}");
+        assert!(path.ends_with(&format!("/{side}/{HOSTILE_COPY}")), "{path}");
         assert!(Path::new(path).is_absolute());
         assert!(Path::new(path).exists());
     }
@@ -1325,6 +1328,20 @@ fn fuzzes_tool_substitutions_as_literal_single_pass_data_including_shell_punctua
             .unwrap(),
             [value.clone(), "--line=4".to_owned()]
         );
+    }
+}
+
+#[test]
+fn a_copy_is_named_like_the_file_without_control_characters() {
+    for (path, name) in [
+        ("src/main.rs", "main.rs"),
+        ("naïve – 日本 'x' $(y).txt", "naïve – 日本 'x' $(y).txt"),
+        ("dir/one\ntwo\r\n.txt", "one_two__.txt"),
+        ("\u{1b}]0;title\u{7}.c", "_]0;title_.c"),
+        ("a\tb\u{7f}\u{9b}2J\u{2028}\u{2029}", "a_b__2J__"),
+        ("\n", "_"),
+    ] {
+        assert_eq!(copy_name(path), name);
     }
 }
 
