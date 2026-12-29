@@ -18,6 +18,7 @@ use crate::ipc::validate::{check, items_between, max_items, Validate, Validation
 pub const MAX_COMMAND_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// The most custom commands a profile holds.
 const MAX_COMMANDS: usize = 100;
+const TOO_MANY_COMMANDS: &str = "At most 100 custom commands can be saved.";
 /// The `format` of a shared definitions file.
 const SHARED_FORMAT: &str = "git-workbench-custom-commands";
 
@@ -365,6 +366,7 @@ impl CustomCommandStore {
                         }
                     }
                 }
+                None if commands.len() >= MAX_COMMANDS => return Err(Error::invalid_request(TOO_MANY_COMMANDS)),
                 None => commands.push(CustomCommand::new(definition, new_identifier(), enabled)),
             }
             Ok(commands)
@@ -390,7 +392,7 @@ impl CustomCommandStore {
             .ok_or_else(|| Error::invalid_request("Choose a valid Git Workbench custom commands file (version 1)."))?;
         self.update(move |mut commands| {
             if commands.len() + shared.commands.len() > MAX_COMMANDS {
-                return Err(Error::invalid_request("At most 100 custom commands can be saved."));
+                return Err(Error::invalid_request(TOO_MANY_COMMANDS));
             }
             commands.extend(
                 shared
@@ -818,10 +820,20 @@ mod tests {
             BackendError::new(ErrorCode::InvalidRequest, "At most 100 custom commands can be saved.")
         );
         assert_eq!(store.import(&shared(40, "echo")).await.unwrap().len(), 100);
-        // The hundred-and-first command is not an expected failure: the list itself is invalid.
+        // The hundred-and-first command is refused with the limit; the hundred can still be edited.
         let full = store.save(new_command(definition(), true)).await.unwrap_err();
-        assert!(!full.is_expected());
-        assert_eq!(store.list().await.unwrap().len(), 100);
+        assert_eq!(
+            expected(full),
+            BackendError::new(ErrorCode::InvalidRequest, "At most 100 custom commands can be saved.")
+        );
+        let hundred = store.list().await.unwrap();
+        assert_eq!(hundred.len(), 100);
+        let edited = CustomSave {
+            id: Some(hundred[99].id.clone()),
+            revision: Some(hundred[99].revision.clone()),
+            ..new_command(definition(), true)
+        };
+        assert_eq!(store.save(edited).await.unwrap().len(), 100);
         for count in [0, 101] {
             let invalid = store.import(&shared(count, "echo")).await.unwrap_err();
             assert_eq!(expected(invalid).code, ErrorCode::InvalidRequest);
