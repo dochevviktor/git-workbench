@@ -5,7 +5,8 @@ shell and a Rust backend, keeping the React renderer, the IPC contract and every
 is a platform change. It claims no new Fork feature-family parity, and P14 remains partial.
 
 State: the Rust backend answers all 158 request channels and emits the 7 event channels. Linux is
-built, tested and packaged. **Windows and macOS have not been compiled or run.** The Electron
+built, tested and packaged. **Windows and macOS compile and lint cleanly, tests included, and have
+not been run.** The Electron
 backend in `src/backend/` is still in the tree as the target of the end-to-end files that are not
 ported yet; nothing ships from it.
 
@@ -82,6 +83,16 @@ than Electron's in this measurement.** Service-level timings taken during the po
 staging 0.2 s and 2 Git processes against 3.1 s and 101; unstaging 0.9 s against 10.1 s; a discard
 preview 0.13 s against about 19 s.
 
+The packaged build on large generated repositories, one run each, opened untrusted (history only):
+
+|                                                 | 100,000 commits, 5,000 references | 100,000 files, 50 commits |
+| ----------------------------------------------- | --------------------------------- | ------------------------- |
+| Launch to first rendered document               | 513 ms                            | 368 ms                    |
+| Memory (PSS) of all processes, 10 s after ready | 398 MiB                           | 389 MiB                   |
+
+Memory does not grow with the repository. The renderer is one 965 kB script on purpose: compiling it
+took a median of 16 ms, so splitting it would not be noticed at start-up.
+
 ## Known defects and differences
 
 [The defect list](tauri-migration-defects.md) has 204 defects taken over from the original backend
@@ -98,17 +109,21 @@ Ordered by what blocks a release first.
 - [ ] Run the application on a real desktop session: moving, edge resizing, minimize/maximize and
       the frame on native Wayland and on X11; file dialogs, the clipboard, opening the browser and
       the file manager; HiDPI and zoom; an input method.
-- [ ] Exercise the system credential store. `OsKeyProvider` has never run: every test uses a
-      memory key provider on purpose.
-- [ ] Start the deb on a stock Ubuntu 24.04 or later. Ubuntu restricts the unprivileged user
-      namespaces the web-process sandbox needs; the package may need an AppArmor profile. CI lifts
-      the restriction on its runner and would not show the problem.
+- [x] Exercise the system credential store. The one test that uses `OsKeyProvider` ran in a container
+      against a private GNOME keyring: the key is written, read by a second instance and deleted.
+      With a locked keyring the store is reported as unreachable. KWallet, the macOS keychain and
+      the Windows credential manager have not been tried.
+- [x] Start the deb on a stock Ubuntu 24.04 or later. It aborted there: Ubuntu's AppArmor restricts
+      the user namespaces the web-process sandbox needs. The deb now installs a profile that allows
+      them. Tested in a virtual machine with Ubuntu 24.04.5; the web process has its sandbox. CI
+      starts the installed deb with the restriction in force.
 - [ ] Run the CI workflow. `.github/workflows/ci.yml` was only parsed.
-- [ ] Use real services once: a push and a fetch over HTTPS and SSH with the credential helper, a
-      GitHub, GitLab and Bitbucket account (OAuth device flow, token renewal, notifications), an AI
-      provider, a Git LFS server with TLS. All of these ran against fakes only.
-- [ ] Measure on a real session with a GPU and on a large repository (history paging, status with
-      100,000 files, memory over a long session). The one memory measurement shows no gain.
+- [ ] Use real services once: a GitHub, GitLab and Bitbucket account (OAuth device flow, token
+      renewal, notifications) and an AI provider. Tests run real clones, fetches, pulls and pushes
+      over HTTPS with the credential helper, over SSH with an agent and an encrypted key, and Git
+      LFS with TLS, but against servers on this machine; the hosting and AI services are fakes.
+- [ ] Measure on a real session with a GPU, and memory over a long session. Large repositories were
+      measured headless (see Measurements).
 
 ### Port the remaining end-to-end tests, then remove Electron
 
@@ -127,16 +142,17 @@ Ordered by what blocks a release first.
 
 ### Windows and macOS
 
-- [ ] Compile the workspace for both and run the Rust tests; fix what does not build. Nothing
-      platform-specific in the port has been compiled: file modes, process groups and job objects,
-      path and argument quoting for the credential helper and the sequence editor, WebView2 and
-      WKWebView behaviour, the window frame.
-- [ ] Windows Git: the runner now tries Git for Windows' standard locations after `PATH`
-      (untested). Decide whether to ship a pinned, checksummed MinGit as a bundle resource and
-      pass it as a further fallback; check that it contains the `sh`, `ssh` and `gpg` needed.
-- [ ] macOS: the stylesheet uses `light-dark()`, which needs Safari 17.5; the configured minimum
-      system version is 13.0. There is no WebDriver for WKWebView, so the end-to-end harness
-      cannot run there.
+- [x] Compile the workspace for both. It compiles and lints with `-D warnings`, tests included, for
+      `x86_64-pc-windows-gnu` and `aarch64-apple-darwin` (cross-checked in containers).
+- [ ] Run the Rust tests and the application on both. Not tried on a real system: file modes, process
+      groups and job objects, path and argument quoting for the credential helper and the sequence
+      editor, WebView2 and WKWebView behaviour, the window frame. There is no WebDriver for
+      WKWebView, so the end-to-end harness cannot run on macOS.
+- [x] Windows Git: the installer brings MinGit 2.56.1.2, pinned by checksum (`scripts/mingit.ts`),
+      as the last fallback after `PATH` and Git for Windows' standard locations. It has `sh` and
+      `ssh`; GnuPG and Git LFS are not in it. The installer has not been built on Windows.
+- [x] macOS: the stylesheet uses `light-dark()`, which needs the web view of macOS 14.5. That is now
+      the minimum system version.
 
 ### Defects to decide on
 
@@ -153,20 +169,20 @@ Ordered by what blocks a release first.
 
 ### Packaging and release
 
-- [ ] AppImage: it builds, but Tauri's bundling rewrites the path of `bwrap` inside the bundled
-      WebKit and the application aborts at start with the sandbox on. It is out of the default
-      packages and the release set. Either keep it out or find a bundling that keeps the sandbox.
-- [ ] Release assembly waits for the Windows and macOS installers; decide whether a Linux-only
-      release may be published.
+- [x] AppImage: it stays out. Tauri's bundling rewrites the path of `bwrap` inside the bundled WebKit,
+      and the application aborts at start with the sandbox on. Turning the sandbox off is not an
+      option, and the deb, the rpm and the Arch recipe cover the distributions with a new enough
+      WebKitGTK. `node scripts/package-tauri.ts appimage` still builds one for a later try.
+- [x] A release for Linux alone may be published, but only by a manual workflow run with
+      `linux_only`. A push publishes the installers of all systems or nothing.
 - [ ] Set the public maintainer contact for the deb and the rpm (repository variable
       `GIT_WORKBENCH_MAINTAINER`).
-- [ ] The notices list each Rust crate's name, version, license and repository, not the license
-      texts; decide whether that is enough.
-- [ ] Local packages were built on Fedora 44 and may need a newer glibc than other distributions
-      have; CI builds on `ubuntu-latest`.
+- [x] The notices contain the license texts of the Rust crates, not only their names.
+- [x] CI builds the packages on `ubuntu-24.04`, the oldest Ubuntu whose Git the application supports,
+      because a package needs the glibc it was built with. One built on Fedora 44 is for that system.
 - [ ] Rewrite [the release record](ci-releases.md) for the Tauri packages once CI has run.
 
 ### Small cleanups
 
-- [ ] The renderer bundle is one 966 kB chunk; split it if start-up time matters.
+- [x] The renderer bundle stays one chunk (see Measurements).
 - [ ] `src-tauri/examples/shell-harness` predates the end-to-end harness and is unused by it.
