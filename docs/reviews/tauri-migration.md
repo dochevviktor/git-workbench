@@ -163,9 +163,10 @@ Ordered by what blocks a release first.
 - [x] External tools: a tool runs until the user closes it, blocks nothing meanwhile, and what it saved
       decides whether a merge result is used.
 - [x] A stash is dropped, popped and renamed by its commit, not by its position in a list read earlier.
-- [ ] The 34 requests for later in that list: contract additions, a log for the backend slices,
-      one `for-each-ref` for the reference listing, and the schema checks in the core crate that
-      still count UTF-16 units where the contract counts code points.
+- [ ] The requests for later in that list. Five are done, six were decided against (the list says
+      why), 23 are left: contract additions, a log for the backend slices, one `for-each-ref` for the
+      reference listing, and the schema checks in the core crate that still count UTF-16 units where
+      the contract counts code points.
 
 ### Packaging and release
 

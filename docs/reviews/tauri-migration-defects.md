@@ -653,38 +653,38 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 
 - A log that the backend's channels can write to, so that problems after a commit are not lost (e2, c1).
 - A mark on untracked nested repositories in the working-changes result, so that "stage all" can leave them out and explain it (e2).
-- An environment option for the user's global Git configuration, so that tests cannot read or change the developer's own (e8).
 - Turn the errors of reading an old file version into their own messages when saving it (e1).
 - The commit ID in the error of a selected-files stash that was saved but not cleaned up (e2).
 - Keep an operation's own message after a cancellation, so that it reaches the status line (d2).
 - Compare what is left of a stopped AI agent's process handling with the original; three differences could be closed (b9, by reading).
 - A function that tells whether a Git-flow journal fits its size limit, in place of a temporary copy (d5).
 - A neutral place for the person and date types that history and commit share (c1).
-- Let the test steps made directly with Git use the other channels now that all are in one build (e2).
 - A list of the changed paths per worktree, with hidden edits marked, for the removal dialog (b5).
 - A sign that the worktree list or a count of changes is incomplete (b5).
 - A sign on a history page that its list of references is incomplete (b3).
 - A field that says an account's renewed authorization could not be saved yet (b7).
-- Writing Git's commit-graph file, which cut a first history page from about 240 ms to 67 ms in a test repository (b3).
 - Reading references beside the history, which would save about 15 to 25 ms on the test repository (b3).
 - Treating "not a folder" like "not found" when a working file is looked at (b1, d1).
-- A way to cancel the lookup of LFS payloads (b1).
-- Reporting every command of an operation, for exact lists with verbose output (b10).
 - The strict UUID rule of the contract in the shared check, which accepts more (a2, a4, b6; state unclear in the reports).
-- Writing each contract sample in one piece, so that tests can record them in parallel (b10).
 - One definition of the type for a changed file's status, now defined twice (a5, b0; state unclear in the reports).
 - Shared helpers for optional and empty request fields instead of private copies (a3, b6; state unclear in the reports).
 - Clearing the secrets of a credential session as soon as Git's output has been cleaned (a1).
-- The response head for answers that are too large, and all values of a repeated header (a7).
 - Reporting whether an AI agent read all its input, to show the original's message again (a8).
 - Removal of the unused older search for nested repositories (b4).
-- Git LFS on the build server, so that its tests do not skip themselves (b2, e6).
 - Tests should remove the temporary configuration folder that each test process leaves behind (a1).
-- A check at startup that every channel has a handler (shell).
-- `AGENTS.md`, `docs/architecture.md` and the plan still describe Electron; they need the Tauri test recipe (shell).
 - Closing or refreshing tabs of a worktree whose removal left files behind (b5).
 - Saying after a cancelled submodule action that part of the work may remain (b4).
-- A migration of accounts saved by the Electron version, if it is wanted (a7).
+
+## Decided against
+
+Requests of the work packages that were looked at and will not be done, with the reason.
+
+- Writing Git's commit-graph file (b3). It made a first history page faster in a test repository (67 ms against 240 ms), but it writes into the user's repository without being asked, and Git's own maintenance writes the same file.
+- A migration of accounts saved by the Electron version (a7). Their credentials are sealed with a key only Electron can read. The accounts stay listed and ask for a new token.
+- Reporting every command of an operation (b10). The verbose output lists the commands the operation shows while it runs. Reads are left out, and a command that directly repeats is listed once; that is enough to follow what happened.
+- Test steps through the application's channels instead of Git (e2). A fixture made by the code under test would hide its mistakes.
+- The response head of answers that are too large, and all values of a repeated header (a7). No provider needs either.
+- A way to cancel the lookup of LFS payloads (b1). It only reads, and ends by itself after at most 20 seconds.
 
 ## Packages
 
