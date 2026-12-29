@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import {
   compareVersions,
   digestFile,
+  isLinuxOnly,
   readReleaseVersion,
   releaseFiles,
   releaseRepository,
@@ -112,19 +113,26 @@ export async function publishRelease(options: {
   const tagged = await tagRevision(api, tag);
   if (tagged && tagged !== revision)
     throw new Error(`${tag} points to another commit. Tags are never moved.`);
+  const has = (extension: string) => artifacts.some(({ file }) => file.endsWith(extension));
   const body = [
     `Git Workbench ${version}`,
     '',
     `Source commit: ${revision}`,
     '',
-    '- Windows x64: download the .exe installer.',
-    '- Debian / Ubuntu x64: install the .deb with apt.',
+    ...(has('.exe') ? ['- Windows x64: download the .exe installer.'] : []),
+    '- Debian 13 / Ubuntu 24.04 or newer, x64: install the .deb with apt.',
     '- Fedora x64: install the .rpm with dnf.',
-    '- macOS Intel / Apple Silicon: open the universal .dmg and drag the app to Applications.',
+    ...(has('.dmg')
+      ? ['- macOS Intel / Apple Silicon: open the universal .dmg and drag the app to Applications.']
+      : []),
     '- Arch: extract the git-workbench-bin source archive and run makepkg -si. The PKGBUILD and .SRCINFO are also attached.',
     '',
-    'Git 2.43 or newer is required. The .deb, .rpm and Arch packages depend on it; elsewhere install it separately.',
-    'Windows builds are unsigned. macOS uses an ad-hoc signature, without Developer ID signing or notarization; OS trust warnings are expected.',
+    ...(has('.exe') || has('.dmg')
+      ? [
+          'Git 2.43 or newer is required. The .deb, .rpm and Arch packages depend on it; elsewhere install it separately.',
+          'Windows builds are unsigned. macOS uses an ad-hoc signature, without Developer ID signing or notarization; OS trust warnings are expected.',
+        ]
+      : ['This release is for Linux only. The packages install the Git, WebKitGTK and sandbox they need.']),
     'The AUR recipe is attached here; yay -S git-workbench-bin requires a separate AUR submission.',
     'Verify downloads with SHA256SUMS. Updates are manual; keep the previous installer for rollback.',
   ].join('\n');
@@ -196,6 +204,7 @@ export async function verifyReleaseArtifacts(
   directory: string,
   version: string,
   revision: string,
+  linuxOnly = false,
 ): Promise<Artifact[]> {
   const manifest = object(JSON.parse(await readFile(join(directory, 'artifact-manifest.json'), 'utf8')));
   const lock = await digestFile('package-lock.json');
@@ -207,7 +216,7 @@ export async function verifyReleaseArtifacts(
     !Array.isArray(manifest.artifacts)
   )
     throw new Error('Release manifest does not match the version, source commit and lockfile.');
-  const expected = releaseFiles(version);
+  const expected = releaseFiles(version, linuxOnly);
   if (manifest.artifacts.length !== expected.length)
     throw new Error('Release manifest has an incomplete artifact set.');
   const artifacts: Artifact[] = [];
@@ -289,7 +298,7 @@ if (import.meta.main) {
     throw new Error('Only the default branch can publish releases.');
   const version = await readReleaseVersion();
   const directory = resolve(process.argv[2] ?? 'release');
-  const artifacts = await verifyReleaseArtifacts(directory, version, revision);
+  const artifacts = await verifyReleaseArtifacts(directory, version, revision, isLinuxOnly());
   const result = await publishRelease({ api, directory, version, revision, branch, artifacts });
   console.info(result);
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${result}\n`);

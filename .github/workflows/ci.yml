@@ -10,6 +10,10 @@ on:
         description: Run the Linux large-repository performance budgets
         type: boolean
         default: false
+      linux_only:
+        description: Release for Linux alone, without the Windows and macOS installers
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -17,6 +21,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # Read by the release scripts. A push never asks for it, so it publishes all installers or nothing.
+  GIT_WORKBENCH_LINUX_ONLY: ${{ inputs.linux_only == true }}
 
 jobs:
   # The npm checks, and the end-to-end suite of the Electron application it was written for.
@@ -325,9 +333,13 @@ jobs:
         env:
           COMPLETE: ${{ hashFiles('release/*.exe') != '' && hashFiles('release/*.dmg') != '' }}
         run: |
+          if [ "$GIT_WORKBENCH_LINUX_ONLY" = true ]; then
+            rm -f release/*.exe release/*.dmg
+            COMPLETE=true
+          fi
           echo "complete=$COMPLETE" >> "$GITHUB_OUTPUT"
           if [ "$COMPLETE" != true ]; then
-            echo '::warning::No release was assembled: the Windows or macOS installer is missing.'
+            echo '::warning::No release was assembled: the Windows or macOS installer is missing. A manual run can release for Linux alone.'
           fi
       - name: Generate AUR files and complete release checksums
         id: prepare

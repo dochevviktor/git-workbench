@@ -44,15 +44,26 @@ export function packageNames(version: string) {
   };
 }
 
-/** What a release needs. No AppImage: it cannot start yet (`scripts/package-tauri.ts`). */
-export function installerNames(version: string): string[] {
-  const { deb, rpm, nsis, dmg } = packageNames(version);
-  return [deb, rpm, nsis, dmg].map(({ file }) => file);
+/**
+ * Whether this release is for Linux alone. Only a manually started workflow can ask for it: a push
+ * publishes the installers of all systems or nothing.
+ */
+export function isLinuxOnly(environment: NodeJS.ProcessEnv = process.env): boolean {
+  return environment.GIT_WORKBENCH_LINUX_ONLY === 'true';
 }
 
-export function releaseFiles(version: string): string[] {
+/**
+ * The installers of a release. No AppImage: WebKitGTK's sandbox cannot start from one
+ * (`scripts/package-tauri.ts`).
+ */
+export function installerNames(version: string, linuxOnly = false): string[] {
+  const { deb, rpm, nsis, dmg } = packageNames(version);
+  return [deb, rpm, ...(linuxOnly ? [] : [nsis, dmg])].map(({ file }) => file);
+}
+
+export function releaseFiles(version: string, linuxOnly = false): string[] {
   return [
-    ...installerNames(version),
+    ...installerNames(version, linuxOnly),
     'PKGBUILD',
     'git-workbench-bin.SRCINFO',
     `git-workbench-bin-${version}.tar.gz`,

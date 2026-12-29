@@ -11,6 +11,7 @@ import {
   compareVersions,
   digestFile,
   installerNames,
+  isLinuxOnly,
   readReleaseVersion,
   releaseFiles,
   releaseRepository,
@@ -140,6 +141,7 @@ it('assembles a complete fixture bundle without npm dependencies and excludes st
     GITHUB_OUTPUT: join(root, 'outputs'),
     GITHUB_SHA: sourceRevision,
     GITHUB_REPOSITORY: 'test/fixtures',
+    GIT_WORKBENCH_LINUX_ONLY: 'false',
   };
   await execute(process.execPath, [resolve('scripts/prepare-release.ts'), root], { env });
   expect((await verifyReleaseArtifacts(root, version, sourceRevision)).map((item) => item.file)).toEqual([
@@ -158,6 +160,28 @@ it('assembles a complete fixture bundle without npm dependencies and excludes st
   await expect(
     execute(process.execPath, [resolve('scripts/prepare-release.ts'), root], { env }),
   ).rejects.toThrow();
+
+  // Only when a release for Linux alone was asked for do the other installers not have to be there.
+  await execute(process.execPath, [resolve('scripts/prepare-release.ts'), root], {
+    env: { ...env, GIT_WORKBENCH_LINUX_ONLY: 'true' },
+  });
+  await expect(verifyReleaseArtifacts(root, version, sourceRevision)).rejects.toThrow('incomplete');
+  const linux = await verifyReleaseArtifacts(root, version, sourceRevision, true);
+  expect(linux.map((item) => item.file)).toEqual([
+    `git-workbench-${version}-linux-amd64.deb`,
+    `git-workbench-${version}-linux-x86_64.rpm`,
+    'PKGBUILD',
+    'git-workbench-bin.SRCINFO',
+    `git-workbench-bin-${version}.tar.gz`,
+    'artifact-manifest.json',
+    'SHA256SUMS',
+  ]);
+});
+
+it('takes only the exact word of a manual run for a release for Linux alone', () => {
+  expect(isLinuxOnly({ GIT_WORKBENCH_LINUX_ONLY: 'true' })).toBe(true);
+  for (const value of ['false', '', '1', undefined])
+    expect(isLinuxOnly({ GIT_WORKBENCH_LINUX_ONLY: value })).toBe(false);
 });
 
 type RemoteRelease = { id: number; tag_name: string; target_commitish: string; draft: boolean };
