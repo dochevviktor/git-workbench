@@ -237,8 +237,9 @@ fn present_files(root: &Path, marked: Vec<(Vec<u8>, bool)>) -> Result<Vec<Marked
     Ok(present)
 }
 
+/// The path that Git prints as these bytes.
 #[cfg(unix)]
-fn native(path: &[u8]) -> PathBuf {
+pub(in crate::repositories) fn native(path: &[u8]) -> PathBuf {
     PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path))
 }
 
@@ -248,7 +249,7 @@ fn link_bytes(target: &Path) -> Vec<u8> {
 }
 
 #[cfg(not(unix))]
-fn native(path: &[u8]) -> PathBuf {
+pub(in crate::repositories) fn native(path: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(path).into_owned())
 }
 

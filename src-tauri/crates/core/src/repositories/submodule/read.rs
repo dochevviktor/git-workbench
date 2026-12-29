@@ -31,7 +31,7 @@ const CHILD_COUNT_LIMIT: usize = 100_000;
 /// Enough for about 300,000 changed or ignored files.
 const CHILD_STATUS_LIMIT: usize = 32 * 1024 * 1024;
 /// For listings that grow with the repository. An index entry takes about 85 bytes.
-const LISTING_LIMIT: usize = 256 * 1024 * 1024;
+pub(super) const LISTING_LIMIT: usize = 256 * 1024 * 1024;
 
 static DEFINITION_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^submodule\.([^\n\r\x{2028}\x{2029}]+)\.(path|url|branch)$").expect("a valid built-in pattern")
@@ -585,16 +585,16 @@ fn apply_staged_changes(head: &[(String, String)], staged: &[u8], unmerged: &[u8
     entries.into_iter().collect()
 }
 
-struct Gitlink {
-    id: String,
+pub(super) struct Gitlink {
+    pub(super) id: String,
     /// The third field: the object ID of `ls-tree`, the stage of `ls-files`.
     third: String,
-    path: String,
+    pub(super) path: String,
 }
 
 /// The mode-160000 records of `ls-tree -z` and `ls-files --stage -z`, with the object ID in field
 /// `id_field`.
-fn gitlinks(output: &[u8], id_field: usize) -> impl Iterator<Item = Gitlink> + '_ {
+pub(super) fn gitlinks(output: &[u8], id_field: usize) -> impl Iterator<Item = Gitlink> + '_ {
     output
         .split(|byte| *byte == 0)
         .filter(|record| record.starts_with(b"160000 "))
@@ -791,7 +791,7 @@ pub(super) async fn read_sources(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<
 
 /// The commit checked out in the child, or `None` when the directory is not a repository of its
 /// own. An existing empty submodule directory otherwise discovers the parent repository's `HEAD`.
-async fn read_child_head(runner: &dyn GitRun, child_cwd: &Path) -> Result<Option<String>> {
+pub(super) async fn read_child_head(runner: &dyn GitRun, child_cwd: &Path) -> Result<Option<String>> {
     let marker = tokio::fs::symlink_metadata(child_cwd.join(".git")).await?;
     if marker.is_symlink() {
         return Ok(None);

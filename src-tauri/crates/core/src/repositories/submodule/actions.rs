@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::read::read_sources;
+use super::overwritten::refuse_overwriting;
+use super::read::{read_child_head, read_sources};
 use super::{
     is_safe_submodule_path, read_options, read_submodule_context, resolve, safe_directory_path,
     ApplySubmoduleActionInput, RepositorySubmodule, RepositorySubmoduleAction, RepositorySubmoduleActionKind,
@@ -25,7 +26,7 @@ const MUTATION_TIMEOUT_MS: u64 = 10 * 60_000;
 const MUTATION_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const MESSAGE_LIMIT: usize = 512;
-const BLOCKED_PATH_LIMIT: usize = 200;
+pub(super) const BLOCKED_PATH_LIMIT: usize = 200;
 const FAILED_AFTERWARDS: &str = " The change is complete, but Git or a hook reported a failure.";
 const NOT_READ_AGAIN: &str = " The submodule list could not be read again. Refresh it.";
 
@@ -54,6 +55,19 @@ struct Execution {
     printed: bool,
     /// Why the action stopped, if it did.
     failure: Option<Error>,
+}
+
+impl Execution {
+    fn failed(error: Error) -> Self {
+        let output = error.git_command().map_or_else(String::new, |command| {
+            output_text(&command.stdout_text(), &command.stderr)
+        });
+        Self {
+            output,
+            printed: false,
+            failure: Some(error),
+        }
+    }
 }
 
 /// Applies one explicit submodule action and returns a fresh read for the renderer.
@@ -99,7 +113,21 @@ pub async fn apply_submodule_action(
     let existed = exists(&target).await;
     let had_repository = exists(&target.join(".git")).await;
 
-    let execution = execute(runner, input, &cwd, &before).await;
+    let mut examined = Ok(None);
+    if let (
+        RepositorySubmoduleAction::Init { recursive, .. } | RepositorySubmoduleAction::Update { recursive, .. },
+        Some(commit),
+    ) = (
+        action,
+        selected.and_then(|submodule| submodule.revisions.index.as_deref()),
+    ) {
+        examined = refuse_overwriting(runner, input, &path, commit, *recursive).await;
+    }
+    let execution = match examined {
+        Ok(None) => execute(runner, input, &cwd, &before).await,
+        Ok(Some(refusal)) => return Ok(blocked(action.kind(), refusal, before, String::new())),
+        Err(error) => Execution::failed(error),
+    };
     if let Some(error) = execution
         .failure
         .as_ref()
@@ -591,7 +619,7 @@ pub(super) async fn refuse_unrelated_repository(
 }
 
 /// The directory exists and is not empty.
-async fn has_entries(directory: &Path) -> Result<bool> {
+pub(super) async fn has_entries(directory: &Path) -> Result<bool> {
     match tokio::fs::read_dir(directory).await {
         Ok(mut entries) => Ok(entries.next_entry().await?.is_some()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -634,29 +662,54 @@ async fn execute(
         commands.push(update_arguments(path, true));
     }
     for (step, arguments) in commands.into_iter().enumerate() {
-        match run(runner, input, cwd, arguments).await {
+        if step == 1 {
+            // An existing repository can be added, with submodules in it that hold files.
+            if let Err(error) = examine_added(runner, input).await {
+                return Execution {
+                    printed: execution.printed,
+                    ..Execution::failed(error)
+                };
+            }
+        }
+        match run(runner, input, cwd, arguments, false).await {
             Ok(result) if step == 0 => {
                 execution.printed = !result.stdout.is_empty();
                 execution.output = output_text(&result.text(), &result.stderr);
             }
             Ok(_) => {}
             Err(error) => {
-                if let Some(command) = error.git_command() {
-                    execution.output = output_text(&command.stdout_text(), &command.stderr);
-                }
-                execution.failure = Some(error);
-                break;
+                return Execution {
+                    printed: execution.printed,
+                    ..Execution::failed(error)
+                };
             }
         }
     }
     execution
 }
 
-async fn run(
+async fn examine_added(runner: &dyn GitRun, input: &ApplySubmoduleActionInput) -> Result<()> {
+    let RepositorySubmoduleAction::Add { path, .. } = &input.action else {
+        return Ok(());
+    };
+    let Some(commit) = read_child_head(runner, &resolve(&input.repository.cwd, path)).await? else {
+        return Ok(());
+    };
+    match refuse_overwriting(runner, input, path, &commit, true).await? {
+        Some(refusal) => Err(Error::operation_failed(refusal.message)),
+        None => Ok(()),
+    }
+}
+
+/// Runs a command that changes something. `recorded` says that its remote was named by a repository
+/// and not by the user, which is what Git goes by for `protocol.*.allow`. `git submodule` sets it
+/// for its own commands.
+pub(super) async fn run(
     runner: &dyn GitRun,
     input: &ApplySubmoduleActionInput,
     cwd: &Path,
     arguments: Vec<String>,
+    recorded: bool,
 ) -> Result<CommandResult> {
     if let Some(on_command) = &input.on_command {
         let shown: Vec<String> = arguments
@@ -679,12 +732,15 @@ async fn run(
             }
         },
     ));
-    let options = RunOptions::new(cwd)
+    let mut options = RunOptions::new(cwd)
         .timeout_ms(MUTATION_TIMEOUT_MS)
         .max_output_bytes(MUTATION_OUTPUT_LIMIT)
         .cancel(input.cancel.clone())
         .authentication(AuthPolicy::Prompt)
         .on_stderr(collector.callback());
+    if recorded {
+        options = options.env("GIT_PROTOCOL_FROM_USER", "0");
+    }
     let result = runner.run(&arguments, options).await;
     collector.flush();
     result

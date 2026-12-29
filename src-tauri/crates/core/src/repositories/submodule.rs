@@ -13,6 +13,7 @@
 
 mod actions;
 mod comparison;
+mod overwritten;
 mod read;
 
 use std::path::{Path, PathBuf};

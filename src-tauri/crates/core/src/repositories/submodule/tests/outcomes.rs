@@ -26,7 +26,9 @@ async fn a_failing_checkout_hook_does_not_hide_that_the_update_completed() {
 #[tokio::test]
 async fn a_checkout_that_did_not_happen_is_not_classified_by_what_a_hook_prints() {
     let f = Fixture::new().await;
-    f.point("modules/demo", &"1".repeat(40)).await;
+    let latest = f.commit(&f.source, "module.txt", "two\n", "Two").await;
+    f.git(&f.child(), &["fetch", "--quiet"]).await;
+    f.point("modules/demo", &latest).await;
     let refuse = Recorder::intercepting(&f, |args| {
         changes_something(args).then(|| git_failure(args, "conflict, dirty, already exists"))
     });
