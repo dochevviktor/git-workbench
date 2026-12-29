@@ -65,6 +65,8 @@ async function checkContents(root: string, dependencies: string | undefined): Pr
   const notices = await readFile(join(root, 'usr/lib/git-workbench/THIRD_PARTY_NOTICES.txt'), 'utf8');
   if (!/^react \d/mu.test(notices) || !/^tauri \d/mu.test(notices))
     throw new Error('The notices must name both the npm packages and the Rust crates.');
+  if (!notices.includes('License texts of the Rust crates') || !notices.includes('Mozilla Public License'))
+    throw new Error('The notices must carry the license texts of the Rust crates.');
   if (dependencies !== undefined)
     for (const needed of [
       /\bgit \(?>= /u,
