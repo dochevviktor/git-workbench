@@ -397,7 +397,10 @@ async fn every_action_runs_its_exact_command() {
             json!({ "kind": "delete-tag", "fullName": "refs/tags/v1", "remoteNames": ["origin"] }),
             vec![
                 (
-                    "push --progress --porcelain --no-follow-tags -- origin :refs/tags/v1".into(),
+                    format!(
+                        "push --progress --porcelain --no-follow-tags --force-with-lease=refs/tags/v1:{id} \
+                         -- origin :refs/tags/v1"
+                    ),
                     NETWORK,
                 ),
                 ("tag --delete v1".into(), READ),

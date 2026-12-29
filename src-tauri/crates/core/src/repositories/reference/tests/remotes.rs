@@ -235,6 +235,38 @@ async fn deletes_a_tag_on_every_selected_remote() {
     assert_eq!(output(local, &["tag", "--list"]).await, None);
 }
 
+/// Somebody moved the tag on one remote, and another remote never had it.
+#[tokio::test]
+async fn keeps_a_tag_on_a_remote_where_it_is_another_one() {
+    let fixture = Fixture::published().await;
+    let backup = add_second_remote(&fixture, "backup").await;
+    let local = &fixture.local;
+    local.git(&["tag", "-a", "-m", "one", "v1"]).await;
+    local.git(&["push", "--quiet", "origin", "refs/tags/v1"]).await;
+    let moved = push_from_elsewhere(&fixture, "main").await;
+    fixture.remote_git(&["update-ref", "refs/tags/v1", &moved]).await;
+    let refused = apply(local, delete_tag("v1", &["backup", "origin"])).await;
+    let (message, _) = assert_blocked(&refused, Reason::Other, false);
+    assert_eq!(
+        message,
+        format!(
+            "The local reference was retained. The tag on 'origin' is another one ({}), so it was not deleted there. To \
+             review it, delete the tag only here and fetch the tags of that remote. Completed remotes: backup.",
+            &moved[..7]
+        )
+    );
+    assert_eq!(fixture.remote_git(&["rev-parse", "refs/tags/v1"]).await, moved);
+    assert_eq!(local.git(&["tag", "--list"]).await, "v1");
+    assert_eq!(local.git_in(&backup, &["tag", "--list"]).await, "");
+
+    // What the message says leads to the deletion.
+    assert_applied(&apply(local, delete_tag("v1", &[])).await);
+    local.git(&["fetch", "--quiet", "--tags", "origin"]).await;
+    assert_applied(&apply(local, delete_tag("v1", &["origin", "backup"])).await);
+    assert_eq!(fixture.remote_git(&["tag", "--list"]).await, "");
+    assert_eq!(output(local, &["tag", "--list"]).await, None);
+}
+
 #[tokio::test]
 async fn refuses_an_upstream_deletion_without_a_remote_upstream() {
     let fixture = Fixture::published().await;

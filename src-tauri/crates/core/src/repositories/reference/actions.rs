@@ -14,7 +14,7 @@ use super::{
     RepositoryReferenceFailureReason as Reason, RepositoryReferenceStartPoint, RepositoryReferenceTracking,
     StaleReferenceSnapshotError, REFERENCE_READ_TIMEOUT_MS,
 };
-use crate::dto::{HeadState, OperationKind, RepositoryHead};
+use crate::dto::{FailureReason, HeadState, OperationKind, RepositoryHead};
 use crate::git::{redact_url_credentials, AuthPolicy, GitRun, RunOptions};
 use crate::ipc::validate::is_repository_id;
 use crate::repositories::branch_deletion::{
@@ -96,7 +96,9 @@ struct RemoteUpdate {
     /// The reference on the remote, which for a branch is its configured upstream.
     full_name: String,
     deleting: bool,
-    /// The commit a branch may be deleted at: the one the last fetch brought here.
+    /// The object the reference may be deleted at on the remote. For a branch that is the commit the
+    /// last fetch brought here. What a tag is on the remote is not known here; the user reviewed the
+    /// tag of this repository.
     reviewed: Option<String>,
 }
 
@@ -256,17 +258,12 @@ pub async fn apply_reference_action(
 
     forget_configuration(runner, cwd, &forced).await;
     // The remote-tracking branch is gone as well, so the commit is named to bring the branch back with.
-    let deleted_upstream = update
-        .reviewed
-        .iter()
-        .flat_map(|commit| update.remotes.iter().map(move |remote| (remote, commit)))
-        .map(|(remote, commit)| {
-            let name = update
-                .full_name
-                .strip_prefix("refs/heads/")
-                .unwrap_or(&update.full_name);
-            format!("Deleted remote branch {remote}/{name} (was {commit}).\n")
-        })
+    let branch = update.full_name.strip_prefix("refs/heads/");
+    let deleted_upstream = branch
+        .zip(update.reviewed.as_ref())
+        .into_iter()
+        .flat_map(|deleted| update.remotes.iter().map(move |remote| (remote, deleted)))
+        .map(|(remote, (name, commit))| format!("Deleted remote branch {remote}/{name} (was {commit}).\n"))
         .collect::<String>();
     if !update.deleting {
         if let Some(failure) = update_remotes(runner, input, &plan, &update).await {
@@ -341,6 +338,7 @@ fn remote_update(context: &RepositoryReferenceContext, action: &Action) -> Remot
             remote_names,
         } => {
             let mut seen = HashSet::new();
+            let tag = context.tags.iter().find(|tag| tag.full_name == *full_name);
             RemoteUpdate {
                 remotes: remote_names
                     .iter()
@@ -350,7 +348,7 @@ fn remote_update(context: &RepositoryReferenceContext, action: &Action) -> Remot
                     .collect(),
                 full_name: full_name.clone(),
                 deleting: true,
-                reviewed: None,
+                reviewed: tag.map(|tag| tag.object_id.clone()),
             }
         }
         Action::DeleteBranch {
@@ -409,7 +407,7 @@ async fn update_remotes(
     for remote in &update.remotes {
         let mut args = git_args!["push", "--progress", "--porcelain", "--no-follow-tags"];
         if let Some(commit) = &update.reviewed {
-            // Commits that somebody else pushed since the last fetch are nowhere here.
+            // What somebody else pushed there meanwhile is nowhere here.
             args.push(format!("--force-with-lease={full_name}:{commit}"));
         }
         args.extend(git_args![
@@ -442,14 +440,30 @@ async fn update_remotes(
             .map(|command| display_output(&command.stdout_text(), &command.stderr))
             .unwrap_or_default();
         let explanation = if output.is_empty() {
-            "Remote update did not complete. Refresh before retrying."
+            "Remote update did not complete. Refresh before retrying.".to_owned()
         } else {
             let kind = if update.deleting {
                 OperationKind::DeleteRemoteBranch
             } else {
                 OperationKind::Push
             };
-            classify_network_failure(kind, &output).message
+            let failure = classify_network_failure(kind, &output);
+            if failure.reason == FailureReason::Lease && full_name.starts_with("refs/tags/") {
+                match remote_object(runner, input, remote, full_name).await {
+                    // Not there, so there is nothing to delete.
+                    Ok(None) => {
+                        completed.push(remote);
+                        continue;
+                    }
+                    Ok(Some(object)) => other_tag(
+                        remote,
+                        &format!("is another one ({})", object.get(..7).unwrap_or(&object)),
+                    ),
+                    Err(_) => other_tag(remote, "is not the one here"),
+                }
+            } else {
+                failure.message.to_owned()
+            }
         };
         let kept = if update.deleting {
             "The local reference was retained."
@@ -472,6 +486,35 @@ async fn update_remotes(
         });
     }
     None
+}
+
+fn other_tag(remote: &str, difference: &str) -> String {
+    format!(
+        "The tag on '{remote}' {difference}, so it was not deleted there. To review it, delete the tag only here and \
+         fetch the tags of that remote."
+    )
+}
+
+/// The object a reference names on the remote now.
+async fn remote_object(
+    runner: &dyn GitRun,
+    input: &ReferenceActionInput,
+    remote: &str,
+    full_name: &str,
+) -> Result<Option<String>> {
+    let options = RunOptions::new(&input.context.cwd)
+        .timeout_ms(PUSH_TIMEOUT_MS)
+        .max_output_bytes(REFERENCE_WRITE_OUTPUT_LIMIT)
+        .cancel(input.cancel.clone())
+        .authentication(AuthPolicy::Prompt);
+    let listed = runner
+        .run(&git_args!["ls-remote", "--refs", "--", remote, full_name], options)
+        .await?
+        .text();
+    Ok(listed.lines().find_map(|line| {
+        let (object, name) = line.split_once('\t')?;
+        (name == full_name).then(|| object.to_owned())
+    }))
 }
 
 /// The branches an action deletes whether or not they are merged. Without force Git itself refuses
