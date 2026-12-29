@@ -220,6 +220,40 @@ fn temporary_directory(prefix: &str) -> Result<tempfile::TempDir> {
     Ok(tempfile::Builder::new().prefix(prefix).tempdir()?)
 }
 
+/// The failure after the changes were saved as the stash `stash` and before all of them were gone
+/// from the working tree. `saved` says what was saved.
+pub(super) fn saved_but_not_removed(saved: &str, stash: &str, cause: &Error) -> Error {
+    let why = if cause.is_cancelled() {
+        "the operation was cancelled before Git had removed all of the saved changes from the working tree"
+    } else if cause.is_timeout() {
+        "Git took too long to remove all of the saved changes from the working tree"
+    } else {
+        "Git could not remove all of the saved changes from the working tree"
+    };
+    Error::operation_failed(format!(
+        "{saved} saved as stash {}, but {why}. Review the retained stash and remaining changes before applying it.",
+        short_id(stash)
+    ))
+}
+
+fn perhaps_saved() -> Error {
+    Error::operation_failed(
+        "The stash list could not be read, so it is not known whether the changes were saved. Review the stash list \
+         and the remaining changes before saving them again.",
+    )
+}
+
+pub(super) fn short_id(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// The stash made since the list had `previous` entries. After a failure nothing else tells.
+pub(super) async fn added_stash(runner: &dyn GitRun, options: RunOptions, previous: usize) -> Result<Option<String>> {
+    let stashes = stash_commits(runner, options).await.map_err(|_| perhaps_saved())?;
+    let added = stashes.len() > previous;
+    Ok(stashes.into_iter().next().filter(|_| added))
+}
+
 /// The commits of the stash list, newest first. The whole list tells whether a stash was added: one
 /// made twice within a second can have the ID of the one before it.
 pub(super) async fn stash_commits(runner: &dyn GitRun, options: RunOptions) -> Result<Vec<String>> {
@@ -374,9 +408,7 @@ pub async fn save_selected_file_stash(runner: &dyn GitRun, input: SelectedFileSt
             .cancel(Some(input.cancel.clone()));
         runner.run(&args, options).await.map(|_| ())
     };
-    let stashes = stash_commits(runner, options.clone()).await?;
-    let added = stashes.len() > previous;
-    let Some(stash) = stashes.into_iter().next().filter(|_| added) else {
+    let Some(stash) = added_stash(runner, options.clone(), previous).await? else {
         pushed?;
         return refused("There are no local changes to stash.");
     };
@@ -422,9 +454,7 @@ pub async fn save_selected_file_stash(runner: &dyn GitRun, input: SelectedFileSt
     };
     match removed.await {
         Ok(()) => Ok(stash),
-        Err(_) => Err(Error::operation_failed(
-            "The selected files were saved as a stash, but Git could not remove all of their changes. Review the retained stash and remaining changes before applying it.",
-        )),
+        Err(cause) => Err(saved_but_not_removed("The selected files were", &stash, &cause)),
     }
 }
 
@@ -582,7 +612,8 @@ pub async fn save_partial_stash(runner: &dyn GitRun, input: PartialStashInput<'_
     )
     .await
     {
-        if stash_commits(runner, options.clone()).await?.first() != Some(&stash) {
+        let stashes = stash_commits(runner, options.clone()).await;
+        if stashes.map_err(|_| perhaps_saved())?.first() != Some(&stash) {
             return Err(error);
         }
     }
@@ -594,9 +625,7 @@ pub async fn save_partial_stash(runner: &dyn GitRun, input: PartialStashInput<'_
     };
     match removed.await {
         Ok(_) => Ok(stash),
-        Err(_) => Err(Error::operation_failed(
-            "The selection was saved, but Git could not remove all of it from the working tree. Review the retained stash and remaining changes before applying it.",
-        )),
+        Err(cause) => Err(saved_but_not_removed("The selection was", &stash, &cause)),
     }
 }
 

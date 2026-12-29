@@ -112,6 +112,10 @@ fn message<T: std::fmt::Debug>(result: Result<T>) -> String {
         .clone()
 }
 
+async fn stash_id(repository: &TempRepo) -> String {
+    repository.git(&["rev-parse", "refs/stash"]).await[..7].to_owned()
+}
+
 fn saved_but_not_removed<T: std::fmt::Debug>(result: Result<T>) -> String {
     let error = result.expect_err("the changes are still there");
     let expected = error.as_expected().unwrap_or_else(|| panic!("{error:?}"));
@@ -417,7 +421,7 @@ async fn an_edit_after_the_stash_is_stored_leaves_both_and_says_so() {
     .await;
     assert_eq!(
         saved_but_not_removed(result),
-        "The selection was saved, but Git could not remove all of it from the working tree. Review the retained stash and remaining changes before applying it."
+        format!("The selection was saved as stash {}, but Git could not remove all of the saved changes from the working tree. Review the retained stash and remaining changes before applying it.", stash_id(&repository).await)
     );
     assert_eq!(repository.read("file.txt"), "external edit\n");
     assert_eq!(
@@ -632,7 +636,7 @@ async fn a_directory_in_the_place_of_a_stashed_deletion_is_kept_and_reported() {
     repository.git(&["rm", "--quiet", "gone"]).await;
     repository.write("gone/inside", "new work\n");
     let result = stash_files(&repository, &["gone"], &[], false).await;
-    assert!(saved_but_not_removed(result).starts_with("The selected files were saved as a stash, but"));
+    assert!(saved_but_not_removed(result).starts_with("The selected files were saved as stash "));
     assert_eq!(repository.read("gone/inside"), "new work\n");
     assert_eq!(stash_count(&repository).await, 1);
 }
@@ -672,7 +676,7 @@ async fn a_lock_after_the_files_are_saved_is_reported_with_the_retained_stash() 
     let result = stash_files_with(&recorder, &repository, &["a"], &[], false, &CancellationToken::new()).await;
     assert_eq!(
         saved_but_not_removed(result),
-        "The selected files were saved as a stash, but Git could not remove all of their changes. Review the retained stash and remaining changes before applying it."
+        format!("The selected files were saved as stash {}, but Git could not remove all of the saved changes from the working tree. Review the retained stash and remaining changes before applying it.", stash_id(&repository).await)
     );
     fs::remove_file(lock).unwrap();
     assert_eq!(show(&repository, "refs/stash:a").await, "work\n");
@@ -691,7 +695,7 @@ async fn a_file_that_cannot_be_removed_is_reported_with_the_retained_stash() {
     }
     let result = stash_files(&repository, &["locked/a"], &[], false).await;
     mode(0o755);
-    assert!(saved_but_not_removed(result).starts_with("The selected files were saved as a stash, but"));
+    assert!(saved_but_not_removed(result).starts_with("The selected files were saved as stash "));
     assert_eq!(repository.read("locked/a"), "work\n");
     assert_eq!(show(&repository, "refs/stash:locked/a").await, "work\n");
 }

@@ -2,14 +2,20 @@
 //! `repository:start-stash-operation`.
 
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use serde_json::json;
 
 use super::{refused, succeeded, Fixture};
+use crate::backend::testing::TestBackend;
 use crate::dto::{FailureReason, OperationKind, OperationStatus};
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, GitError, Result};
+use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
 use crate::repositories::stash_application::STASH_APPLICATION_FILE;
+use crate::testing::TempRepo;
 
 // stash-service.test.ts
 
@@ -642,4 +648,177 @@ async fn a_save_that_git_refuses_over_unmerged_entries_is_a_conflict() {
         saved.message
     );
     assert_eq!(f.stashes().await.len(), 1);
+}
+
+/// When a [`Stopping`] runner ends the command it was told to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Before,
+    After,
+}
+
+/// Ends one `git stash push` or `git stash apply` as a stopped command, before or after its work.
+struct Stopping {
+    inner: Arc<dyn GitRun>,
+    next: Mutex<Option<(Stop, GitError)>>,
+    /// Whether the stash list can be read again after that.
+    unreadable: AtomicBool,
+    stopped: AtomicBool,
+}
+
+#[async_trait]
+impl GitRun for Stopping {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        let is = |action: &str| args.first().is_some_and(|arg| arg == "stash") && args[1] == action;
+        if is("list") && self.stopped.load(Ordering::SeqCst) && self.unreadable.load(Ordering::SeqCst) {
+            return Err(GitError::Timeout.into());
+        }
+        let stop = if is("push") || is("apply") {
+            self.next.lock().unwrap().take()
+        } else {
+            None
+        };
+        let Some((when, error)) = stop else {
+            return self.inner.run(args, options).await;
+        };
+        if when == Stop::After {
+            self.inner.run(args, options).await?;
+        }
+        self.stopped.store(true, Ordering::SeqCst);
+        Err(error.into())
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+}
+
+impl Stopping {
+    async fn fixture() -> (Fixture, Arc<Self>) {
+        let repository = TempRepo::init().await;
+        repository.write("a.txt", "a base\n");
+        repository.git(&["add", "--all"]).await;
+        repository.git(&["commit", "--quiet", "-m", "base"]).await;
+        let runner = Arc::new(Self {
+            inner: repository.runner.clone(),
+            next: Mutex::default(),
+            unreadable: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        });
+        let app = TestBackend::builder().runner(runner.clone()).build();
+        (Fixture::over(repository, app).await, runner)
+    }
+
+    fn stop(&self, when: Stop, error: GitError) {
+        *self.next.lock().unwrap() = Some((when, error));
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_was_stopped_says_whether_there_is_a_stash() {
+    for paths in [json!([]), json!(["a.txt"])] {
+        for (error, before, after) in [
+            (
+                GitError::Cancelled,
+                "Saving was cancelled before a stash was made.",
+                "the operation was cancelled before Git had removed all",
+            ),
+            (
+                GitError::Timeout,
+                "Git took too long, so no stash was made.",
+                "Git took too long to remove all",
+            ),
+        ] {
+            let (f, runner) = Stopping::fixture().await;
+            let save = json!({ "kind": "save", "message": "", "includeUntracked": false, "paths": paths });
+            f.repository.write("a.txt", "changed\n");
+            runner.stop(Stop::Before, error.clone());
+            let stopped = f.stash_action(save.clone()).await;
+            assert_eq!(stopped.message, format!("{before} The local changes are as they were."));
+            assert_eq!(f.repository.read("a.txt"), "changed\n");
+            assert!(f.stashes().await.is_empty());
+
+            runner.stop(Stop::After, error);
+            let stopped = f.stash_action(save).await;
+            assert_eq!(stopped.status, OperationStatus::Failed);
+            let stash = f.stashes().await.remove(0);
+            assert!(
+                stopped.message.contains(&format!(
+                    " saved as stash {}, but {after} of the saved changes from the working tree.",
+                    &stash.commit_id[..7]
+                )),
+                "{}",
+                stopped.message
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_save_does_not_guess_when_the_stash_list_cannot_be_read() {
+    for paths in [json!([]), json!(["a.txt"])] {
+        let (f, runner) = Stopping::fixture().await;
+        f.repository.write("a.txt", "changed\n");
+        runner.unreadable.store(true, Ordering::SeqCst);
+        runner.stop(Stop::After, GitError::Timeout);
+        let save = json!({ "kind": "save", "message": "", "includeUntracked": false, "paths": paths });
+        let stopped = f.stash_action(save).await;
+        assert!(
+            stopped
+                .message
+                .starts_with("The stash list could not be read, so it is not known whether the changes were saved."),
+            "{}",
+            stopped.message
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_application_that_was_stopped_says_whether_it_changed_anything() {
+    for kind in ["apply", "pop"] {
+        for (error, reason, what) in [
+            (
+                GitError::Cancelled,
+                FailureReason::Cancelled,
+                "Applying the stash was cancelled.",
+            ),
+            (
+                GitError::Timeout,
+                FailureReason::Timeout,
+                "Git took too long to apply the stash.",
+            ),
+        ] {
+            let (f, runner) = Stopping::fixture().await;
+            f.repository.write("a.txt", "changed\n");
+            succeeded(&f.save_all("saved").await);
+            let request = json!({ "kind": kind, "stashId": f.stashes().await[0].commit_id });
+            let record = f.repository.git_dir().join(STASH_APPLICATION_FILE);
+
+            runner.stop(Stop::Before, error.clone());
+            let stopped = f.stash_action(request.clone()).await;
+            assert_eq!(stopped.failure_reason, Some(reason));
+            assert_eq!(
+                stopped.message,
+                format!("{what} Nothing was changed, and the stash was retained.")
+            );
+            assert!(!record.exists());
+
+            runner.stop(Stop::After, error);
+            let stopped = f.stash_action(request).await;
+            assert_eq!(stopped.failure_reason, Some(reason));
+            assert_eq!(
+                stopped.message,
+                format!(
+                    "{what} Part of it may have been applied, and the stash was retained. Choose Abort stash in \
+                     Recovery to take that part back."
+                )
+            );
+            assert!(record.exists());
+            assert_eq!(f.stashes().await.len(), 1);
+        }
+    }
 }

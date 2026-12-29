@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::file_history::js_trim;
 use super::history_operation::keep_hidden_edits;
-use super::partial_stash::{check_cancelled, refused, stash_commits};
+use super::partial_stash::{added_stash, check_cancelled, refused, saved_but_not_removed, short_id, stash_commits};
 use super::staging::{nul_terminated, shown_paths, stage_arguments};
 use super::stash::refuse_saving_hidden_edits;
 use super::working_tree::{RepositoryWorkingChange, RepositoryWorkingChangeStatus, RepositoryWorkingChanges};
@@ -98,9 +98,13 @@ pub async fn save_complete_stash(runner: &dyn GitRun, input: CompleteStashInput<
     }
     .await;
     let put_back = kept.put_back(runner).await;
-    let stashes = stash_commits(runner, options.clone()).await?;
-    let added = stashes.len() > previous;
-    let Some(stash) = stashes.into_iter().next().filter(|_| added) else {
+    let added = added_stash(runner, options.clone(), previous).await;
+    if let (Err(_), Some(left)) = (&added, &put_back.left) {
+        return Err(Error::operation_failed(format!(
+            "It is not known whether the changes were saved as a stash. {left}"
+        )));
+    }
+    let Some(stash) = added? else {
         if staged {
             // Only what was untracked before. The files themselves stay.
             let args = git_args![
@@ -116,16 +120,13 @@ pub async fn save_complete_stash(runner: &dyn GitRun, input: CompleteStashInput<
         put_back.explain(pushed)?;
         return refused("There are no local changes to stash.");
     };
-    if let Some(left) = put_back.left {
-        return Err(Error::operation_failed(format!(
-            "The changes were saved as a stash. {left}"
-        )));
-    }
-    match pushed {
-        Ok(_) => Ok(stash),
-        Err(_) => Err(Error::operation_failed(
-            "The changes were saved as a stash, but Git could not remove all of them from the working tree. Review the retained stash and remaining changes before applying it.",
-        )),
+    match (pushed, put_back.left) {
+        (_, Some(left)) => Err(Error::operation_failed(format!(
+            "The changes were saved as stash {}. {left}",
+            short_id(&stash)
+        ))),
+        (Ok(_), None) => Ok(stash),
+        (Err(cause), None) => Err(saved_but_not_removed("The changes were", &stash, &cause)),
     }
 }
 

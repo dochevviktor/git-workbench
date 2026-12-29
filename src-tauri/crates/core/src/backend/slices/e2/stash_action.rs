@@ -73,7 +73,10 @@ fn stash_command_failure(error: &Error, fallback: &str) -> OperationOutcome {
         return OperationOutcome::failed(message, output).reason(FailureReason::Other);
     }
     if error.is_cancelled() {
-        return failed(FailureReason::Cancelled, "The stash operation was cancelled.");
+        return failed(
+            FailureReason::Cancelled,
+            "The stash operation was cancelled before anything was changed.",
+        );
     }
     if error.is_timeout() {
         return failed(FailureReason::Timeout, "Git took too long to update the stash.");
@@ -91,11 +94,20 @@ fn in_conflict(outcome: OperationOutcome, changes: &RepositoryWorkingChanges) ->
     }
 }
 
-/// The outcome of a save that failed. What the stash services say themselves is shown as they
+/// The outcome of a save that made no stash. What the stash services say themselves is shown as they
 /// say it; everything else is a failure of the command.
 fn save_failure(error: &Error) -> OperationOutcome {
-    if let Some(expected) = error.as_expected() {
-        return failed(FailureReason::Other, expected.message.clone());
+    if error.is_cancelled() {
+        return failed(
+            FailureReason::Cancelled,
+            "Saving was cancelled before a stash was made. The local changes are as they were.",
+        );
+    }
+    if error.is_timeout() {
+        return failed(
+            FailureReason::Timeout,
+            "Git took too long, so no stash was made. The local changes are as they were.",
+        );
     }
     if let Some(WorkingChangeActionError(message)) = error.downcast_ref::<WorkingChangeActionError>() {
         return failed(FailureReason::Other, message.clone());
@@ -160,8 +172,11 @@ pub(super) async fn run_stash_action(
                 message,
                 cancel: &handle.cancel,
             };
-            save_partial_stash(runner, input).await?;
-            Ok(succeeded("Saved the selected changes as a stash."))
+            match save_partial_stash(runner, input).await {
+                Ok(_) => Ok(succeeded("Saved the selected changes as a stash.")),
+                Err(error) if error.is_cancelled() || error.is_timeout() => Ok(save_failure(&error)),
+                Err(error) => Err(error),
+            }
         }
         RepositoryStashAction::Save {
             message,
@@ -319,10 +334,14 @@ async fn save_changes(
     };
     let commit_id = match saved {
         Ok(commit_id) => commit_id,
+        // This says itself what is saved and what remains, also after a cancellation.
+        Err(error) if error.as_expected().is_some() => return Err(error),
         Err(error) => return Ok(in_conflict(save_failure(&error), &working)),
     };
+    // The stash is made: that its name cannot be read is no failure.
     let created = read_stashes(runner, cwd)
-        .await?
+        .await
+        .unwrap_or_default()
         .into_iter()
         .find(|stash| stash.commit_id == commit_id);
     Ok(succeeded(match created {
@@ -445,16 +464,40 @@ async fn act_on_stash(
         )
         .await;
     if let Err(error) = applied {
-        let failure = stash_command_failure(&error, retained);
         let left = read_working_changes(runner, ReadWorkingChangesInput::new(context.id, cwd)).await;
-        let Ok(left) = left else { return Ok(failure) };
         // Git refuses some stashes before it changes a file. There is nothing to finish then.
-        if left.staged.is_empty() && left.unstaged.is_empty() {
-            forget_refused_stash_application(context.git_dir, cwd).await;
-        }
-        return Ok(in_conflict(failure, &left));
+        let untouched = match &left {
+            Ok(left) if left.staged.is_empty() && left.unstaged.is_empty() => {
+                forget_refused_stash_application(context.git_dir, cwd).await
+            }
+            _ => false,
+        };
+        let failure = match () {
+            () if error.is_cancelled() => failed(
+                FailureReason::Cancelled,
+                format!("Applying the stash was cancelled. {}", what_was_applied(untouched)),
+            ),
+            () if error.is_timeout() => failed(
+                FailureReason::Timeout,
+                format!("Git took too long to apply the stash. {}", what_was_applied(untouched)),
+            ),
+            () => stash_command_failure(&error, retained),
+        };
+        return Ok(match left {
+            Ok(left) => in_conflict(failure, &left),
+            Err(_) => failure,
+        });
     }
-    finish_stash_application(context.git_dir).await?;
+    if finish_stash_application(context.git_dir).await.is_err() {
+        return Ok(failed(
+            FailureReason::Other,
+            format!(
+                "Applied {}, and the stash was retained. That it is finished could not be recorded: choose Continue \
+                 stash in Recovery.",
+                entry.selector
+            ),
+        ));
+    }
     if !pop {
         return Ok(succeeded(format!(
             "Applied {}; the stash was retained.",
@@ -480,6 +523,16 @@ async fn act_on_stash(
             failure
         }
     })
+}
+
+/// What an application left that was stopped, after what stopped it.
+fn what_was_applied(untouched: bool) -> &'static str {
+    if untouched {
+        "Nothing was changed, and the stash was retained."
+    } else {
+        "Part of it may have been applied, and the stash was retained. Choose Abort stash in Recovery to take that \
+         part back."
+    }
 }
 
 /// What happened to a stash that Git deleted in place of the chosen one.
