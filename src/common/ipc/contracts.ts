@@ -470,6 +470,8 @@ export const repositoryHistoryPageSchema = z.strictObject({
   offset: z.number().int().nonnegative().max(1_000_000),
   commits: z.array(repositoryHistoryCommitSchema).max(100),
   references: z.array(repositoryHistoryReferenceSchema).max(10_000),
+  /** The repository has references that are not in `references`. */
+  referencesIncomplete: z.boolean().optional(),
   head: repositoryHeadSchema,
   tracking: repositoryHistoryTrackingSchema,
   hasMore: z.boolean(),

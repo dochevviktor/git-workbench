@@ -1075,11 +1075,12 @@ async fn keeps_the_most_useful_ten_thousand_references() {
 
     // Exactly at the bound: nothing is dropped. The stash label replaces `refs/stash`.
     pack_references(&repository, fixture([numbered("refs/heads/b", 9_995), vec![], vec![]]));
-    assert_eq!(top().await.references.len(), 10_000);
+    let page = top().await;
+    assert_eq!((page.references.len(), page.references_incomplete), (10_000, false));
     // One more: the last branch goes.
     pack_references(&repository, fixture([numbered("refs/heads/b", 9_996), vec![], vec![]]));
     let page = top().await;
-    assert_eq!(page.references.len(), 10_000);
+    assert_eq!((page.references.len(), page.references_incomplete), (10_000, true));
     assert!(page.references.iter().all(|reference| reference.name != "b09995"));
     reference(&page, "refs/heads/b09994");
 

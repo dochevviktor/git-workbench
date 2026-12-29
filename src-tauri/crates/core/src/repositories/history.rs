@@ -277,6 +277,9 @@ pub struct RepositoryHistoryPage {
     pub offset: u32,
     pub commits: Vec<RepositoryHistoryCommit>,
     pub references: Vec<RepositoryHistoryReference>,
+    /// The repository has references that are not in `references`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub references_incomplete: bool,
     pub head: RepositoryHead,
     pub tracking: RepositoryHistoryTracking,
     pub has_more: bool,
@@ -414,7 +417,7 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
             reference.behind = tracking.behind;
         }
     }
-    limit_references(&mut references, &commits, &raw_references);
+    let references_incomplete = limit_references(&mut references, &commits, &raw_references);
     add_decorations(&mut commits, &references);
 
     let can_continue = has_more_from_git && page_end <= MAX_HISTORY_OFFSET;
@@ -423,6 +426,7 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
         offset: u32::try_from(offset).map_err(|_| outside_contract("history offset"))?,
         commits,
         references,
+        references_incomplete,
         head,
         tracking,
         has_more: can_continue,
@@ -992,7 +996,8 @@ fn create_references(
     references
 }
 
-/// Drops references the contract has no room for, keeping the order of the others.
+/// Drops references the contract has no room for, keeping the order of the others. Returns whether
+/// there were any.
 ///
 /// What the view cannot do without stays first: a detached `HEAD`, the current branch, its upstream
 /// and the listed stashes, of which there are at most 100. Then come the labels of this page's
@@ -1001,11 +1006,12 @@ fn limit_references(
     references: &mut Vec<RepositoryHistoryReference>,
     commits: &[RepositoryHistoryCommit],
     raw_references: &[RawReference<'_>],
-) {
+) -> bool {
+    let all = references.len();
     let fits = |name: &str| name.len() <= MAX_FULL_REFERENCE_NAME || utf16_len(name) <= MAX_FULL_REFERENCE_NAME;
     references.retain(|reference| fits(&reference.full_name));
     if references.len() <= MAX_REFERENCES {
-        return;
+        return references.len() < all;
     }
     let upstream = references
         .iter()
@@ -1038,6 +1044,7 @@ fn limit_references(
     }
     let mut keep = keep.into_iter();
     references.retain(|_| keep.next().unwrap_or(false));
+    true
 }
 
 /// The output of `show-ref --dereference`, which lists each annotated tag a second time as

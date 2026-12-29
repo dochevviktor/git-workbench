@@ -3324,6 +3324,7 @@ function Workbench({
               worktrees={worktreesReady ? worktreeContext.worktrees : []}
               submodules={submoduleContext?.submodules ?? []}
               referencesLoading={history.loading}
+              referencesIncomplete={history.referencesIncomplete}
               worktreesLoading={worktreesLoading}
               submodulesLoading={submodulesLoading}
               onViewChange={setView}

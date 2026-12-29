@@ -62,6 +62,7 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
   const [stateRepositoryId, setStateRepositoryId] = useState<string>();
   const [commits, setCommits] = useState<RepositoryHistoryCommit[]>([]);
   const [references, setReferences] = useState<RepositoryHistoryReference[]>([]);
+  const [referencesIncomplete, setReferencesIncomplete] = useState(false);
   const [tracking, setTracking] = useState<RepositoryHistoryTracking>({
     upstream: null,
     ahead: null,
@@ -180,6 +181,7 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
           const unchanged =
             page.offset === previous.page.offset &&
             JSON.stringify(page.head) === JSON.stringify(previous.page.head) &&
+            page.referencesIncomplete === previous.page.referencesIncomplete &&
             JSON.stringify(page.references) === JSON.stringify(previous.page.references) &&
             JSON.stringify(page.commits) === JSON.stringify(previous.page.commits.slice(0, historyPageSize));
           if (!unchanged) {
@@ -229,6 +231,7 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
         setCommits(combined);
         setWindowOffset(mergedPage.offset);
         setReferences(page.references);
+        setReferencesIncomplete(page.referencesIncomplete ?? false);
         setTracking(page.tracking);
         setHeadCommit(page.head.commit);
         setSelectedCommitId(selected);
@@ -277,6 +280,7 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
     cancelReads();
     setCommits([]);
     setReferences([]);
+    setReferencesIncomplete(false);
     setTracking({ upstream: null, ahead: null, behind: null });
     setHeadCommit(null);
     setSelectedCommitId(undefined);
@@ -301,6 +305,7 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
       setStateRepositoryId(repositoryId);
       setCommits(cached.page.commits);
       setReferences(cached.page.references);
+      setReferencesIncomplete(cached.page.referencesIncomplete ?? false);
       setTracking(cached.page.tracking);
       setHeadCommit(cached.page.head.commit);
       setSelectedCommitId(cached.selectedCommitId);
@@ -497,6 +502,8 @@ export function useRepositoryHistory(repositoryId: string | undefined) {
     filterKey,
     commits: currentRepository ? commits : [],
     references: currentRepository ? references : [],
+    /** Some of the repository's references are neither in `references` nor on the commits. */
+    referencesIncomplete: currentRepository && referencesIncomplete,
     tracking,
     headCommit,
     selectedCommit: currentRepository ? commits.find((commit) => commit.id === selectedCommitId) : undefined,

@@ -44,6 +44,7 @@ interface RepositorySidebarProps {
   readonly worktrees: readonly RepositoryWorktree[];
   readonly submodules: readonly RepositorySubmodule[];
   readonly referencesLoading: boolean;
+  readonly referencesIncomplete: boolean;
   readonly worktreesLoading: boolean;
   readonly submodulesLoading: boolean;
   readonly onViewChange: (view: RepositoryView) => void;
@@ -168,6 +169,7 @@ export function RepositorySidebar({
   worktrees,
   submodules,
   referencesLoading,
+  referencesIncomplete,
   worktreesLoading,
   submodulesLoading,
   onViewChange,
@@ -682,6 +684,11 @@ export function RepositorySidebar({
               worktrees.length === 0 &&
               submodules.length === 0 && <p className="sidebar-note">Loading references…</p>}
             {noMatches && <p className="sidebar-note">No references match “{filter.trim()}”.</p>}
+            {referencesIncomplete && (
+              <p className="sidebar-note" data-testid="references-incomplete">
+                Some references are not listed, because this repository has more than can be shown.
+              </p>
+            )}
           </TreeView>
         </>
       )}
