@@ -7,7 +7,10 @@
  */
 
 import { spawn } from 'node:child_process';
+import { constants } from 'node:fs';
+import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { delimiter, isAbsolute, join } from 'node:path';
 
 export interface GitResult {
   readonly stdout: string;
@@ -121,6 +124,25 @@ export class GitRunner implements FixtureGit {
       child.stdin.on('error', () => undefined);
       child.stdin.end(options.stdin ?? '');
     });
+  }
+
+  /** The absolute path of the program. */
+  async executablePath(): Promise<string> {
+    if (isAbsolute(this.executable)) return this.executable;
+    for (const directory of (process.env.PATH ?? '').split(delimiter)) {
+      const candidate = join(
+        directory,
+        process.platform === 'win32' ? `${this.executable}.exe` : this.executable,
+      );
+      if (
+        await access(candidate, constants.X_OK).then(
+          () => true,
+          () => false,
+        )
+      )
+        return candidate;
+    }
+    throw new Error(`${this.executable} is not on PATH.`);
   }
 
   async version(): Promise<string> {
