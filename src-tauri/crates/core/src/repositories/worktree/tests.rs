@@ -168,6 +168,8 @@ struct Interfering {
     before: Option<Before>,
     fail: Option<GitError>,
     listing: Option<Vec<u8>>,
+    /// Runs once, before the first command with this argument.
+    during: Mutex<Option<(&'static str, Before)>>,
     /// The command whose failure is simulated, and the failure.
     broken: Option<(&'static str, GitError)>,
     seen: Mutex<Vec<Vec<String>>>,
@@ -180,6 +182,7 @@ impl Interfering {
             before: None,
             fail: None,
             listing: None,
+            during: Mutex::default(),
             broken: None,
             seen: Mutex::default(),
         }
@@ -194,6 +197,14 @@ impl GitRun for Interfering {
 
     async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
         self.seen.lock().unwrap().push(args.to_vec());
+        if let Some((_, change)) = self
+            .during
+            .lock()
+            .unwrap()
+            .take_if(|(argument, _)| args.iter().any(|arg| arg == argument))
+        {
+            change();
+        }
         if let Some((command, error)) = &self.broken {
             if args.iter().any(|arg| arg == command) {
                 return Err(error.clone().into());
@@ -1070,6 +1081,41 @@ async fn an_edit_git_status_hides_is_a_local_change_of_the_worktree() {
 
         assert_applied(&f.remove(&linked, true).await);
         assert!(!linked.exists() && f.state().await.2.is_empty());
+    }
+}
+
+/// The last thing before the deletion is another look at the files, also with force.
+#[tokio::test]
+async fn what_is_written_while_a_removal_is_prepared_is_kept() {
+    for (file, force) in [
+        ("file.txt", false),
+        ("file.txt", true),
+        ("ignored.txt", false),
+        ("new.txt", true),
+    ] {
+        let f = Fixture::new().await;
+        let linked = f.add("linked", "feature").await;
+        f.repository.write(".git/info/exclude", "ignored.txt\n");
+        f.repository
+            .git_in(&linked, &["update-index", "--assume-unchanged", "file.txt"])
+            .await;
+        let edited = linked.join(file);
+        let target = edited.clone();
+        let mut runner = Interfering::new(&f);
+        runner.during = Mutex::new(Some((
+            "--git-common-dir",
+            Box::new(move || std::fs::write(&target, "just now\n").unwrap()),
+        )));
+        let context = f.context().await;
+        let action = RepositoryWorktreeAction::Remove {
+            worktree_id: f.find(&linked).await.id,
+            force,
+        };
+        let input = WorktreeActionInput::new(f.input(), action, context.snapshot);
+        let error = apply_worktree_action(&runner, input).await.unwrap_err();
+        assert!(error.downcast_ref::<StaleWorktreeSnapshotError>().is_some(), "{file}");
+        assert_eq!(std::fs::read_to_string(edited).unwrap(), "just now\n");
+        assert_eq!(f.state().await.2.len(), 1, "{file} {force}");
     }
 }
 

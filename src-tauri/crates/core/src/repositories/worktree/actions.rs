@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
+use super::inspection::inspect;
 use super::{
     canonical_or_original, directory_exists, read_layout, read_options, read_registrations, worktree_id, Inspection,
     Registration, RepositoryWorktreeAction, RepositoryWorktreeActionKind, RepositoryWorktreeActionResult,
@@ -723,6 +724,11 @@ async fn plan_removal(
     }
     if matches!(state, WorkingTreeState::Unknown | WorkingTreeState::Unavailable) {
         return refused(Reason::Other, inspection.problem);
+    }
+    // The review above takes time in a large worktree. Git looks for changes itself before it
+    // deletes, but not for ignored files or hidden edits, and with `--force` for none at all.
+    if inspect(runner, path).await.fingerprint != inspection.fingerprint {
+        return Err(Error::other(StaleWorktreeSnapshotError));
     }
     let mut args = git_args!["worktree", "remove"];
     if force {
