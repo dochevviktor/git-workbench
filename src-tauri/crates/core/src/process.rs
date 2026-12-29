@@ -467,6 +467,9 @@ pub struct ProgramOutput {
     pub signal: Option<i32>,
     /// Whether the program printed more than [`CombinedLimit::Discard`] let it keep.
     pub output_cut: bool,
+    /// Whether the program closed its standard input, or ended, before all of it could be written.
+    /// What still fitted into the pipe counts as written, whether it was read or not.
+    pub input_refused: bool,
 }
 
 /// Ends the process tree if the supervising future is dropped before the program exits.
@@ -671,12 +674,13 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
     let stderr = child.stderr.take();
     let input = request.stdin;
     let write_input = async move {
+        let mut refused = false;
         if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
-            // A program may exit without reading everything; its exit status is what matters.
-            let _ = pipe.write_all(&bytes).await;
+            // A program may exit without reading everything; as a rule its exit status is what matters.
+            refused = pipe.write_all(&bytes).await.is_err();
             let _ = pipe.shutdown().await;
         }
-        Ok::<(), Stopped>(())
+        Ok::<bool, Stopped>(refused)
     };
     let shared = request
         .combined_limit
@@ -725,9 +729,9 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
         let run = async {
             let streams = reading.as_mut().await;
             read_to_end = true;
-            let (_, stdout, stderr) = streams?;
+            let (input_refused, stdout, stderr) = streams?;
             let status = child.wait().await.map_err(|_| Stopped::Spawn)?;
-            Ok::<_, Stopped>((stdout, stderr, status))
+            Ok::<_, Stopped>((input_refused, stdout, stderr, status))
         };
         tokio::select! {
             biased;
@@ -739,7 +743,7 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
     };
 
     match finished {
-        Ok((stdout, stderr, status)) => {
+        Ok((input_refused, stdout, stderr, status)) => {
             guard.pid = None;
             // A program can cross the limit and exit before anything else is looked at. It counts
             // as stopped all the same, and what it left behind goes with it.
@@ -761,6 +765,7 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
                 exit_code: status.code(),
                 signal,
                 output_cut: shared.as_ref().is_some_and(|shared| shared.is_crossed()),
+                input_refused,
             })
         }
         Err(reason) => {
@@ -945,7 +950,13 @@ mod tests {
     async fn a_program_that_ignores_its_input_still_reports_its_status() {
         let mut request = supervised("/bin/sh", &["-c", "exit 7"]);
         request.stdin = Some(vec![b'x'; 1024 * 1024]);
-        assert_eq!(supervise(request).await.unwrap().exit_code, Some(7));
+        let output = supervise(request).await.unwrap();
+        assert_eq!(output.exit_code, Some(7));
+        assert!(output.input_refused);
+
+        let mut request = supervised("/bin/sh", &["-c", "cat >/dev/null"]);
+        request.stdin = Some(vec![b'x'; 1024 * 1024]);
+        assert!(!supervise(request).await.unwrap().input_refused);
     }
 
     /// Hands what both streams print to one collector, in the order it arrives.

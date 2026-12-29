@@ -19,7 +19,7 @@ use super::openai_provider::{optional_string, trim_ecmascript, AiResult};
 use crate::error::{Error, Result};
 use crate::git::redact_url_credentials;
 use crate::process::{
-    find_program, program_invocation, selected_environment_from, supervise, Stopped, Supervised, STOP_GRACE,
+    find_program, program_invocation, selected_environment_from, supervise, CombinedLimit, Stopped, Supervised,
 };
 
 /// Longest an agent may run.
@@ -27,6 +27,10 @@ pub const AGENT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Most bytes an agent may write to standard output and standard error together.
 pub const AGENT_OUTPUT_LIMIT: usize = 512 * 1024;
+
+/// How long a stopped agent has to exit before it is killed. Nothing of its work is kept, and the
+/// user waits for it when quitting.
+const AGENT_STOP_GRACE: Duration = Duration::from_millis(300);
 
 /// Who generates the text (`aiProviderSchema`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -517,10 +521,10 @@ async fn run_agent_within(
         cancel: Some(cancel.clone()),
         on_stdout: None,
         on_stderr: None,
-        grace: STOP_GRACE,
-        combined_limit: None,
+        grace: AGENT_STOP_GRACE,
+        combined_limit: Some(CombinedLimit::Stop(AGENT_OUTPUT_LIMIT)),
         read_while_stopping: false,
-        end_group_after_exit: false,
+        end_group_after_exit: true,
         drop_incomplete_text: false,
     })
     .await
@@ -532,14 +536,15 @@ async fn run_agent_within(
             Stopped::OutputLimit(_) => "The AI agent exceeded its output limit.",
         })
     })?;
-    // The limit is on both streams together; each of them alone was bounded while it was read.
-    if output.stdout.len() + output.stderr.len() > AGENT_OUTPUT_LIMIT {
-        return Err(Error::unavailable("The AI agent exceeded its output limit."));
-    }
     if output.exit_code != Some(0) {
         return Err(Error::unavailable(
             "The AI agent failed. Check its version, model and login in your terminal, then retry.",
         ));
+    }
+    // An agent that failed says more with its exit status than with the input it left. One that
+    // reports success answered without having seen all of the request.
+    if output.input_refused {
+        return Err(Error::unavailable("The AI agent stopped accepting input."));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }

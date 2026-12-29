@@ -439,6 +439,8 @@ fi
 
     /// A disposable process tree: `tree <marker>` starts a child that ignores the request to stop
     /// and records its process ID in `<marker>`, then waits until it is asked to stop itself.
+    /// `leave <marker>` starts the same child and ends. `flood` prints more than an agent may, on
+    /// both streams together, and stays. `deaf <status>` answers without reading its input.
     const PROCESS_TREE: &str = r##"#!/bin/sh
 case $1 in
   child)
@@ -450,6 +452,22 @@ case $1 in
     "$0" child "$2" </dev/null >/dev/null 2>&1 &
     trap 'exit 0' TERM
     while :; do sleep 1; done
+    ;;
+  leave)
+    "$0" child "$2" </dev/null >/dev/null 2>&1 &
+    while [ ! -e "$2" ]; do sleep 0.01; done
+    printf '%s' done
+    ;;
+  flood)
+    trap '' TERM
+    head -c 300000 /dev/zero
+    head -c 300000 /dev/zero >&2
+    while :; do sleep 1; done
+    ;;
+  deaf)
+    exec 0<&-
+    printf '%s' answer
+    exit "$2"
     ;;
 esac
 "##;
@@ -932,6 +950,10 @@ esac
         assert!(unavailable(outcome).contains("cancelled"));
         // The request is released only after the whole tree was told to end. The child, which
         // ignored the polite request, is gone or waiting to be reaped.
+        assert_ended(pid).await;
+    }
+
+    async fn assert_ended(pid: u32) {
         let mut state = process_state(pid);
         for _ in 0..500 {
             if state == "Z" || state == "gone" {
@@ -941,5 +963,43 @@ esac
             state = process_state(pid);
         }
         assert!(state == "Z" || state == "gone", "the child is {state}");
+    }
+
+    /// Runs one job of [`PROCESS_TREE`] with more input than a pipe holds.
+    async fn run_job(tree: &Script, job: &str, argument: &str) -> Result<String> {
+        let args = [job.to_owned(), argument.to_owned()];
+        let root = tree.directory.path();
+        let input = "x".repeat(1024 * 1024);
+        let environment = selected_environment(&["PATH"]);
+        run_agent(&tree.path, &args, root, environment, &input, &CancellationToken::new()).await
+    }
+
+    #[tokio::test]
+    async fn stops_what_an_agent_leaves_in_the_background() {
+        let tree = script(PROCESS_TREE, &["probe"]);
+        let marker = tree.directory.path().join("child");
+        // It ends without reading its input, which is not what this test is about.
+        let _ = run_job(&tree, "leave", marker.to_str().unwrap()).await;
+        assert_ended(recorded_pid(&marker).await).await;
+    }
+
+    #[tokio::test]
+    async fn stops_an_agent_whose_streams_together_pass_the_limit() {
+        let tree = script(PROCESS_TREE, &["probe"]);
+        let started = std::time::Instant::now();
+        let outcome = run_job(&tree, "flood", "").await;
+        assert_eq!(unavailable(outcome), "The AI agent exceeded its output limit.");
+        // Long before the two minutes an agent has.
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_an_agent_that_did_not_read_its_input_is_not_used() {
+        let tree = script(PROCESS_TREE, &["probe"]);
+        let outcome = run_job(&tree, "deaf", "0").await;
+        assert_eq!(unavailable(outcome), "The AI agent stopped accepting input.");
+        // One that failed is reported as before: its login may be what is wrong.
+        let outcome = run_job(&tree, "deaf", "1").await;
+        assert!(unavailable(outcome).starts_with("The AI agent failed."));
     }
 }
