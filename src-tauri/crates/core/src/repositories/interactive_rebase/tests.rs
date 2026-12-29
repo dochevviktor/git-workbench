@@ -1437,7 +1437,7 @@ async fn refused_starts_do_not_use_up_the_backups() {
 }
 
 #[tokio::test]
-async fn a_start_cancelled_while_changes_are_saved_leaves_them_in_recovery_and_no_backup() {
+async fn a_start_cancelled_while_changes_are_saved_puts_them_back_and_leaves_no_backup() {
     let f = Fixture::new().await;
     f.repository.write("base.txt", "mine\n");
     let plan = f.plan(Some(&f.base)).await;
@@ -1458,10 +1458,9 @@ async fn a_start_cancelled_while_changes_are_saved_leaves_them_in_recovery_and_n
     assert!(!runner.called("--interactive"));
     f.assert_untouched(&plan.head_commit).await;
     f.assert_no_backup().await;
-    assert_eq!(f.git(&["show", "refs/stash:base.txt"]).await, "mine");
-    assert!(f.recovery().await.copies[0].pending);
-    f.act_copy(Action::Apply).await;
     assert_eq!(f.repository.read("base.txt"), "mine\n");
+    assert!(!f.recovery().await.copies[0].pending);
+    assert_eq!(f.git(&["stash", "list"]).await, "");
 }
 
 /// Runs Git and replaces everything the rebase printed.

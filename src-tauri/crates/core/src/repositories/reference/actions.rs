@@ -203,6 +203,41 @@ pub async fn apply_reference_action(
     progress.flush();
     let result = match result {
         Ok(result) => result,
+        Err(error) if action.checks_out() && (error.is_timeout() || error.is_cancelled()) => {
+            let head = read_head(runner, cwd).await?;
+            if checkout_completed(&input.context.head, &head, action) {
+                return conforming(RepositoryReferenceActionResult::Applied {
+                    repository_id: input.context.repository_id.clone(),
+                    kind: action.kind(),
+                    message: message_with_notice(
+                        &plan.message,
+                        " Git was stopped after the checkout, before it had run its hook to the end.",
+                    ),
+                    output: String::new(),
+                    head,
+                    requires_recovery: None,
+                });
+            }
+            let how = if error.is_cancelled() {
+                "was cancelled"
+            } else {
+                "took too long and was stopped"
+            };
+            let message = match &head.name {
+                _ if head != input.context.head => {
+                    format!("The checkout {how}. Refresh the repository to see what is checked out now.")
+                }
+                Some(name) => format!(
+                    "The checkout {how}, and '{name}' is still checked out. Files Git had already replaced show in \
+                     Local Changes."
+                ),
+                None => format!(
+                    "The checkout {how}, and the same commit is still checked out. Files Git had already replaced \
+                     show in Local Changes."
+                ),
+            };
+            return blocked(input, ActionRefusal::new(Reason::Other, bounded_message(&message)));
+        }
         Err(error) if error.is_timeout() => {
             return blocked(
                 input,

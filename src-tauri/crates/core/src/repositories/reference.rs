@@ -34,6 +34,7 @@ use crate::repositories::pending_operation::RepositoryCommitPendingOperation;
 use crate::repositories::signing::RepositorySigningMode;
 
 pub use actions::apply_reference_action;
+pub(super) use read::read_head;
 pub use read::{parse_tracking, read_reference_context};
 
 pub use super::recovery::RepositoryLocalChangesPolicy;

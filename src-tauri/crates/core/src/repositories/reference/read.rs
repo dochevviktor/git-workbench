@@ -442,7 +442,7 @@ async fn read_merged_branches(runner: &dyn GitRun, cwd: &Path, head: &Repository
 }
 
 /// HEAD as it is now, after a command that may have moved it.
-pub(super) async fn read_head(runner: &dyn GitRun, cwd: &Path) -> Result<RepositoryHead> {
+pub(in crate::repositories) async fn read_head(runner: &dyn GitRun, cwd: &Path) -> Result<RepositoryHead> {
     let (branch, commit) = tokio::try_join!(
         optional_output(runner, cwd, git_args!["symbolic-ref", "--quiet", "HEAD"]),
         optional_output(runner, cwd, git_args!["rev-parse", "--verify", "--quiet", "HEAD"]),

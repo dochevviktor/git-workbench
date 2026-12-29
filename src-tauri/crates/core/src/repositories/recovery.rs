@@ -35,13 +35,14 @@ use super::pending_operation::{
     detect_pending_operation, read_operation_info, read_rebase_edit_state, read_single_no_commit_operation,
     RebaseEditState, RepositoryCommitPendingOperation,
 };
+use super::reference::read_head;
 use super::stash::{drop_stash, read_stash_list, StashListLine};
 use super::stash_application::journal_file::{
     remove_if_present, temporary_sibling, write_new_private_file, LiteralOne,
 };
 use super::stash_application::{
-    abort_stash_application, begin_stash_application, finish_stash_application, read_stash_application,
-    refuse_hidden_edits_in_stash, return_from_stash_checkout, StashCheckoutOrigin,
+    abort_stash_application, begin_stash_application, finish_stash_application, forget_refused_stash_application,
+    read_stash_application, refuse_hidden_edits_in_stash, return_from_stash_checkout, StashCheckoutOrigin,
 };
 use super::working_snapshot::create_working_snapshot;
 use super::working_tree::{
@@ -267,13 +268,20 @@ pub struct LocalChangesInput<'a> {
 }
 
 /// Why the changes saved around a checkout are not simply back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutRecoveryOutcome {
     /// Applying them left conflicts to resolve.
     Conflicted,
     /// Their contents are back, but what was staged is not staged.
     IndexNotRestored,
+    /// They are kept in Recovery. The text says why, in full sentences.
+    NotReapplied(String),
 }
+
+/// The failure of a checkout whose saved changes were not put back: something had changed by then.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct ChangesKeptInRecovery(pub Error);
 
 /// Turns the result of a checkout into one that tells the user about the unfinished
 /// reapplication. Giving one to [`with_local_changes`] marks the work as a checkout.
@@ -696,8 +704,9 @@ async fn refuse_unsaved_hidden_edits(runner: &dyn GitRun, cwd: &Path) -> Result<
 /// recorded and `work` does not run. With
 /// `Stash` they are applied again afterwards, unless the work paused in an operation or left
 /// changes of its own: then the copy stays pending for Recovery. With `Discard` the copy is only
-/// kept. When `work` fails or the call is cancelled after the saving step, the copy stays pending
-/// and that error is returned.
+/// kept. A cancellation that arrives while the changes are saved puts them back; one that arrives
+/// after `work` has completed stops nothing. When `work` fails, the copy stays pending and that
+/// error is returned.
 ///
 /// `checkout_recovery` marks the work as a checkout. Conflicts, or a staged state that could not
 /// be restored, then become part of the result instead of an error; the stash application stays
@@ -806,27 +815,51 @@ where
         )
         .await?;
     save(context, &copies).await?;
-    check_cancelled(cancel)?;
-    let result = work().await?;
-    check_cancelled(cancel)?;
+    if let Err(cancelled) = check_cancelled(cancel) {
+        // Nothing has begun, so the changes go back to where they were.
+        return Err(if put_back(runner, context, &saved, &commit_id).await {
+            cancelled
+        } else {
+            Error::operation_failed(
+                "The operation was cancelled before it began. The local changes had been saved by then and are kept \
+                 in Recovery.",
+            )
+        });
+    }
+    let result = match work().await {
+        Ok(result) => result,
+        Err(error) if checkout_recovery.is_none() || put_back(runner, context, &saved, &commit_id).await => {
+            return Err(error)
+        }
+        Err(error) => return Err(Error::other(ChangesKeptInRecovery(error))),
+    };
     if policy == RepositoryLocalChangesPolicy::Discard {
         save(context, &with_pending(&copies, false, |copy| copy.id == saved.id)).await?;
         return Ok(result);
     }
-    // A no-commit/squash merge deliberately pauses. Reapply only after Commit/Continue/Abort.
-    if detect_pending_operation(context.git_dir).await?.is_some() {
-        return Ok(result);
-    }
-    let remaining = working_changes(runner, context, false).await?;
-    // No-commit operations leave intentional staged changes. Keep the saved copy pending until
-    // those changes have been reviewed and committed, instead of applying over their index.
-    if !remaining.accepts_stash() {
-        return Ok(result);
-    }
-    let outcome = reapply(runner, context, &saved, checkout_recovery.is_some()).await?;
     let Some(checkout_recovery) = checkout_recovery else {
+        // A no-commit/squash merge deliberately pauses, and leaves intentional staged changes. Keep
+        // the saved copy pending until they have been reviewed and committed, instead of applying
+        // over their index.
+        if accepts_saved_changes(runner, context).await? {
+            reapply(runner, context, &saved, false).await?;
+        }
         return Ok(result);
     };
+    // The checkout has completed, whatever becomes of the saved changes.
+    let outcome = match accepts_saved_changes(runner, context).await {
+        Ok(true) => reapply(runner, context, &saved, true).await,
+        Ok(false) => Ok(Some(CheckoutRecoveryOutcome::NotReapplied(
+            "Files changed during the checkout, so the saved changes are kept in Recovery.".to_owned(),
+        ))),
+        Err(error) => Err(error),
+    };
+    let outcome = outcome.unwrap_or_else(|error| {
+        Some(CheckoutRecoveryOutcome::NotReapplied(error.as_expected().map_or_else(
+            || "The saved changes could not be put back and are kept in Recovery.".to_owned(),
+            |expected| expected.message.clone(),
+        )))
+    });
     if let Some(outcome) = outcome {
         return Ok(checkout_recovery(result, outcome));
     }
@@ -834,6 +867,32 @@ where
     // cleanup does not undo a successful checkout; the named recovery ref remains.
     let _ = drop_stash(runner, context.cwd, &commit_id).await;
     Ok(result)
+}
+
+/// Whether saved changes can be applied now: no operation waits, and nothing tracked is changed.
+async fn accepts_saved_changes(runner: &dyn GitRun, context: RecoveryContext<'_>) -> Result<bool> {
+    Ok(detect_pending_operation(context.git_dir).await?.is_none()
+        && working_changes(runner, context, false).await?.accepts_stash())
+}
+
+/// Puts the changes back where they were saved, if everything else is as it was. `false` leaves
+/// them in Recovery.
+async fn put_back(
+    runner: &dyn GitRun,
+    context: RecoveryContext<'_>,
+    saved: &RepositoryRecoveryCopy,
+    commit_id: &str,
+) -> bool {
+    let unmoved = read_head(runner, context.cwd)
+        .await
+        .is_ok_and(|head| head == *context.head);
+    let back = unmoved
+        && accepts_saved_changes(runner, context).await.unwrap_or(false)
+        && reapply(runner, context, saved, false).await.is_ok();
+    if back {
+        let _ = drop_stash(runner, context.cwd, commit_id).await;
+    }
+    back
 }
 
 /// Preserve tracked work without moving HEAD, index entries, or working files before a discard.
@@ -952,10 +1011,12 @@ async fn apply_recorded(
             const REFUSAL: &str = "conflicts in index";
             command.stdout_text().contains(REFUSAL) || command.stderr.contains(REFUSAL)
         });
-        if !checkout || !refused_index {
+        if !working_changes(runner, context, false).await?.accepts_stash() {
             return Err(error);
         }
-        if !working_changes(runner, context, false).await?.accepts_stash() {
+        if !checkout || !refused_index {
+            // Git refused before it changed a file, so there is nothing to finish or abort.
+            forget_refused_stash_application(context.git_dir, context.cwd).await;
             return Err(error);
         }
         runner

@@ -44,7 +44,7 @@ use crate::repositories::working_tree::{
 use crate::{git_args, Error, Result};
 
 #[cfg(test)]
-pub(super) mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;
 
@@ -415,8 +415,7 @@ pub async fn run_merge_rebase(
 }
 
 /// The outcome of completed work whose saved changes could not be put back. The merge or rebase the
-/// operation is named after was done, so it succeeded, also when a cancellation arrived in between;
-/// the message says where the saved changes are.
+/// operation is named after was done, so it succeeded; the message says where the saved changes are.
 fn not_reapplied(done: OperationOutcome, error: &Error) -> OperationOutcome {
     let cause = match (error.as_expected(), error.git_command()) {
         (Some(expected), _) => expected.message.clone(),

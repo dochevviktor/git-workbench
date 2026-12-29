@@ -1906,7 +1906,7 @@ async fn a_hook_that_refuses_the_commit_leaves_the_pick_in_progress() {
         assert_failed(
             &outcome,
             FailureReason::Other,
-            "Git could not complete the cherry-pick. Its output is shown below. It is still in progress. Continue or abort it from Recovery.",
+            "Git could not complete the cherry-pick. Its output is shown below. It is still in progress. Continue or abort it from Recovery. Your saved changes are kept in Recovery and will be reapplied when the cherry-pick is continued or aborted there.",
         );
         assert!(outcome.output.contains(words));
         assert_eq!(
@@ -2140,7 +2140,10 @@ async fn a_cancelled_pick_git_can_abort_is_left_to_recovery() {
                 It is still in progress. Continue or abort it from Recovery."
                 .to_owned();
             if autostash {
-                message.push_str(" The saved changes were not reapplied and are kept in Recovery.");
+                message.push_str(
+                    " Your saved changes are kept in Recovery and will be reapplied when the cherry-pick is \
+                     continued or aborted there.",
+                );
             }
             assert_eq!(outcome.message, message);
             let state = f.bench.state().await;
@@ -2191,16 +2194,13 @@ async fn a_cancelled_operation_git_cannot_abort_is_rolled_back() {
                 State {
                     stashes: saved,
                     copies: saved,
-                    ..settled(&f.before, "")
+                    ..settled(&f.before, if autostash { "MM value.txt\n?? note.txt" } else { "" })
                 },
                 "{hook_name} {kind:?}"
             );
             assert_eq!(f.bench.repository.read("main.txt"), "main\n");
             if autostash {
-                let copy = f.bench.recovery().await.copies[0].clone();
-                assert!(copy.pending);
-                f.bench.recover(RepositoryRecoveryAction::Apply, Some(copy.id)).await;
-                assert_eq!(f.bench.state().await.status, "MM value.txt\n?? note.txt");
+                assert!(!f.bench.recovery().await.copies[0].pending);
             }
         }
     }

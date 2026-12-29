@@ -10,15 +10,15 @@ use tokio_util::sync::CancellationToken;
 
 use super::command_observer;
 use crate::backend::{map_git_failure, Backend, MutationTrust, Session};
-use crate::dto::{HeadState, OperationKind, OperationResult, OperationSource, RepositoryOperation};
+use crate::dto::{FailureReason, HeadState, OperationKind, OperationResult, OperationSource, RepositoryOperation};
 use crate::error::{Error, GitError, Result};
 use crate::git::GitRun;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
 use crate::process::ChunkCallback;
 use crate::repositories::recovery::{
-    with_local_changes, CheckoutRecovery, CheckoutRecoveryOutcome, LocalChangesInput, RecoveryContext,
-    RepositoryLocalChangesPolicy,
+    with_local_changes, ChangesKeptInRecovery, CheckoutRecovery, CheckoutRecoveryOutcome, LocalChangesInput,
+    RecoveryContext, RepositoryLocalChangesPolicy,
 };
 use crate::repositories::reference::{
     apply_reference_action, read_reference_context, CommandCallback, ProgressCallback, ReferenceActionInput,
@@ -212,6 +212,28 @@ async fn update_submodules(
     Ok(SubmoduleUpdate::Completed)
 }
 
+/// A refused checkout, as the error that tells [`with_local_changes`] that it did not happen.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.message())]
+struct NotCheckedOut(RepositoryReferenceActionResult);
+
+/// The result of a checkout that was refused or stopped after the local changes had been saved: they
+/// are back, or the message says where they are.
+fn not_checked_out(error: Error) -> Result<RepositoryReferenceActionResult> {
+    let kept = error.downcast_ref::<ChangesKeptInRecovery>();
+    let cause = kept.map_or(&error, |kept| &kept.0);
+    match (cause.downcast_ref::<NotCheckedOut>(), kept) {
+        (Some(NotCheckedOut(result)), None) => Ok(result.clone()),
+        (None, None) => Err(error),
+        (refused, Some(_)) => {
+            let message = refused.map_or("The checkout did not complete.", |refused| refused.0.message());
+            Err(Error::operation_failed(format!(
+                "{message} Saved changes are available in Recovery."
+            )))
+        }
+    }
+}
+
 /// The action itself, and after an applied checkout the update of the submodules when the user
 /// asked for one. This is the work the local changes are moved out of the way for.
 async fn apply_with_submodules(
@@ -223,10 +245,7 @@ async fn apply_with_submodules(
 ) -> Result<RepositoryReferenceActionResult> {
     let mut result = apply_reference_action(runner, &input).await?;
     if policy != RepositoryLocalChangesPolicy::Keep && !result.is_applied() {
-        return Err(Error::operation_failed(format!(
-            "{} Saved changes are available in Recovery.",
-            result.message()
-        )));
+        return Err(Error::other(NotCheckedOut(result)));
     }
     let update_wanted = result.is_applied()
         && input.action.checks_out()
@@ -244,12 +263,14 @@ async fn apply_with_submodules(
                 let message = format!("{} Submodule update stopped: {reason}", result.message());
                 result = with_message(result, message);
             }
-            Err(error) if error.is_cancelled() => return Err(error),
-            Err(_) => {
-                let message = format!(
-                    "{} Submodule update did not finish. Inspect Submodules and Activity before continuing.",
-                    result.message()
-                );
+            Err(error) => {
+                let what = if error.is_cancelled() {
+                    "The update of the submodules was cancelled, so some may still be at another commit. Update them \
+                     to finish it."
+                } else {
+                    "Submodule update did not finish. Inspect Submodules and Activity before continuing."
+                };
+                let message = format!("{} {what}", result.message());
                 result = with_message(result, message);
             }
         }
@@ -275,18 +296,22 @@ fn needing_recovery(
     else {
         return result;
     };
-    let unfinished = match outcome {
+    let unfinished = match &outcome {
         CheckoutRecoveryOutcome::Conflicted => "Resolve the saved changes in Local Changes.",
         CheckoutRecoveryOutcome::IndexNotRestored => {
             "The saved index could not be restored. Review the changes before continuing."
         }
+        CheckoutRecoveryOutcome::NotReapplied(_) => "",
     };
     let return_to = if from_branch {
         " to return to the original branch"
     } else {
         ""
     };
-    let message = format!("{message} {unfinished} You can abort{return_to}. The stash is retained.");
+    let message = match &outcome {
+        CheckoutRecoveryOutcome::NotReapplied(reason) => format!("{message} {reason}"),
+        _ => format!("{message} {unfinished} You can abort{return_to}. The stash is retained."),
+    };
     RepositoryReferenceActionResult::Applied {
         repository_id,
         kind,
@@ -378,6 +403,7 @@ async fn apply_in_queue(
         Some(unfinished),
     )
     .await
+    .or_else(not_checked_out)
 }
 
 /// `startReferenceAction`: the action as an operation of the window.
@@ -400,6 +426,9 @@ pub(super) fn start_reference_action(
         let value = apply_action(&work, owner_id, &request, &Observers::of(&handle)).await?;
         let outcome = if value.is_applied() {
             OperationOutcome::succeeded(value.message(), value.output())
+        } else if handle.is_cancelled() {
+            // The message says what became of the action.
+            OperationOutcome::failed(value.message(), value.output()).reason(FailureReason::Cancelled)
         } else {
             OperationOutcome::failed(value.message(), value.output())
         };

@@ -3,13 +3,15 @@
 //! and of `p12-productivity.test.ts`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 
 use async_trait::async_trait;
 
 use super::*;
-use crate::backend::ProductivityPreferences;
-use crate::error::Error;
+use crate::backend::{Backend, ProductivityPreferences};
+use crate::error::{Error, GitError};
 use crate::git::{CommandResult, GitVersion, RunOptions};
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::repositories::pending_operation::RepositoryCommitPendingOperation;
 use crate::testing::test_runner;
 
@@ -398,4 +400,149 @@ async fn updates_submodules_after_a_checkout_and_preserves_a_dirty_child() {
     );
     assert_eq!(std::fs::read_to_string(lib.join("value")).unwrap(), "local edit\n");
     assert_eq!(f.git(&["branch", "--show-current"]).await, "main");
+}
+
+/// A checkout of `topic` over `runner`. The operation is cancelled after the first command that
+/// contains `argument`, and that command ends as a stopped one does.
+async fn cancelled_after(repository: TempRepo, runner: Arc<dyn GitRun>, argument: &'static str) -> Fixture {
+    let backend: Arc<OnceLock<Arc<Backend>>> = Arc::default();
+    let known = backend.clone();
+    let armed = AtomicBool::new(true);
+    let runner = InterferingRunner::transforming(runner, move |args, result| {
+        let running = known.get().and_then(|backend| {
+            let operations = backend.operations();
+            Some((operations, operations.list(1).into_iter().next()?))
+        });
+        match running {
+            Some((operations, running))
+                if running.status == OperationStatus::Running
+                    && args.iter().any(|value| value == argument)
+                    && armed.swap(false, Ordering::SeqCst) =>
+            {
+                operations.cancel(1, &running.id);
+                Err(GitError::Cancelled.into())
+            }
+            _ => result,
+        }
+    });
+    let app = TestBackend::builder().runner(Arc::new(runner)).build();
+    let f = Fixture::over(repository, app).await;
+    let _ = backend.set(f.app.backend.clone());
+    f
+}
+
+#[tokio::test]
+async fn a_checkout_cancelled_during_the_update_of_submodules_is_done_and_says_what_is_left() {
+    let source = TempRepo::with_commit().await;
+    let parent = base_repository().await;
+    let url = source.path.to_string_lossy().into_owned();
+    parent
+        .git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            &url,
+            "lib",
+        ])
+        .await;
+    parent.git(&["commit", "--quiet", "-m", "Submodule"]).await;
+    parent.git(&["branch", "topic"]).await;
+    let runner = consenting_runner(source.root.path());
+    let f = cancelled_after(parent, runner, "update").await;
+    let preferences = f.app.backend.productivity_preferences();
+    let saved = preferences.read().await.expect("the preferences");
+    let wanted = ProductivityPreferences {
+        update_submodules_on_checkout: true,
+        ..saved
+    };
+    preferences.save(wanted).await.expect("the saved preferences");
+    f.repository.write("base.txt", "mine\n");
+    let ended = checkout_topic(&f, "stash").await;
+    applied(&ended);
+    assert_eq!(
+        ended.message,
+        "Checked out 'topic'. The update of the submodules was cancelled, so some may still be at another commit. \
+         Update them to finish it."
+    );
+    assert_eq!(f.git(&["branch", "--show-current"]).await, "topic");
+    assert_eq!(f.repository.read("base.txt"), "mine\n");
+    assert!(!f.recovery().await.copies[0].pending);
+}
+
+#[tokio::test]
+async fn a_checkout_cancelled_before_it_moved_puts_the_saved_changes_back() {
+    for policy in ["stash", "discard"] {
+        let repository = base_repository().await;
+        repository.git(&["branch", "topic"]).await;
+        let git = repository.runner.clone();
+        // Git is stopped before it has done anything.
+        let refusing = InterferingRunner::answering(git, |args| {
+            (args[0] == "checkout").then(|| Err(GitError::Cancelled.into()))
+        });
+        let f = cancelled_after(repository, Arc::new(refusing), "checkout").await;
+        f.repository.write("base.txt", "mine\n");
+        f.repository.write("new.txt", "new\n");
+        let ended = checkout_topic(&f, policy).await;
+        assert_eq!(ended.status, OperationStatus::Cancelled);
+        assert_eq!(
+            ended.message,
+            "The checkout was cancelled, and 'main' is still checked out. Files Git had already replaced show in \
+             Local Changes."
+        );
+        assert_eq!(f.repository.read("base.txt"), "mine\n");
+        assert_eq!(f.repository.read("new.txt"), "new\n");
+        assert_eq!(f.git(&["stash", "list"]).await, "");
+        assert!(!f.recovery().await.copies[0].pending);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_checkout_puts_the_saved_changes_back() {
+    let f = Fixture::new().await;
+    f.git(&["branch", "topic"]).await;
+    f.repository.write("base.txt", "mine\n");
+    f.git(&["add", "base.txt"]).await;
+    let preview = f.preview().await;
+    let request = f
+        .reference_request(json!({
+            "kind": "create-branch", "name": "topic", "startPoint": {
+                "kind": "reference", "fullName": "refs/heads/topic"
+            },
+            "checkout": true, "tracking": "no-track",
+            "localChanges": "stash", "changesSnapshot": preview.snapshot
+        }))
+        .await;
+    let ended = f.operation(REPOSITORY_APPLY_REFERENCE_ACTION, request).await;
+    assert_eq!(ended.status, OperationStatus::Failed);
+    assert_eq!(result_of(&ended)["status"], "blocked", "{}", ended.message);
+    assert!(!ended.message.contains("Recovery"), "{}", ended.message);
+    assert_eq!(f.git(&["show", ":base.txt"]).await, "mine");
+    assert_eq!(f.git(&["stash", "list"]).await, "");
+    assert!(!f.recovery().await.copies[0].pending);
+}
+
+/// The branch has a file where a new one was saved.
+#[tokio::test]
+async fn a_checkout_whose_saved_changes_cannot_come_back_is_still_done() {
+    let f = Fixture::new().await;
+    f.git(&["checkout", "--quiet", "-b", "topic"]).await;
+    f.repository.commit_file("new.txt", "theirs\n", "new").await;
+    f.git(&["checkout", "--quiet", "main"]).await;
+    f.repository.write("new.txt", "mine\n");
+    let ended = checkout_topic(&f, "stash").await;
+    let value = applied(&ended);
+    assert_eq!(value["requiresRecovery"], true);
+    assert!(
+        ended.message.starts_with(
+            "Checked out 'topic'. Saved changes need attention in Recovery. The recovery copy is retained."
+        ),
+        "{}",
+        ended.message
+    );
+    let recovery = f.recovery().await;
+    assert!(recovery.copies[0].pending);
+    assert_eq!(recovery.pending_operation, None);
+    assert_eq!(f.repository.read("new.txt"), "theirs\n");
 }

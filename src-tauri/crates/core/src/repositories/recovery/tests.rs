@@ -11,6 +11,7 @@ use crate::git::{CommandResult, GitRunner, GitVersion};
 use crate::repositories::interactive_rebase_artifacts::{
     create_interactive_rebase_artifacts, rebase_backup_ref, write_rebase_plan, InteractiveRebaseArtifacts,
 };
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::repositories::rebase_sequence_editor::SequencePlan;
 use crate::testing::contract::sample;
 use crate::testing::TempRepo;
@@ -168,6 +169,7 @@ impl<'a> Bench<'a> {
                 match outcome {
                     CheckoutRecoveryOutcome::Conflicted => "conflicted",
                     CheckoutRecoveryOutcome::IndexNotRestored => "index-not-restored",
+                    CheckoutRecoveryOutcome::NotReapplied(_) => "not-reapplied",
                 }
             })),
         )
@@ -1023,7 +1025,7 @@ async fn an_application_that_stops_while_saving_finds_the_work_again() {
 }
 
 #[tokio::test]
-async fn a_failed_operation_or_cancellation_leaves_the_copy_pending() {
+async fn a_failed_operation_leaves_the_copy_pending() {
     let repository = base().await;
     repository.write("base.txt", "edit\n");
     let bench = Bench::new(&repository);
@@ -1043,7 +1045,11 @@ async fn a_failed_operation_or_cancellation_leaves_the_copy_pending() {
         "Resolve the pending saved changes in Recovery first.",
     );
     assert_eq!(repository.read("unrelated.txt"), "more\n");
+}
 
+/// A cancellation that arrives when the work is done stops nothing.
+#[tokio::test]
+async fn puts_the_changes_back_although_the_operation_was_cancelled() {
     let repository = base().await;
     repository.write("base.txt", "edit\n");
     let bench = Bench::new(&repository);
@@ -1067,9 +1073,44 @@ async fn a_failed_operation_or_cancellation_leaves_the_copy_pending() {
         None,
     )
     .await;
-    assert!(result.unwrap_err().is_cancelled());
-    assert!(bench.state().await.copies[0].pending);
-    assert_eq!(repository.read("base.txt"), "base\n");
+    result.unwrap();
+    assert!(!bench.state().await.copies[0].pending);
+    assert_eq!(repository.read("base.txt"), "edit\n");
+    repository.git(&["stash", "drop", "--quiet"]).await;
+
+    // Cancelled while the changes were saved.
+    repository.write("new.txt", "new\n");
+    repository.git(&["add", "base.txt"]).await;
+    let before = status(&repository).await;
+    let preview = bench.preview().await;
+    for policy in [Policy::Stash, Policy::Discard] {
+        let saving = CancellationToken::new();
+        let stop = saving.clone();
+        let stopping = InterferingRunner::after(repository.runner.clone(), move |args| {
+            if args.starts_with(&git_args!["stash", "push"]) {
+                stop.cancel();
+            }
+        });
+        let result: Result<()> = with_local_changes(
+            &stopping,
+            bench.context(&head),
+            LocalChangesInput {
+                policy,
+                expected: Some(&preview.snapshot),
+                title: "work",
+                cancel: Some(&saving),
+            },
+            || async { panic!("must not run") },
+            None,
+        )
+        .await;
+        assert!(result.unwrap_err().is_cancelled());
+        assert_eq!(status(&repository).await, before);
+        assert_eq!(repository.read("base.txt"), "edit\n");
+        assert_eq!(repository.read("new.txt"), "new\n");
+        assert_eq!(repository.git(&["stash", "list"]).await, "");
+        assert!(!bench.state().await.copies.last().unwrap().pending);
+    }
     // Already cancelled: not even a kept working tree is worked on.
     for policy in [Policy::Keep, Policy::Stash] {
         let result: Result<()> = with_local_changes(

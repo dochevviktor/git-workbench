@@ -3,6 +3,7 @@
 use super::*;
 use crate::dto::HeadState;
 use crate::error::{GitCommandError, GitError};
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::repositories::network::fixtures::Fixture;
 use RepositoryReferenceFailureReason as Reason;
 
@@ -337,7 +338,7 @@ async fn reports_that_a_branch_is_already_checked_out_instead_of_running_git() {
 }
 
 #[tokio::test]
-async fn a_timed_out_command_is_blocked_and_a_cancelled_one_is_an_error() {
+async fn a_stopped_checkout_says_what_is_checked_out() {
     let repository = TempRepo::with_commit().await;
     repository.git(&["branch", "topic"]).await;
     let runner = RecordingRunner::intercepting(&repository, |args| {
@@ -348,7 +349,8 @@ async fn a_timed_out_command_is_blocked_and_a_cancelled_one_is_an_error() {
     let (message, _) = assert_blocked(&result, Reason::Other, false);
     assert_eq!(
         message,
-        "Git was stopped before it reported the result. Refresh the repository to see what changed."
+        "The checkout took too long and was stopped, and 'main' is still checked out. Files Git had already replaced \
+         show in Local Changes."
     );
 
     let mut input = request(&*repository.runner, &repository.path, checkout("topic")).await;
@@ -356,9 +358,29 @@ async fn a_timed_out_command_is_blocked_and_a_cancelled_one_is_an_error() {
     cancel.cancel();
     input.cancel = Some(cancel);
     let before = state(&repository).await;
-    let error = apply_reference_action(&*repository.runner, &input).await.unwrap_err();
-    assert!(error.is_cancelled());
+    let result = apply_input(&*repository.runner, &input).await;
+    let (message, _) = assert_blocked(&result, Reason::Other, false);
+    assert!(
+        message.starts_with("The checkout was cancelled, and 'main' is still"),
+        "{message}"
+    );
     assert_eq!(state(&repository).await, before);
+
+    // Stopped in its hook, after the branch was checked out.
+    let runner = InterferingRunner::transforming(repository.runner.clone(), |args, result| {
+        if args[0] == "checkout" {
+            return Err(GitError::Cancelled.into());
+        }
+        result
+    });
+    let input = request(&*repository.runner, &repository.path, checkout("topic")).await;
+    let result = apply_input(&runner, &input).await;
+    let head = assert_applied(&result);
+    assert_eq!(head.name.as_deref(), Some("topic"));
+    assert_eq!(
+        result.message(),
+        "Checked out 'topic'. Git was stopped after the checkout, before it had run its hook to the end."
+    );
 }
 
 #[tokio::test]

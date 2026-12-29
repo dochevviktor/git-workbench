@@ -697,15 +697,15 @@ pub async fn run_history_operation(runner: &dyn GitRun, input: &HistoryOperation
     .await;
     match (result, ended) {
         (Err(error), Some(outcome)) => Ok(kept_in_recovery(outcome, &error)),
-        (Ok(outcome), _) if outcome.succeeded && has_changes && !pick.commit_changes => {
+        (Ok(outcome), _) if has_changes && !(outcome.succeeded && pick.commit_changes) => {
             Ok(with_saved_changes_note(runner, context, outcome).await)
         }
         (result, _) => result,
     }
 }
 
-/// Tells the user where their own changes are while a no-commit result waits to be committed. They
-/// are not mixed into it, so they are missing from the working tree.
+/// Tells the user where their own changes are while a no-commit result waits to be committed, or an
+/// operation to be continued. They are not mixed into it, so they are missing from the working tree.
 async fn with_saved_changes_note(
     runner: &dyn GitRun,
     context: &HistoryOperationContext,
@@ -733,11 +733,7 @@ async fn with_saved_changes_note(
 fn kept_in_recovery(mut outcome: OperationOutcome, error: &Error) -> OperationOutcome {
     outcome.message = with_note(
         &outcome.message,
-        if error.is_cancelled() {
-            " The saved changes were not reapplied and are kept in Recovery."
-        } else {
-            " The saved changes could not be reapplied and are kept in Recovery."
-        },
+        " The saved changes could not be reapplied and are kept in Recovery.",
     );
     if let Some(expected) = error.as_expected() {
         if !outcome.output.is_empty() {

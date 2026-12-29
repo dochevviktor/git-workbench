@@ -801,10 +801,10 @@ async fn a_cancellation_after_the_integration_does_not_deny_it() {
     });
     assert_succeeded(
         run_action(&worktree, &runner, &action, &job).await,
-        &format!("Rebased 'main' on 'feature'. {NOT_REAPPLIED}"),
+        "Rebased 'main' on 'feature'.",
     );
     assert_eq!(bench.parents().await, bench.source);
-    assert!(bench.worktree().recovery().await.copies[0].pending);
+    assert!(!bench.worktree().recovery().await.copies[0].pending);
 }
 
 #[tokio::test]
