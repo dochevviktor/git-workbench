@@ -609,7 +609,7 @@ async fn returns_merge_output_for_explicit_review_without_writing_or_staging_and
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_merge_tool_is_shown_every_side_and_only_its_exit_status_decides_the_result() {
+async fn a_merge_tool_is_shown_every_side_and_what_it_saved_decides_the_result() {
     let f = Fixture::new("conflict.txt").await;
     let state = f.conflict().await;
     let target = || ExternalTarget::Conflict {
@@ -641,58 +641,85 @@ async fn a_merge_tool_is_shown_every_side_and_only_its_exit_status_decides_the_r
         assert!(path.ends_with(&format!("/{key}/conflict.txt")), "{path}");
         assert!(!Path::new(path).exists());
     }
-    // The tool saved nothing and exited with status 0: the unchanged file is the merge output.
-    assert_eq!(sides.record.status, OperationStatus::Succeeded);
-    assert_eq!(
-        sides
-            .record
-            .result
-            .as_ref()
-            .map(|result| result.value["content"].clone()),
-        Some(json!(String::from_utf8(conflicted).unwrap()))
-    );
+    // The tool saved nothing: the file with its conflict markers is never offered as a merge.
+    let nothing_saved = "The tool closed without saving a merge. The conflicted file is unchanged.";
+    assert_eq!(sides.record.status, OperationStatus::Failed);
+    assert_eq!(sides.record.message, nothing_saved);
+    assert_eq!(sides.record.result, None);
 
-    // A tool that saved and exited with another status has failed, and its output is not returned.
-    let failed = f
-        .execute(
-            tool(
-                ExternalToolKind::Merge,
-                "printf 'saved\\n' > \"$1\"; exit 3",
-                &["$MERGED"],
-            ),
-            target(),
-        )
-        .await;
-    assert_eq!(failed.record.status, OperationStatus::Failed);
-    assert_eq!(failed.record.message, "Command exited with status 3.");
-    assert_eq!(failed.record.result, None);
-
-    let binary = f
-        .execute(
-            tool(ExternalToolKind::Merge, "printf 'caf\\351\\n' > \"$1\"", &["$MERGED"]),
-            target(),
-        )
-        .await;
-    assert_eq!(binary.record.status, OperationStatus::Failed);
-    assert_eq!(
-        binary.record.message,
-        "The merge tool returned unsupported non-UTF-8 or binary content."
-    );
-
-    let large = f
-        .execute(
-            tool(
-                ExternalToolKind::Merge,
-                "head -c 2097153 /dev/zero | tr '\\000' x > \"$1\"",
-                &["$MERGED"],
-            ),
-            target(),
-        )
-        .await;
-    assert_eq!(
-        large.record.message,
-        "External tools support regular files up to 8 MiB."
-    );
+    let merge = |script: &str| tool(ExternalToolKind::Merge, script, &["$MERGED"]);
+    let ready = "Merge output is ready for review. Nothing has been written or staged.";
+    for (script, saved, message) in [
+        // What was saved counts, whatever the tool exits with afterwards.
+        (
+            "printf 'saved\\n' > \"$1\"; exit 3",
+            Some("saved\n"),
+            format!("{ready} The tool exited with status 3."),
+        ),
+        // Saved through a new file that replaces the first, as editors do.
+        (
+            "printf 'moved\\n' > \"$1.new\"; mv \"$1.new\" \"$1\"",
+            Some("moved\n"),
+            ready.to_owned(),
+        ),
+        // An empty file can be the merge.
+        (": > \"$1\"", Some(""), ready.to_owned()),
+        // Markers that are left are offered, and said.
+        (
+            "printf 'mine\\n<<<<<<< HEAD\\na\\n=======\\nb\\n>>>>>>> side\\n' > \"$1\"",
+            Some("mine\n<<<<<<< HEAD\na\n=======\nb\n>>>>>>> side\n"),
+            format!("{ready} It still contains conflict markers."),
+        ),
+        (
+            "exit 1",
+            None,
+            format!("{nothing_saved} The tool exited with status 1."),
+        ),
+        // Writing the same bytes again is not a merge either.
+        (
+            "cp \"$1\" \"$1.new\"; mv \"$1.new\" \"$1\"",
+            None,
+            nothing_saved.to_owned(),
+        ),
+        (
+            "rm \"$1\"",
+            None,
+            "The tool deleted its output file, so there is no merge to review.".to_owned(),
+        ),
+        (
+            "rm \"$1\"; ln -s /etc/hostname \"$1\"",
+            None,
+            "The tool put a link or a folder in the place of its output file, so there is no merge to review."
+                .to_owned(),
+        ),
+        (
+            "rm \"$1\"; mkdir \"$1\"",
+            None,
+            "The tool put a link or a folder in the place of its output file, so there is no merge to review."
+                .to_owned(),
+        ),
+        (
+            "printf 'caf\\351\\n' > \"$1\"",
+            None,
+            "The merge the tool saved is not UTF-8 text, so it cannot be reviewed here.".to_owned(),
+        ),
+        (
+            "head -c 2097153 /dev/zero | tr '\\000' x > \"$1\"",
+            None,
+            "The merge the tool saved is larger than 2 MiB, the most that can be reviewed here.".to_owned(),
+        ),
+    ] {
+        let run = f.execute(merge(script), target()).await;
+        assert_eq!(run.record.message, message, "{script}");
+        let content = run.record.result.map(|result| result.value["content"].clone());
+        assert_eq!(content, saved.map(|saved| json!(saved)), "{script}");
+        let status = if saved.is_some() {
+            OperationStatus::Succeeded
+        } else {
+            OperationStatus::Failed
+        };
+        assert_eq!(run.record.status, status, "{script}");
+    }
 
     // A tool of another kind is not started on a conflict, nor a merge tool on anything else.
     let wrong = f

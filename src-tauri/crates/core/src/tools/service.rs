@@ -17,13 +17,14 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::service::{run_interactive_program, shown_status, InteractiveEnd};
+use crate::commands::service::{run_interactive_program, shown_status, InteractiveEnd, InteractiveRun};
 use crate::dto::{OperationResult, RepositorySummary};
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions, SharedRunner};
 use crate::git_args;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, Validate, Validation};
 use crate::operations::{OperationHandle, OperationOutcome};
+use crate::repositories::conflict::text::has_conflict_markers;
 use crate::repositories::conflict::{
     read_conflict_state, ConflictContext, RepositoryConflictContent, RepositoryConflictContentState,
     RepositoryConflictKind,
@@ -44,6 +45,15 @@ const LIMIT: u64 = 8 * 1024 * 1024;
 const MERGE_OUTPUT_LIMIT: u64 = 2 * 1024 * 1024;
 const GIT_TIMEOUT_MS: u64 = 10_000;
 const LINE_LIMIT: u32 = 10_000_000;
+
+const OUTPUT_CUT: &str = " Only the first 64 KiB of its output are kept.";
+const MERGE_READY: &str = "Merge output is ready for review. Nothing has been written or staged.";
+const MERGE_NOT_SAVED: &str = "The tool closed without saving a merge. The conflicted file is unchanged.";
+const MERGE_DELETED: &str = "The tool deleted its output file, so there is no merge to review.";
+const MERGE_REPLACED: &str =
+    "The tool put a link or a folder in the place of its output file, so there is no merge to review.";
+const MERGE_TOO_LARGE: &str = "The merge the tool saved is larger than 2 MiB, the most that can be reviewed here.";
+const MERGE_NOT_TEXT: &str = "The merge the tool saved is not UTF-8 text, so it cannot be reviewed here.";
 
 fn unavailable(message: &str) -> Error {
     Error::unavailable(message)
@@ -249,7 +259,7 @@ struct Materialized<'a> {
 
 impl Materialized<'_> {
     /// Writes one side as `<directory>/<key>/<name>`, readable and writable by the user only.
-    async fn write(&mut self, key: &'static str, bytes: &[u8]) -> Result<()> {
+    async fn write(&mut self, key: &'static str, bytes: &[u8]) -> Result<PathBuf> {
         use tokio::io::AsyncWriteExt;
         let folder = self.directory.join(key);
         tokio::fs::create_dir(&folder).await?;
@@ -262,7 +272,7 @@ impl Materialized<'_> {
         output.write_all(bytes).await?;
         output.flush().await?;
         self.set(key, path_text(&file));
-        Ok(())
+        Ok(file)
     }
 
     fn set(&mut self, key: &'static str, value: String) {
@@ -270,13 +280,6 @@ impl Materialized<'_> {
             Some(entry) => entry.1 = value,
             None => self.values.push((key, value)),
         }
-    }
-
-    fn get(&self, key: &str) -> Option<&str> {
-        self.values
-            .iter()
-            .find(|(name, _)| *name == key)
-            .map(|(_, value)| value.as_str())
     }
 }
 
@@ -301,8 +304,8 @@ impl ExternalToolService {
     /// Fails before anything is started when the tool's definition changed since the caller saw
     /// it, when the tool does not fit the target, when its program is missing, and when the
     /// target is not (or no longer) what a tool can be given. A tool that was started gives an
-    /// outcome that says how it ended. For a merge tool that exited with status 0, the outcome
-    /// carries its output as an `external-merge` result; nothing is written or staged here.
+    /// outcome that says how it ended. For a merge tool that saved a merge, the outcome carries it as
+    /// an `external-merge` result, whatever the tool's exit status; nothing is written or staged here.
     ///
     /// The temporary directory is removed before this returns, in every case. A directory that
     /// cannot be removed is an error, also after a tool that completed.
@@ -388,13 +391,41 @@ impl ExternalToolService {
         target: &ExternalTarget,
         handle: &OperationHandle,
     ) -> Result<OperationOutcome> {
-        let git: &dyn GitRun = &*self.git;
-        let options = self.options(summary, handle);
         let mut files = Materialized {
             directory,
             name: target.path().map(basename).unwrap_or("content"),
             values: vec![("REPO", summary.path.clone()), ("LINE", target.line().to_string())],
         };
+        let conflict = self.materialize(&mut files, summary, tool, target, handle).await?;
+        if handle.is_cancelled() {
+            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
+        }
+        let values: Vec<(&str, &str)> = files
+            .values
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
+        handle.set_command(&tool.name);
+        let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
+        match conflict {
+            Some(conflict) if matches!(run.end, InteractiveEnd::Exited(_)) => merge_outcome(&conflict, run).await,
+            _ => Ok(tool_outcome(run)),
+        }
+    }
+
+    /// Writes what the tool is given and records it in `files`. For a merge tool, returns what its
+    /// output is compared with.
+    async fn materialize(
+        &self,
+        files: &mut Materialized<'_>,
+        summary: &RepositorySummary,
+        tool: &ExternalTool,
+        target: &ExternalTarget,
+        handle: &OperationHandle,
+    ) -> Result<Option<GivenConflict>> {
+        let git: &dyn GitRun = &*self.git;
+        let options = self.options(summary, handle);
         match target {
             ExternalTarget::Repository {} => {}
             ExternalTarget::Revision { path, commit_id, .. } => {
@@ -572,59 +603,115 @@ impl ExternalToolService {
                 files.write("BASE", file.base.content.as_bytes()).await?;
                 files.write("LOCAL", file.ours.content.as_bytes()).await?;
                 files.write("REMOTE", file.theirs.content.as_bytes()).await?;
-                files.write("MERGED", file.result.content.as_bytes()).await?;
+                let output = files.write("MERGED", file.result.content.as_bytes()).await?;
+                return Ok(Some(GivenConflict {
+                    path: path.clone(),
+                    snapshot: snapshot.clone(),
+                    content: file.result.content.clone(),
+                    output,
+                }));
             }
         }
-        if handle.is_cancelled() {
-            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
-        }
-        let values: Vec<(&str, &str)> = files
-            .values
-            .iter()
-            .map(|(name, value)| (*name, value.as_str()))
-            .collect();
-        let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
-        handle.set_command(&tool.name);
-        let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
-        let mut outcome = match run.end {
-            InteractiveEnd::NotStarted(message) => OperationOutcome::failed(message, run.output),
-            InteractiveEnd::Cancelled => OperationOutcome::failed("The tool was stopped.", run.output),
-            InteractiveEnd::Exited(Some(0)) => OperationOutcome::succeeded("Command completed.", run.output),
-            InteractiveEnd::Exited(code) => OperationOutcome::failed(
-                format!("Command exited with status {}.", shown_status(code)),
-                run.output,
-            ),
-        };
-        if run.output_cut {
-            outcome
-                .message
-                .push_str(" Only the first 64 KiB of its output are kept.");
-        }
-        let ExternalTarget::Conflict { path, snapshot } = target else {
-            return Ok(outcome);
-        };
-        if !outcome.succeeded || handle.is_cancelled() {
-            return Ok(outcome);
-        }
-        let merged = files
-            .get("MERGED")
-            .ok_or_else(|| Error::internal("The merge result was not written for the tool."))?;
-        let bytes = regular_bytes(Path::new(merged), MERGE_OUTPUT_LIMIT).await?;
-        let content = String::from_utf8(bytes)
-            .ok()
-            .filter(|content| !content.contains('\0'))
-            .ok_or_else(|| unavailable("The merge tool returned unsupported non-UTF-8 or binary content."))?;
-        let draft = ExternalMergeDraft {
-            path: path.clone(),
-            snapshot: snapshot.clone(),
-            content,
-        };
-        Ok(OperationOutcome {
-            message: "Merge output is ready for review. Nothing has been written or staged.".to_owned(),
-            result: Some(OperationResult::new("external-merge", &draft)?),
-            ..outcome
-        })
+        Ok(None)
     }
+}
+
+/// What a merge tool was given, and where it saves.
+struct GivenConflict {
+    path: String,
+    /// The conflict state the tool was started from.
+    snapshot: String,
+    /// The conflicted file as the tool found it in its output file.
+    content: String,
+    output: PathBuf,
+}
+
+/// How a tool that only shows files or edits them in place ended.
+fn tool_outcome(run: InteractiveRun) -> OperationOutcome {
+    let mut outcome = match run.end {
+        InteractiveEnd::NotStarted(message) => OperationOutcome::failed(message, run.output),
+        InteractiveEnd::Cancelled => OperationOutcome::failed("The tool was stopped.", run.output),
+        InteractiveEnd::Exited(Some(0)) => OperationOutcome::succeeded("Command completed.", run.output),
+        InteractiveEnd::Exited(code) => OperationOutcome::failed(
+            format!("Command exited with status {}.", shown_status(code)),
+            run.output,
+        ),
+    };
+    if run.output_cut {
+        outcome.message.push_str(OUTPUT_CUT);
+    }
+    outcome
+}
+
+/// Reads what a merge tool left in its output file: the merge, or the message that says why there
+/// is nothing that can be reviewed.
+async fn read_merge(output: &Path) -> std::result::Result<String, String> {
+    use tokio::io::AsyncReadExt;
+    let file = match open_in_place(output).await {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(MERGE_DELETED.to_owned()),
+        // A link at its place is not opened; Unix has no error kind of its own for that.
+        Err(_)
+            if tokio::fs::symlink_metadata(output)
+                .await
+                .is_ok_and(|details| !details.is_file()) =>
+        {
+            return Err(MERGE_REPLACED.to_owned());
+        }
+        Err(error) => return Err(format!("The merge the tool saved could not be read: {error}.")),
+    };
+    let unreadable = |error: std::io::Error| format!("The merge the tool saved could not be read: {error}.");
+    if !file.metadata().await.map_err(unreadable)?.is_file() {
+        return Err(MERGE_REPLACED.to_owned());
+    }
+    // The size is taken from what was read: the file may have grown since it was looked at.
+    let mut bytes = Vec::new();
+    file.take(MERGE_OUTPUT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MERGE_OUTPUT_LIMIT {
+        return Err(MERGE_TOO_LARGE.to_owned());
+    }
+    String::from_utf8(bytes)
+        .ok()
+        .filter(|content| !content.contains('\0'))
+        .ok_or_else(|| MERGE_NOT_TEXT.to_owned())
+}
+
+/// What became of a merge whose tool has ended. What was saved decides, not the exit status: tools
+/// differ in what a status means, and a person who saved has merged. A file that is byte for byte
+/// what the tool was given was not merged, whatever the status says.
+async fn merge_outcome(conflict: &GivenConflict, run: InteractiveRun) -> Result<OperationOutcome> {
+    let mut notes = String::new();
+    if let InteractiveEnd::Exited(code) = run.end {
+        if code != Some(0) {
+            notes.push_str(&format!(" The tool exited with status {}.", shown_status(code)));
+        }
+    }
+    if run.output_cut {
+        notes.push_str(OUTPUT_CUT);
+    }
+    let content = match read_merge(&conflict.output).await {
+        Ok(content) if content == conflict.content => {
+            return Ok(OperationOutcome::failed(
+                format!("{MERGE_NOT_SAVED}{notes}"),
+                run.output,
+            ));
+        }
+        Ok(content) => content,
+        Err(message) => return Ok(OperationOutcome::failed(format!("{message}{notes}"), run.output)),
+    };
+    if has_conflict_markers(&content) {
+        notes.insert_str(0, " It still contains conflict markers.");
+    }
+    let draft = ExternalMergeDraft {
+        path: conflict.path.clone(),
+        snapshot: conflict.snapshot.clone(),
+        content,
+    };
+    Ok(OperationOutcome::succeeded(format!("{MERGE_READY}{notes}"), run.output)
+        .result(OperationResult::new("external-merge", &draft)?))
 }
 
 /// Whether `executable` names a regular file the user may execute. Windows has no such
