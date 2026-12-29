@@ -23,33 +23,101 @@ fn window_gone(error: tauri::Error) -> Error {
     Error::internal(format!("The window could not be reached: {error}"))
 }
 
+/// The names under which text is on the clipboard as its exact UTF-8 bytes, the best one first.
+///
+/// GTK's own text calls rewrite line ends: what they offer as `text/plain` gets a carriage return
+/// before every line feed, and what they read loses every carriage return. A copied patch of a
+/// file with CRLF lines would no longer be that patch, so the bytes are set and read here.
+#[cfg(target_os = "linux")]
+pub(crate) const TEXT_TARGETS: [&str; 3] = ["UTF8_STRING", "text/plain;charset=utf-8", "text/plain"];
+
+/// Names of older X11 programs, whose text has an encoding of its own. GTK converts it, and keeps
+/// the line ends.
+#[cfg(target_os = "linux")]
+const LEGACY_TEXT_TARGETS: [&str; 3] = ["TEXT", "STRING", "COMPOUND_TEXT"];
+
+/// Asks the clipboard something on the main thread and waits for its answer.
+#[cfg(target_os = "linux")]
+async fn ask_clipboard<T: Send + 'static>(
+    app: &AppHandle,
+    ask: impl FnOnce(&gtk::Clipboard, tokio::sync::oneshot::Sender<T>) + Send + 'static,
+) -> Result<T> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || ask(&gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD), answer))
+        .map_err(window_gone)?;
+    answered
+        .await
+        .map_err(|_| Error::internal("The clipboard did not answer."))
+}
+
+/// The text of a clipboard entry that is UTF-8. Some X11 programs end it with a NUL.
+#[cfg(any(target_os = "linux", test))]
+fn exact_text(bytes: &[u8]) -> Option<String> {
+    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+    String::from_utf8(bytes[..end].to_vec()).ok()
+}
+
+/// The clipboard's text under one name, or `None` when it is not offered as UTF-8 under that name.
+#[cfg(target_os = "linux")]
+pub async fn read_clipboard_target(app: &AppHandle, target: &'static str) -> Result<Option<String>> {
+    ask_clipboard(app, move |clipboard, answer| {
+        clipboard.request_contents(&gtk::gdk::Atom::intern(target), move |_, contents| {
+            // A negative length means that there is nothing under this name.
+            let text = (contents.length() >= 0).then(|| exact_text(&contents.data())).flatten();
+            let _ = answer.send(text);
+        });
+    })
+    .await
+}
+
 /// The clipboard's text, or an empty string when it holds none.
 #[cfg(target_os = "linux")]
 pub async fn read_clipboard_text(app: &AppHandle) -> Result<String> {
-    let (answer, text) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_text(move |_, text| {
+    // Not `text/plain`: without a charset its encoding is a guess, which is left to GTK.
+    for target in &TEXT_TARGETS[..2] {
+        if let Some(text) = read_clipboard_target(app, target).await? {
+            return Ok(text);
+        }
+    }
+    ask_clipboard(app, |clipboard, answer| {
+        clipboard.request_text(move |_, text| {
             let _ = answer.send(text.unwrap_or_default().to_owned());
         });
     })
-    .map_err(window_gone)?;
-    text.await.map_err(|_| Error::internal("The clipboard did not answer."))
+    .await
 }
 
 #[cfg(target_os = "linux")]
 pub async fn write_clipboard_text(app: &AppHandle, text: String) -> Result<()> {
-    let (answer, written) = tokio::sync::oneshot::channel();
-    app.run_on_main_thread(move || {
-        let clipboard = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
-        clipboard.set_text(&text);
+    let set = ask_clipboard(app, move |clipboard, answer| {
+        let offered: Vec<gtk::TargetEntry> = TEXT_TARGETS
+            .iter()
+            .chain(&LEGACY_TEXT_TARGETS)
+            .zip(0..)
+            .map(|(target, index)| gtk::TargetEntry::new(target, gtk::TargetFlags::empty(), index))
+            .collect();
+        let set = clipboard.set_with_data(&offered, move |_, contents, index| {
+            if (index as usize) < TEXT_TARGETS.len() {
+                contents.set(&contents.target(), 8, text.as_bytes());
+            } else {
+                contents.set_text(&text);
+            }
+        });
         // Hand the text to a clipboard manager, so that it outlives the application.
+        // SAFETY: the clipboard is a live GTK object, used on the thread GTK runs on; without a
+        // list of names every one that is offered is stored.
+        unsafe {
+            use gtk::glib::translate::ToGlibPtr;
+            gtk::ffi::gtk_clipboard_set_can_store(clipboard.to_glib_none().0, std::ptr::null(), 0);
+        }
         clipboard.store();
-        let _ = answer.send(());
+        let _ = answer.send(set);
     })
-    .map_err(window_gone)?;
-    written
-        .await
-        .map_err(|_| Error::internal("The clipboard did not answer."))
+    .await?;
+    if !set {
+        return Err(Error::internal("The clipboard could not be written."));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -187,6 +255,15 @@ pub fn webview_engine() -> (&'static str, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_text_keeps_its_line_ends() {
+        assert_eq!(exact_text(b"-before\r\n+after\r\n").unwrap(), "-before\r\n+after\r\n");
+        assert_eq!(exact_text("café\0".as_bytes()).unwrap(), "café");
+        assert_eq!(exact_text(b"").unwrap(), "");
+        // Not UTF-8: left to the toolkit's own conversion.
+        assert_eq!(exact_text(b"caf\xe9"), None);
+    }
 
     #[test]
     fn edit_actions_use_the_contract_names() {

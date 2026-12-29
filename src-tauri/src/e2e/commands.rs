@@ -20,6 +20,7 @@
 //! | `opened.list` | | every link and folder handed to the system |
 //! | `failures.set` | `openExternal?`, `openPath?`, `clipboardRead?`, `clipboardWrite?` | what fails from now on |
 //! | `clipboard.read` / `clipboard.write` | / `text` | the clipboard of the display the test runs on |
+//! | `clipboard.offered` | | the clipboard's text under each name other programs ask for |
 //! | `clipboard.uses` | | how often the application read and wrote it |
 //! | `secrets.state` | | the memory-backed key store |
 //! | `secrets.set-failure` | `failure` (`unreachable`, `denied`, `invalid-key`, null) | |
@@ -419,6 +420,17 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
             tauri::async_runtime::block_on(crate::platform::read_clipboard_text(&shell.app))
                 .map(Value::String)
                 .map_err(failed)
+        }
+        // What another program receives: it asks for the text under one of these names.
+        "clipboard.offered" => {
+            parameters::<Nothing>(params)?;
+            let mut offered = serde_json::Map::new();
+            for target in crate::platform::TEXT_TARGETS {
+                let text = tauri::async_runtime::block_on(crate::platform::read_clipboard_target(&shell.app, target))
+                    .map_err(failed)?;
+                offered.insert(target.to_owned(), json!(text));
+            }
+            Ok(Value::Object(offered))
         }
         "clipboard.write" => {
             let text: Text = parameters(params)?;
