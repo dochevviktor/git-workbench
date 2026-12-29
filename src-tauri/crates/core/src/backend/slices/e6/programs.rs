@@ -1,12 +1,11 @@
 //! External tools and custom commands: programs the user configured, started as operations.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-
-use tokio::io::AsyncWriteExt;
 
 use super::{pick_file, Services};
 use crate::backend::{Backend, MutationTrust};
+use crate::chosen_file::write_chosen_file;
 use crate::commands::service::{run_custom_command, CustomPreview, CustomPreviewRequest, CustomRun};
 use crate::dto::{OperationKind, OperationSource, RepositoryOperation};
 use crate::error::{Error, ErrorCode, Result};
@@ -178,18 +177,12 @@ pub(super) async fn export_command(
     if window_closed(backend, owner_id, generation) {
         return Ok(());
     }
-    write_private(&path, content.as_bytes())
-        .await
-        .map_err(|_| Error::unavailable("The custom command could not be exported."))
-}
-
-/// Replaces the content of `path`; a file that does not exist is created for the user alone.
-async fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(path).await?;
-    file.write_all(content).await?;
-    file.flush().await
+    write_chosen_file(path, content.into_bytes()).await.map_err(|error| {
+        // A refused destination says what is wrong with it.
+        if error.is_expected() {
+            error
+        } else {
+            Error::unavailable("The custom command could not be exported.")
+        }
+    })
 }

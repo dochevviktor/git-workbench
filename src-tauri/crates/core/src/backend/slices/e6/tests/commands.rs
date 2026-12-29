@@ -164,6 +164,23 @@ async fn round_trips_shared_definitions_through_the_dialogs_and_imports_them_dis
         "The custom command could not be exported.",
     );
 
+    // A second export replaces the file, and never what a link leads to.
+    std::fs::write(&shared, "an earlier export").unwrap();
+    std::os::unix::fs::symlink(&shared, f.repository.sibling("link.json")).unwrap();
+    f.app.shell.reply_save(Some(f.repository.sibling("link.json")));
+    refused(
+        f.call(1, CUSTOM_COMMANDS_EXPORT, selection(&command)).await,
+        ErrorCode::InvalidRequest,
+        "Choose a regular destination file without links.",
+    );
+    assert_eq!(std::fs::read_to_string(&shared).unwrap(), "an earlier export");
+    let mut earlier = std::fs::File::open(&shared).unwrap();
+    f.app.shell.reply_save(Some(shared.clone()));
+    f.ask(CUSTOM_COMMANDS_EXPORT, selection(&command)).await;
+    let mut content = String::new();
+    std::io::Read::read_to_string(&mut earlier, &mut content).unwrap();
+    assert_eq!(content, "an earlier export", "the earlier file was written to");
+
     f.app.shell.reply_open(vec![shared.clone()]);
     let imported = f.ask(CUSTOM_COMMANDS_IMPORT, Value::Null).await;
     assert_eq!(imported.as_array().unwrap().len(), 2);
