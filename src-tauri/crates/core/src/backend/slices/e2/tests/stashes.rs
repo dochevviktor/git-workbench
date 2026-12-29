@@ -408,3 +408,44 @@ async fn uses_literal_file_selections_and_keeps_unrelated_staged_changes_outside
     assert_eq!(repository.git(&["show", ":unrelated.txt"]).await, "keep staged");
     assert_eq!(repository.read("a1.txt"), "keep unstaged\n");
 }
+
+// Edits Git was told to ignore
+
+#[tokio::test]
+async fn does_not_start_an_application_over_an_edit_git_was_told_to_ignore() {
+    for (mark, clear) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        let f = Fixture::stash().await;
+        let repository = &f.repository;
+        repository.write("a.txt", "saved\n");
+        succeeded(&f.save_all("saved").await);
+        let entry = f.stashes().await.remove(0);
+        repository.git(&["update-index", mark, "a.txt"]).await;
+        repository.write("a.txt", "hidden\n");
+        for kind in ["apply", "pop"] {
+            let refused = f
+                .stash_action(json!({ "kind": kind, "stashId": entry.commit_id }))
+                .await;
+            assert_eq!(
+                (refused.status, refused.message.as_str()),
+                (
+                    OperationStatus::Failed,
+                    "Git is set to ignore changes to 'a.txt', which the saved changes also contain, so they were not applied. Clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree), then commit, stash, or restore them. The saved changes are retained."
+                )
+            );
+            // Nothing is pending, so nothing can be aborted over the edit.
+            assert_eq!(f.conflicts(None).await["operation"], json!("unknown"));
+            assert_eq!(repository.read("a.txt"), "hidden\n");
+            assert_eq!(f.stashes().await.len(), 1);
+        }
+        repository.git(&["update-index", clear, "a.txt"]).await;
+        repository.git(&["restore", "a.txt"]).await;
+        succeeded(
+            &f.stash_action(json!({ "kind": "pop", "stashId": entry.commit_id }))
+                .await,
+        );
+        assert_eq!(repository.read("a.txt"), "saved\n");
+    }
+}

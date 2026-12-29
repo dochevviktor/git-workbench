@@ -117,6 +117,20 @@ async fn return_to_origin(repository: &TempRepo) -> Result<()> {
     return_from_stash_checkout(&*repository.runner, &repository.path, &repository.git_dir()).await
 }
 
+/// Every command runs within `timeout_ms` and 4 MiB of output, except the listing of the whole index.
+#[track_caller]
+fn assert_limits(observed: &Observed, timeout_ms: u64) {
+    for (command, options) in observed.commands().iter().zip(observed.options()) {
+        let (timeout_ms, limit) = if command.starts_with("ls-files") {
+            (120_000, 64)
+        } else {
+            (timeout_ms, 4)
+        };
+        assert_eq!(options.timeout_ms, Some(timeout_ms), "{command}");
+        assert_eq!(options.max_output_bytes, Some(limit * 1024 * 1024), "{command}");
+    }
+}
+
 /// Saves every local change, untracked files included, and returns the stash commit.
 async fn stash_everything(repository: &TempRepo) -> String {
     repository
@@ -215,6 +229,7 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
         observed.commands(),
         [
             "rev-parse --verify HEAD".to_owned(),
+            "ls-files -v -z".to_owned(),
             format!("show -s --format=%P {source}"),
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source} --"),
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source}^2 --"),
@@ -222,10 +237,9 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
             format!("ls-tree -r --name-only -z {head}"),
         ]
     );
+    assert_limits(&observed, 15_000);
     for options in observed.options() {
         assert_eq!(options.cwd, repository.path);
-        assert_eq!(options.timeout_ms, Some(15_000));
-        assert_eq!(options.max_output_bytes, Some(4 * 1024 * 1024));
         assert!(options.cancel.is_none());
     }
     // Recording changes nothing Git can see.
@@ -441,15 +455,13 @@ async fn aborting_restores_exactly_the_recorded_paths() {
         observed.commands(),
         [
             "rev-parse --verify HEAD".to_owned(),
+            "ls-files -v -z".to_owned(),
             format!("--literal-pathspecs restore --source={head} --staged --worktree -- base.txt staged.txt"),
             "update-index --force-remove -- added.txt".to_owned(),
             "update-index --force-remove -- new dir/ünï \"q\".txt".to_owned(),
         ]
     );
-    for options in observed.options() {
-        assert_eq!(options.timeout_ms, Some(120_000));
-        assert_eq!(options.max_output_bytes, Some(4 * 1024 * 1024));
-    }
+    assert_limits(&observed, 120_000);
 
     assert_eq!(repository.read("base.txt"), "base\n");
     assert_eq!(repository.read("staged.txt"), "base\n");
@@ -726,19 +738,18 @@ async fn returning_restores_the_original_branch_with_its_index_and_untracked_fil
             // The rollback on the new branch.
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
+            "ls-files -v -z".to_owned(),
             format!("--literal-pathspecs restore --source={topic} --staged --worktree -- base.txt"),
             "update-index --force-remove -- new.txt".to_owned(),
             "checkout --no-recurse-submodules main --".to_owned(),
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
             "status --porcelain --untracked-files=no".to_owned(),
+            "ls-files -v -z".to_owned(),
             format!("stash apply --index {source}"),
         ]
     );
-    for options in observed.options() {
-        assert_eq!(options.timeout_ms, Some(120_000));
-        assert_eq!(options.max_output_bytes, Some(4 * 1024 * 1024));
-    }
+    assert_limits(&observed, 120_000);
 }
 
 #[tokio::test]
@@ -898,6 +909,7 @@ async fn resumes_an_interrupted_return_without_rolling_back_twice() {
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
             "status --porcelain --untracked-files=no".to_owned(),
+            "ls-files -v -z".to_owned(),
             format!("stash apply --index {source}"),
         ]
     );
@@ -1103,4 +1115,104 @@ async fn reads_the_three_states_of_the_recorded_branch() {
     std::fs::write(&path, branch.to_string()).unwrap();
     let read = read_stash_application(directory.path()).await.unwrap().unwrap();
     assert_eq!(read.checkout_branch, Some(Some("refs/heads/topic".into())));
+}
+
+// Edits Git was told to ignore
+
+/// Everything a refusal must leave alone: files, index with its marks, stashes, and the record.
+async fn whole_state(repository: &TempRepo, files: &[&str]) -> Vec<String> {
+    let mut state: Vec<String> = files.iter().map(|file| repository.read(file)).collect();
+    state.push(repository.git(&["ls-files", "-v", "--stage"]).await);
+    state.push(repository.git(&["stash", "list", "--format=%H"]).await);
+    state.push(std::fs::read_to_string(journal_path(repository)).unwrap());
+    state.push(repository.git(&["symbolic-ref", "HEAD"]).await);
+    state
+}
+
+#[tokio::test]
+async fn refuses_to_abort_over_an_edit_git_was_told_to_ignore() {
+    for (set, clear) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        for path in ["base.txt", "added.txt"] {
+            let (repository, _, source) = mixed_stash().await;
+            begin(&repository, &source, None).await.unwrap();
+            repository.git(&["stash", "apply", "--index", &source]).await;
+            repository.git(&["update-index", set, path]).await;
+            repository.write(path, "hidden\n");
+            let files = ["base.txt", "staged.txt", "added.txt", "untouched.txt"];
+            let before = whole_state(&repository, &files).await;
+            let error = abort(&repository).await.unwrap_err();
+            assert_eq!(code(&error), Some(ErrorCode::OperationFailed));
+            assert_eq!(
+                message(&error),
+                format!("Git is set to ignore changes to '{path}', and undoing the stash application would overwrite them. Copy them elsewhere, then clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree). The stash is retained.")
+            );
+            assert_eq!(whole_state(&repository, &files).await, before);
+
+            repository.git(&["update-index", clear, path]).await;
+            abort(&repository).await.unwrap();
+            assert_eq!(repository.git(&["status", "--porcelain"]).await, "");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_ignored_edit_outside_the_application_does_not_stop_the_abort() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let (repository, _, source) = mixed_stash().await;
+        begin(&repository, &source, None).await.unwrap();
+        repository.git(&["stash", "apply", "--index", &source]).await;
+        repository.git(&["update-index", mark, "untouched.txt"]).await;
+        repository.write("untouched.txt", "hidden\n");
+        abort(&repository).await.unwrap();
+        assert_eq!(repository.read("untouched.txt"), "hidden\n");
+        assert_eq!(repository.read("base.txt"), "base\n");
+    }
+}
+
+#[tokio::test]
+async fn refuses_to_return_over_an_edit_git_was_told_to_ignore() {
+    let (repository, _, _, _) = conflicted_checkout().await;
+    repository.write("base.txt", "resolved\n");
+    repository.git(&["add", "--", "base.txt"]).await;
+    repository
+        .git(&["update-index", "--assume-unchanged", "base.txt"])
+        .await;
+    repository.write("base.txt", "hidden\n");
+    let before = whole_state(&repository, &["base.txt", "new.txt"]).await;
+    let error = return_to_origin(&repository).await.unwrap_err();
+    assert_eq!(code(&error), Some(ErrorCode::OperationFailed));
+    assert_eq!(whole_state(&repository, &["base.txt", "new.txt"]).await, before);
+}
+
+#[tokio::test]
+async fn a_resumed_return_does_not_apply_over_an_edit_git_was_told_to_ignore() {
+    let (repository, source, main, _) = conflicted_checkout().await;
+    let observed = Observed::new(&repository);
+    observed.interrupt_checkout.store(true, Ordering::SeqCst);
+    return_from_stash_checkout(&observed, &repository.path, &repository.git_dir())
+        .await
+        .unwrap_err();
+    assert_eq!(repository.head().await, main);
+    repository
+        .git(&["update-index", "--assume-unchanged", "base.txt"])
+        .await;
+    repository.write("base.txt", "hidden\n");
+    let before = whole_state(&repository, &["base.txt"]).await;
+    let error = return_to_origin(&repository).await.unwrap_err();
+    assert_eq!(
+        message(&error),
+        "Git is set to ignore changes to 'base.txt', which the saved changes also contain, so they were not applied. Clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree), then commit, stash, or restore them. The saved changes are retained."
+    );
+    assert_eq!(whole_state(&repository, &["base.txt"]).await, before);
+
+    repository
+        .git(&["update-index", "--no-assume-unchanged", "base.txt"])
+        .await;
+    repository.git(&["restore", "base.txt"]).await;
+    return_to_origin(&repository).await.unwrap();
+    assert_eq!(repository.read("base.txt"), "staged\nunstaged\n");
+    assert_eq!(repository.git(&["rev-parse", "refs/stash"]).await, source);
 }

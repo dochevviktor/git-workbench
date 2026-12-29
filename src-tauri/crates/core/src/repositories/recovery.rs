@@ -37,7 +37,7 @@ use super::stash_application::journal_file::{
 };
 use super::stash_application::{
     abort_stash_application, begin_stash_application, finish_stash_application, read_stash_application,
-    return_from_stash_checkout, StashCheckoutOrigin,
+    refuse_hidden_edits_in_stash, return_from_stash_checkout, StashCheckoutOrigin,
 };
 use super::working_snapshot::create_working_snapshot;
 use super::working_tree::{
@@ -920,10 +920,11 @@ async fn reapply(
                     return Ok(Some(CheckoutRecoveryOutcome::Conflicted));
                 }
             }
-            let output = error
-                .git_command()
-                .map(|command| display_output(&command.stdout, &command.stderr))
-                .unwrap_or_default();
+            let output = match (error.git_command(), error.as_expected()) {
+                (Some(command), _) => display_output(&command.stdout, &command.stderr),
+                (None, Some(expected)) => return Err(Error::operation_failed(expected.message.clone())),
+                (None, None) => String::new(),
+            };
             return Err(Error::operation_failed(format!(
                 "Saved changes need attention in Recovery. The recovery copy is retained. {}",
                 truncate_utf16(&output, 240)
@@ -1056,6 +1057,9 @@ pub async fn recover(
                 return Err(Error::operation_failed(
                     "Commit or save current changes before applying a recovery copy.",
                 ));
+            }
+            if let Some(commit_id) = &copy.commit_id {
+                refuse_hidden_edits_in_stash(runner, context.cwd, commit_id).await?;
             }
             save(context, &with_pending(&state.copies, true, |item| item.id == copy.id)).await?;
             reapply(runner, context, copy, false).await?;

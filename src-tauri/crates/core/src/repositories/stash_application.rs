@@ -16,6 +16,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use self::journal_file::{read_regular_file, remove_if_present, temporary_sibling, write_new_private_file, LiteralOne};
+use super::history_operation::{read_hidden_edits, shown_hidden_edits, HiddenEdit, HIDDEN_LISTING_LIMIT};
 use super::working_tree::is_revision_path;
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
@@ -208,35 +209,8 @@ async fn current_branch(runner: &dyn GitRun, options: RunOptions) -> Option<Stri
         .map(|result| result.text().trim().to_owned())
 }
 
-/// Persist provenance and exact rollback scope before the application can change the index.
-///
-/// `source` is the stash commit about to be applied in `cwd`. `checkout_from` is given when the
-/// application reapplies changes that were saved around a checkout; it enables
-/// [`return_from_stash_checkout`].
-///
-/// Fails with `OPERATION_FAILED` while an earlier application is still recorded, with
-/// `INVALID_REQUEST` when the stash names a path inside a `.git` directory, and with an internal
-/// error when Git fails or the stash cannot be described within the record's bounds. Nothing is
-/// recorded in any of those cases.
-pub async fn begin_stash_application(
-    runner: &dyn GitRun,
-    cwd: &Path,
-    git_dir: &Path,
-    source: &str,
-    checkout_from: Option<StashCheckoutOrigin>,
-) -> Result<()> {
-    if read_stash_application(git_dir).await?.is_some() {
-        return Err(Error::operation_failed(
-            "Finish or abort the previous stash application first.",
-        ));
-    }
-    let options = options(cwd, BEGIN_TIMEOUT_MS);
-    let head = runner
-        .run(&git_args!["rev-parse", "--verify", "HEAD"], options.clone())
-        .await?
-        .text()
-        .trim()
-        .to_owned();
+/// Every path the stash commit `source` changes, some of them more than once.
+async fn stash_paths(runner: &dyn GitRun, source: &str, options: &RunOptions) -> Result<Vec<String>> {
     let shown = runner
         .run(&git_args!["show", "-s", "--format=%P", source], options.clone())
         .await?
@@ -269,6 +243,82 @@ pub async fn begin_stash_application(
                 .stdout,
         ));
     }
+    Ok(changed)
+}
+
+/// Every edited file that Git was told to ignore changes to, with either mark.
+async fn hidden_edits(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<HiddenEdit>> {
+    let limits = options(cwd, ROLLBACK_TIMEOUT_MS).max_output_bytes(HIDDEN_LISTING_LIMIT);
+    read_hidden_edits(runner, cwd, limits).await
+}
+
+fn among<'a>(mut edits: Vec<HiddenEdit>, paths: impl Iterator<Item = &'a String>) -> Vec<HiddenEdit> {
+    let paths: HashSet<&str> = paths.map(String::as_str).collect();
+    edits.retain(|edit| paths.contains(edit.path.as_str()));
+    edits
+}
+
+/// Refuses to apply the stash commit `source` while it changes a file with an edit that Git was
+/// told to ignore. [`begin_stash_application`] does this itself; a caller that changes something
+/// before it asks first.
+///
+/// Git would refuse too, but only after the application is recorded, and with words about local
+/// changes that no list shows. Aborting the application would then restore the file over the edit.
+pub(super) async fn refuse_hidden_edits_in_stash(runner: &dyn GitRun, cwd: &Path, source: &str) -> Result<()> {
+    let edits = async {
+        let edits = hidden_edits(runner, cwd).await?;
+        if edits.is_empty() {
+            return Ok(edits);
+        }
+        let paths = stash_paths(runner, source, &options(cwd, BEGIN_TIMEOUT_MS)).await?;
+        Ok::<_, Error>(among(edits, paths.iter()))
+    };
+    match edits.await {
+        Ok(edits) if edits.is_empty() => Ok(()),
+        Ok(edits) => Err(Error::operation_failed(format!(
+            "Git is set to ignore changes to {}, which the saved changes also contain, so they were not applied. \
+             Clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree), then commit, \
+             stash, or restore them. The saved changes are retained.",
+            shown_hidden_edits(&edits)
+        ))),
+        Err(_) => Err(Error::operation_failed(
+            "The files Git is set to ignore changes to could not be checked for edits, so the saved changes were \
+             not applied. They are retained.",
+        )),
+    }
+}
+
+/// Persist provenance and exact rollback scope before the application can change the index.
+///
+/// `source` is the stash commit about to be applied in `cwd`. `checkout_from` is given when the
+/// application reapplies changes that were saved around a checkout; it enables
+/// [`return_from_stash_checkout`].
+///
+/// Fails with `OPERATION_FAILED` while an earlier application is still recorded or when the stash
+/// changes a file with an edit that Git was told to ignore, with `INVALID_REQUEST` when the stash
+/// names a path inside a `.git` directory, and with an internal error when Git fails or the stash
+/// cannot be described within the record's bounds. Nothing is recorded in any of those cases.
+pub async fn begin_stash_application(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    git_dir: &Path,
+    source: &str,
+    checkout_from: Option<StashCheckoutOrigin>,
+) -> Result<()> {
+    if read_stash_application(git_dir).await?.is_some() {
+        return Err(Error::operation_failed(
+            "Finish or abort the previous stash application first.",
+        ));
+    }
+    let options = options(cwd, BEGIN_TIMEOUT_MS);
+    let head = runner
+        .run(&git_args!["rev-parse", "--verify", "HEAD"], options.clone())
+        .await?
+        .text()
+        .trim()
+        .to_owned();
+    refuse_hidden_edits_in_stash(runner, cwd, source).await?;
+    let changed = stash_paths(runner, source, &options).await?;
     let head_tree = runner
         .run(
             &git_args!["ls-tree", "-r", "--name-only", "-z", head.as_str()],
@@ -334,8 +384,9 @@ pub async fn finish_stash_application(git_dir: &Path) -> Result<()> {
 /// Every check happens before the first change. The rollback is refused with `STALE_SNAPSHOT`
 /// when `HEAD` (or, after a checkout, the checked-out branch) is no longer what was recorded, and
 /// with `OPERATION_FAILED` when a recorded path now leads through something that is not a real
-/// directory or is occupied by a directory. `retain_journal` keeps the record for a caller that
-/// continues with another step.
+/// directory, is occupied by a directory, or holds an edit that Git was told to ignore: the state
+/// the user reviewed does not mention such an edit. `retain_journal` keeps the record for a caller
+/// that continues with another step.
 pub async fn abort_stash_application(
     runner: &dyn GitRun,
     cwd: &Path,
@@ -388,6 +439,24 @@ pub async fn abort_stash_application(
         {
             return Err(Error::operation_failed(
                 "A directory now occupies an affected stash path. Move its contents before aborting.",
+            ));
+        }
+    }
+    let recorded = journal.paths.iter().chain(&journal.created_paths);
+    match hidden_edits(runner, cwd).await.map(|edits| among(edits, recorded)) {
+        Ok(edits) if edits.is_empty() => {}
+        Ok(edits) => {
+            return Err(Error::operation_failed(format!(
+                "Git is set to ignore changes to {}, and undoing the stash application would overwrite them. Copy \
+                 them elsewhere, then clear that setting with git update-index (--no-assume-unchanged or \
+                 --no-skip-worktree). The stash is retained.",
+                shown_hidden_edits(&edits)
+            )));
+        }
+        Err(_) => {
+            return Err(Error::operation_failed(
+                "The files Git is set to ignore changes to could not be checked for edits, so nothing was undone. \
+                 The stash is retained.",
             ));
         }
     }
@@ -507,6 +576,7 @@ pub async fn return_from_stash_checkout(runner: &dyn GitRun, cwd: &Path, git_dir
             "The original branch has local changes. Review them and continue the stash application; the saved stash is retained.",
         ));
     }
+    refuse_hidden_edits_in_stash(runner, cwd, &journal.source).await?;
     runner
         .run(
             &git_args!["stash", "apply", "--index", journal.source.as_str()],

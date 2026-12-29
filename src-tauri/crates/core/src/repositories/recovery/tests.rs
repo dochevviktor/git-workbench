@@ -2850,3 +2850,68 @@ async fn the_other_ways_out_leave_ignored_edits_alone() {
         }
     }
 }
+
+#[tokio::test]
+async fn does_not_apply_a_copy_over_an_ignored_edit() {
+    for (mark, clear) in [
+        ("--assume-unchanged", "--no-assume-unchanged"),
+        ("--skip-worktree", "--no-skip-worktree"),
+    ] {
+        let repository = with_ignorable_files().await;
+        let copy = saved_copy(&repository).await;
+        let bench = Bench::new(&repository);
+        // An ignored edit of a file the copy does not contain is not in the way.
+        hide(&repository, mark, "h1.txt").await;
+        bench.act(Action::Apply, Some(&copy.id)).await.unwrap();
+        assert_eq!(repository.read("base.txt"), "edit\n");
+        assert_eq!(repository.read("h1.txt"), "hidden\n");
+        repository.git(&["restore", "base.txt"]).await;
+
+        hide(&repository, mark, "base.txt").await;
+        let before = whole_state(&repository).await;
+        assert_failure(
+            bench.act(Action::Apply, Some(&copy.id)).await,
+            ErrorCode::OperationFailed,
+            "Git is set to ignore changes to 'base.txt', which the saved changes also contain, so they were not applied. Clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree), then commit, stash, or restore them. The saved changes are retained.",
+        );
+        assert_eq!(whole_state(&repository).await, before);
+        assert_eq!(bench.state().await.pending_operation, None);
+
+        repository.git(&["update-index", clear, "base.txt"]).await;
+        repository.git(&["restore", "base.txt"]).await;
+        bench.act(Action::Apply, Some(&copy.id)).await.unwrap();
+        assert_eq!(repository.read("base.txt"), "edit\n");
+    }
+}
+
+#[tokio::test]
+async fn does_not_reapply_over_an_edit_that_became_ignored_during_the_work() {
+    let repository = with_ignorable_files().await;
+    repository.write("base.txt", "edit\n");
+    let bench = Bench::new(&repository);
+    let preview = bench.preview().await;
+    let head = head_of(&repository).await;
+    let result = with_local_changes(
+        &*repository.runner,
+        bench.context(&head),
+        LocalChangesInput {
+            policy: Policy::Stash,
+            expected: Some(&preview.snapshot),
+            title: "work",
+            cancel: None,
+        },
+        || async {
+            hide(&repository, "--assume-unchanged", "base.txt").await;
+            Ok("done")
+        },
+        None,
+    )
+    .await;
+    assert!(message(&result.unwrap_err()).contains("The saved changes are retained."));
+    assert_eq!(repository.read("base.txt"), "hidden\n");
+    let state = bench.state().await;
+    assert_eq!(state.pending_operation, None);
+    assert!(state.copies[0].pending);
+    let copy = state.copies[0].commit_id.clone().unwrap();
+    assert_eq!(repository.git(&["show", &format!("{copy}:base.txt")]).await, "edit");
+}

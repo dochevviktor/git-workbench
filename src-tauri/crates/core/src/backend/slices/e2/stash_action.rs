@@ -472,6 +472,10 @@ async fn act_on_stash(
         finish_stash_application(context.git_dir).await
     };
     if let Err(error) = applied.await {
+        // What stands in the way of the application is said before Git runs, in its own words.
+        if let Some(expected) = error.as_expected() {
+            return Ok(failed(FailureReason::Other, expected.message.clone()));
+        }
         let fallback = if pop {
             "The stash could not be applied, so it was retained."
         } else {
