@@ -25,7 +25,7 @@ use crate::repositories::recovery::{preview_local_changes, read_recovery, Recove
 use crate::repositories::revision::RevisionPathError;
 use crate::repositories::staging::{StaleWorkingSnapshotError, WorkingChangeActionError};
 use crate::repositories::stash::{
-    drop_stash, read_stashes, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
+    drop_stash, read_stashes, refuse_saving_hidden_edits, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
 };
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, read_stash_application,
@@ -292,6 +292,11 @@ async fn save_changes(
     } else {
         Vec::new()
     };
+    if save.paths.is_empty() {
+        if let Some(refusal) = refuse_saving_hidden_edits(runner, cwd, &stash_paths).await {
+            return Ok(failed(FailureReason::Other, refusal));
+        }
+    }
     handle.set_command("git stash push");
 
     let cancel = Some(handle.cancel.clone());

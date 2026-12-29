@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use super::file_history::js_trim;
+use super::history_operation::{read_hidden_edits, shown_hidden_edits, HIDDEN_LISTING_LIMIT};
 use super::patch::RepositoryPatchTarget;
 use super::working_tree::{read_working_changes, ReadWorkingChangesInput};
 use crate::clock::iso_timestamp;
@@ -227,6 +228,31 @@ fn parse_subject(subject: &str) -> (Option<&str>, &str) {
         }
     }
     (None, subject)
+}
+
+/// Why `git stash push` cannot save `paths`, all of which it reports as changed: one of them has
+/// staged changes and, on top of them, an edit that Git was told to ignore. Git makes the stash
+/// without that edit, and then fails to take the staged changes out of the file.
+///
+/// Such an edit in any other file is no obstacle: with paths Git touches only those. When the
+/// check itself fails there is no refusal, because nothing would be lost without it.
+pub(crate) async fn refuse_saving_hidden_edits(runner: &dyn GitRun, cwd: &Path, paths: &[String]) -> Option<String> {
+    let limits = read_options(cwd, HIDDEN_LISTING_LIMIT);
+    let mut edits = read_hidden_edits(runner, cwd, limits).await.ok()?;
+    edits.retain(|edit| paths.contains(&edit.path));
+    if edits.is_empty() {
+        return None;
+    }
+    let (have, setting) = if edits.len() == 1 {
+        ("which also has", "that setting")
+    } else {
+        ("which also have", "those settings")
+    };
+    Some(format!(
+        "Git is set to ignore changes to {}, {have} staged changes, so nothing was saved. Clear {setting} with git \
+         update-index (--no-assume-unchanged or --no-skip-worktree) and save again.",
+        shown_hidden_edits(&edits)
+    ))
 }
 
 /// One line of the whole stash list. Its position in the list is the `n` of `stash@{n}`.

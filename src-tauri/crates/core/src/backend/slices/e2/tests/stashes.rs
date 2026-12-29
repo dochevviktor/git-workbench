@@ -79,6 +79,43 @@ async fn renames_a_non_top_stash_while_preserving_all_saved_objects_and_worktree
     assert_eq!(repository.git(&["status", "--porcelain"]).await, "");
 }
 
+/// Git would make the stash without the edit, then fail to take the changes out of the files.
+#[tokio::test]
+async fn does_not_begin_to_save_a_staged_file_with_an_edit_git_was_told_to_ignore() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let f = Fixture::stash().await;
+        f.repository.write("a.txt", "staged\n");
+        f.repository.git(&["add", "a.txt"]).await;
+        f.repository.git(&["update-index", flag, "a.txt"]).await;
+        f.repository.write("a.txt", "hidden\n");
+        f.repository.write("b.txt", "other\n");
+        f.repository.write("new.txt", "new\n");
+        let status = f.repository.git(&["status", "--short"]).await;
+        let saved = f
+            .stash_action(json!({
+                "kind": "save", "message": "before", "includeUntracked": false, "stageNewFiles": true, "paths": []
+            }))
+            .await;
+        assert_eq!(saved.status, OperationStatus::Failed, "{flag}");
+        assert_eq!(
+            saved.message,
+            "Git is set to ignore changes to 'a.txt', which also has staged changes, so nothing was saved. Clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree) and save again."
+        );
+        assert_eq!(f.repository.git(&["status", "--short"]).await, status);
+        assert_eq!(f.repository.read("a.txt"), "hidden\n");
+        assert!(f.stashes().await.is_empty());
+
+        // The same edit in a file that is not to be saved stops nothing, and stays.
+        f.repository
+            .git(&["restore", "--staged", "--ignore-skip-worktree-bits", "a.txt"])
+            .await;
+        f.repository.git(&["update-index", flag, "a.txt"]).await;
+        succeeded(&f.save_all("before").await);
+        assert_eq!(f.repository.read("a.txt"), "hidden\n");
+        assert_eq!(f.repository.read("b.txt"), "b base\n");
+    }
+}
+
 #[tokio::test]
 async fn renames_the_newest_stash() {
     let f = Fixture::stash().await;
