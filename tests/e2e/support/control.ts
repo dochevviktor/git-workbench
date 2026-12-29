@@ -278,6 +278,11 @@ export class ControlConnection {
     await this.send('clipboard.write', { text });
   }
 
+  /** The zoom of a window's page, not remembered by the application. Without a label: the only window. */
+  async setZoom(factor: number, label?: string): Promise<void> {
+    await this.send('window.set-zoom', { factor, ...(label ? { window: label } : {}) });
+  }
+
   /** Sends backend HTTP to a fake server on loopback, or stops doing so. */
   async routeHttp(server: string | null): Promise<void> {
     await this.send('http.route', { server });

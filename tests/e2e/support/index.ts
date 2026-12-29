@@ -65,6 +65,8 @@ export interface DesktopDouble {
   writeClipboard(text: string): Promise<void>;
   /** The application's windows as the system reports them. */
   windows(): Promise<WindowInfo[]>;
+  /** Zooms the page of a window (the oldest one without `page`). The application does not remember it. */
+  setZoom(factor: number, page?: Page): Promise<void>;
 }
 
 export interface LaunchOptions {
@@ -244,6 +246,10 @@ async function launchTauri(state: Running, options: LaunchOptions): Promise<Appl
       readClipboard: () => control.readClipboard(),
       writeClipboard: (text) => control.writeClipboard(text),
       windows: () => control.windows(),
+      setZoom: async (factor, page) => {
+        const subject = (page as unknown as TauriPage | undefined) ?? (await application.firstWindow());
+        await control.setZoom(factor, await application.labelOf(subject));
+      },
     },
     control,
     get electron(): ElectronApplication {

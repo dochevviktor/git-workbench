@@ -14,6 +14,7 @@
 //! | `window.lift-minimum-size` | `window?` | lets the window become smaller than a user could make it |
 //! | `window.set-zoom` | `window?`, `factor` | the web view's zoom, not remembered |
 //! | `window.set-theme` | `theme` (`light`, `dark`, null) | the theme of every window, as the system setting would |
+//! | `window.set-animations` | `enabled` | the desktop's setting for animations: without them a page prefers reduced motion |
 //! | `window.watch-requests` | `window?` | records what the document asks the web view to load (`requests.rs`) |
 //! | `window.requests` | `window?` | the addresses asked for since the last call |
 //! | `screen.work-areas` | | the work area of every display |
@@ -199,6 +200,12 @@ struct ThemeChoice {
     theme: Option<ThemeName>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Animations {
+    enabled: bool,
+}
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "kebab-case")]
 enum ThemeName {
@@ -317,6 +324,25 @@ fn set_bounds(shell: &ShellApp, bounds: &Bounds) -> Result<Value, String> {
     Ok(Value::Null)
 }
 
+/// The setting of the desktop that turns animations off, for this process alone.
+#[cfg(target_os = "linux")]
+fn set_animations(shell: &ShellApp, enabled: bool) -> Result<(), String> {
+    use gtk::prelude::GtkSettingsExt;
+    shell
+        .app
+        .run_on_main_thread(move || {
+            if let Some(settings) = gtk::Settings::default() {
+                settings.set_gtk_enable_animations(enabled);
+            }
+        })
+        .map_err(failed)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_animations(_shell: &ShellApp, _enabled: bool) -> Result<(), String> {
+    Err("the setting for animations is changed on Linux only".to_owned())
+}
+
 /// Runs one command. Everything here answers at once; nothing waits for the renderer.
 pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value, String> {
     let control = control();
@@ -401,6 +427,11 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
                 ThemeName::Light => Theme::Light,
                 ThemeName::Dark => Theme::Dark,
             }));
+            Ok(Value::Null)
+        }
+        "window.set-animations" => {
+            let choice: Animations = parameters(params)?;
+            set_animations(shell, choice.enabled)?;
             Ok(Value::Null)
         }
         "window.watch-requests" => {

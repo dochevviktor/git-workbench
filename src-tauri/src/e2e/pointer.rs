@@ -38,7 +38,7 @@ pub enum Modifier {
     Meta,
 }
 
-/// One press or release, at a point of the web view in its own logical pixels.
+/// One press or release, at a point of the page in its CSS pixels, as WebDriver takes it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ButtonEvent {
@@ -82,8 +82,12 @@ fn deliver(webview: &tauri::webview::PlatformWebview, event: &ButtonEvent) -> Re
     use gtk::gdk;
     use gtk::glib::translate::{ToGlibPtr, ToGlibPtrMut};
     use gtk::prelude::*;
+    use webkit2gtk::WebViewExt;
 
     let view = webview.inner();
+    // The toolkit's pixels are those of the page only while the page is not zoomed.
+    let zoom = view.zoom_level();
+    let (x, y) = (event.x * zoom, event.y * zoom);
     let surface = view.window().ok_or("the web view is not shown yet")?;
     let pointer = surface
         .display()
@@ -121,12 +125,12 @@ fn deliver(webview: &tauri::webview::PlatformWebview, event: &ButtonEvent) -> Re
         (*raw).window = surface.to_glib_full();
         (*raw).send_event = 1;
         (*raw).time = timestamp();
-        (*raw).x = event.x;
-        (*raw).y = event.y;
+        (*raw).x = x;
+        (*raw).y = y;
         (*raw).state = state.bits();
         (*raw).button = button;
-        (*raw).x_root = event.x + f64::from(origin_x);
-        (*raw).y_root = event.y + f64::from(origin_y);
+        (*raw).x_root = x + f64::from(origin_x);
+        (*raw).y_root = y + f64::from(origin_y);
     }
     native.set_device(Some(&pointer));
     native.set_source_device(Some(&pointer));

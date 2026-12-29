@@ -67,7 +67,7 @@ function linuxEndpoint(
       },
       timeouts: { script: 180_000 },
     },
-    quirks: { secondaryReleaseIsPrimary: true },
+    quirks: { secondaryReleaseIsPrimary: true, pointerIgnoresZoom: true },
   };
 }
 
@@ -221,6 +221,10 @@ export class TauriApplication implements PageOwner {
 
   async setTheme(theme: 'light' | 'dark' | null): Promise<void> {
     await this.control.send('window.set-theme', { theme });
+  }
+
+  async setAnimations(enabled: boolean): Promise<void> {
+    await this.control.send('window.set-animations', { enabled });
   }
 
   async watchRequests(page: TauriPage): Promise<void> {

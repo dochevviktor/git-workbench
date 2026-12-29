@@ -122,6 +122,8 @@ export interface Input {
   /** Called before any input is sent, so that the page is the window that receives it. */
   activate(): Promise<void>;
   insertText(text: string): Promise<void>;
+  /** Set where WebDriver ignores the zoom of the page: how many of its pixels one of the page is. */
+  pixelScale?(): Promise<number>;
   /**
    * Set where the WebDriver server cannot work the right and middle buttons (see
    * `WebDriverQuirks.secondaryReleaseIsPrimary`): the application under test presses and releases
@@ -248,7 +250,8 @@ export class TauriMouse {
     };
   }
 
-  private moveTicks(x: number, y: number, steps: number): Tick[] {
+  private async moveTicks(x: number, y: number, steps: number): Promise<Tick[]> {
+    const scale = (await this.input.pixelScale?.()) ?? 1;
     const ticks: Tick[] = [];
     const fromX = this.x;
     const fromY = this.y;
@@ -259,8 +262,8 @@ export class TauriMouse {
           origin: 'viewport',
           duration: 0,
           // The protocol takes whole pixels.
-          x: Math.round(fromX + ((x - fromX) * step) / steps),
-          y: Math.round(fromY + ((y - fromY) * step) / steps),
+          x: Math.round(scale * (fromX + ((x - fromX) * step) / steps)),
+          y: Math.round(scale * (fromY + ((y - fromY) * step) / steps)),
         },
       });
     this.x = x;
@@ -269,7 +272,7 @@ export class TauriMouse {
   }
 
   async move(x: number, y: number, options: { steps?: number } = {}): Promise<void> {
-    await this.send(this.moveTicks(x, y, Math.max(1, options.steps ?? 1)));
+    await this.send(await this.moveTicks(x, y, Math.max(1, options.steps ?? 1)));
   }
 
   async down(options: { button?: MouseButton } = {}): Promise<void> {
@@ -292,7 +295,7 @@ export class TauriMouse {
   ): Promise<void> {
     const button = buttons[options.button ?? 'left'];
     const { before, after, names } = options.modifiers ?? this.keyboard.modifierTicks([]);
-    const ticks: Tick[] = [...before, ...this.moveTicks(x, y, 1)];
+    const ticks: Tick[] = [...before, ...(await this.moveTicks(x, y, 1))];
     const native = this.native(options.button ?? 'left');
     if (native) {
       await this.send(ticks);
@@ -322,6 +325,7 @@ export class TauriMouse {
 
   /** Turns the wheel at the pointer's position. */
   async wheel(deltaX: number, deltaY: number): Promise<void> {
+    const scale = (await this.input.pixelScale?.()) ?? 1;
     await this.input.activate();
     await this.input.session.actions(this.input.handle, [
       {
@@ -332,8 +336,8 @@ export class TauriMouse {
             type: 'scroll',
             origin: 'viewport',
             duration: 0,
-            x: Math.round(this.x),
-            y: Math.round(this.y),
+            x: Math.round(scale * this.x),
+            y: Math.round(scale * this.y),
             deltaX: Math.round(deltaX),
             deltaY: Math.round(deltaY),
           },
@@ -344,6 +348,6 @@ export class TauriMouse {
 
   /** A move with modifiers held, for `hover({ modifiers })`. */
   async moveWith(x: number, y: number, modifiers: HeldModifiers): Promise<void> {
-    await this.send([...modifiers.before, ...this.moveTicks(x, y, 1), ...modifiers.after]);
+    await this.send([...modifiers.before, ...(await this.moveTicks(x, y, 1)), ...modifiers.after]);
   }
 }

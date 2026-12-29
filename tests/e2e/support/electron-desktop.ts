@@ -8,7 +8,7 @@
  * dialog's `cancelId`, or its last button.
  */
 
-import type { ElectronApplication } from '@playwright/test';
+import type { ElectronApplication, Page } from '@playwright/test';
 import type { AskedDialog, DialogRule, OpenedTarget, WindowInfo } from './control.ts';
 
 interface DoubleState {
@@ -159,6 +159,10 @@ export function electronDesktop(application: ElectronApplication) {
     readClipboard: () => application.evaluate(({ clipboard }) => clipboard.readText()),
     writeClipboard: (text: string) =>
       application.evaluate(({ clipboard }, value) => clipboard.writeText(value), text),
+    async setZoom(factor: number, page?: Page): Promise<void> {
+      const window = await application.browserWindow(page ?? (await application.firstWindow()));
+      await window.evaluate((browserWindow, value) => browserWindow.webContents.setZoomFactor(value), factor);
+    },
     windows: (): Promise<WindowInfo[]> =>
       application.evaluate(({ BrowserWindow }) =>
         BrowserWindow.getAllWindows()

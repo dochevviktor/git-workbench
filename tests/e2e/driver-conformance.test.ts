@@ -136,10 +136,13 @@ async function mount(page: Page): Promise<Locator> {
       });
     const target = root.querySelector<HTMLElement>('#target')!;
     target.addEventListener('mouseenter', (event) => events.push(describe(event)));
-    target.addEventListener('click', (event) => {
-      const rect = target.getBoundingClientRect();
-      events.push(`offset:${Math.round(event.clientX - rect.left)},${Math.round(event.clientY - rect.top)}`);
-    });
+    for (const type of ['click', 'contextmenu'] as const)
+      target.addEventListener(type, (event) => {
+        const rect = target.getBoundingClientRect();
+        events.push(
+          `offset:${Math.round(event.clientX - rect.left)},${Math.round(event.clientY - rect.top)}`,
+        );
+      });
 
     const source = root.querySelector<HTMLElement>('#drag-a')!;
     const destination = root.querySelector<HTMLElement>('#drop-b')!;
@@ -328,7 +331,8 @@ test('assertions wait, and say what they found', async () => {
 });
 
 test('pointer actions are real input and wait for the element', async () => {
-  await withDocument(async (page, root) => {
+  await withDocument(async (page, root, application) => {
+    const width = await page.evaluate(() => window.innerWidth);
     const target = root.locator('#target');
     await target.click();
     expect(await events(page)).toEqual(
@@ -436,6 +440,32 @@ test('pointer actions are real input and wait for the element', async () => {
     await page.mouse.move(track.x + 150, thumb.y + 10, { steps: 5 });
     await page.mouse.up();
     expect(await events(page)).toContain('slid:150px:moves>=3=true');
+
+    // A zoomed page is hit at the same place of the element, by every button.
+    for (const zoom of [1.25, 1.5]) {
+      await application.desktop.setZoom(zoom);
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThan(width / zoom + 2);
+      for (const button of ['left', 'right'] as const) {
+        await clearEvents(page);
+        await target.click({ button, position: { x: 100, y: 20 } });
+        const hit = await events(page);
+        expect(hit, `${button} button at ${zoom}`).toContainEqual(
+          expect.stringMatching(
+            button === 'left' ? /^click:target:trusted:button0/u : /^mouseup:target:trusted:button2/u,
+          ),
+        );
+        // A device pixel is less than a pixel of the page here, so the point is rounded.
+        const [x, y] = hit
+          .find((event) => event.startsWith('offset:'))!
+          .slice('offset:'.length)
+          .split(',')
+          .map(Number);
+        expect(Math.abs(x! - 105), `${button} button at ${zoom}: ${x}`).toBeLessThanOrEqual(1);
+        expect(Math.abs(y! - 25), `${button} button at ${zoom}: ${y}`).toBeLessThanOrEqual(1);
+      }
+    }
+    await application.desktop.setZoom(1);
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
 
     // HTML drag and drop of a draggable element.
     await clearEvents(page);
@@ -641,6 +671,20 @@ test('the page: console, errors, pictures, size, reload', async () => {
     expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(true);
     await page.emulateMedia({ colorScheme: 'light' });
     expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBe(false);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    expect(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(false);
+    const selectionColour = () =>
+      page.evaluate(() =>
+        getComputedStyle(document.documentElement).getPropertyValue('--row-selected').trim(),
+      );
+    const ordinary = await selectionColour();
+    await page.emulateMedia({ forcedColors: 'active' });
+    expect(await selectionColour()).toBe('Highlight');
+    await page.emulateMedia({ forcedColors: 'none' });
+    expect(await selectionColour()).toBe(ordinary);
 
     // Requests are reported from the moment something listens.
     const requests: string[] = [];

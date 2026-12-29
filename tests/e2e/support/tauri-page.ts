@@ -46,6 +46,8 @@ export interface PageOwner {
   /** Lets the window become smaller than the application allows a user to make it. */
   liftMinimumSize(page: TauriPage): Promise<void>;
   setTheme(theme: 'light' | 'dark' | null): Promise<void>;
+  /** Turns the animations of the desktop on or off, for the application alone. */
+  setAnimations(enabled: boolean): Promise<void>;
   /** Starts to record what the page asks the web view to load. */
   watchRequests(page: TauriPage): Promise<void>;
   /** The addresses asked for since the last call. */
@@ -186,6 +188,10 @@ export class TauriPage {
       insertText: async (text: string) => {
         await this.call('insertText', [text]);
       },
+      // The monitor of the private desktop has one device pixel per pixel, so the ratio is the zoom.
+      ...(owner.session.quirks.pointerIgnoresZoom
+        ? { pixelScale: () => this.evaluate('devicePixelRatio') as Promise<number> }
+        : {}),
       ...(owner.session.quirks.secondaryReleaseIsPrimary
         ? {
             nativeButton: (
@@ -588,31 +594,80 @@ export class TauriPage {
     await this.call('frames', []);
   }
 
-  /** `colorScheme` follows the theme of the windows; other media cannot be emulated in WebKitGTK. */
+  /**
+   * `colorScheme` follows the theme of the windows and `reducedMotion` the desktop's setting for
+   * animations: the page sees both as a user's page does. WebKitGTK knows no forced colours. There
+   * `forcedColors: 'active'` applies what the style sheets of the current document say under
+   * `@media (forced-colors: active)`, and no more: the palette of the browser that replaces every
+   * other colour is not there, and a reload ends it.
+   */
   async emulateMedia(
-    options: { colorScheme?: 'light' | 'dark' | 'no-preference' | null } & Record<string, unknown> = {},
+    options: {
+      colorScheme?: 'light' | 'dark' | 'no-preference' | null;
+      reducedMotion?: 'reduce' | 'no-preference' | null;
+      forcedColors?: 'active' | 'none' | null;
+    } & Record<string, unknown> = {},
   ): Promise<void> {
-    const other = Object.keys(options).filter((key) => key !== 'colorScheme' && options[key] !== undefined);
+    const known = ['colorScheme', 'reducedMotion', 'forcedColors'];
+    const other = Object.keys(options).filter((key) => !known.includes(key) && options[key] !== undefined);
     if (other.length)
       throw new UnsupportedError(
-        `page.emulateMedia: ${other.join(', ')} cannot be emulated in WebKitGTK through WebDriver. Only colorScheme is supported.`,
+        `page.emulateMedia: ${other.join(', ')} cannot be emulated in WebKitGTK through WebDriver. It knows ${known.join(', ')}.`,
       );
-    if (!('colorScheme' in options)) return;
-    const scheme = options.colorScheme;
-    if (scheme === 'no-preference')
+    const { colorScheme, reducedMotion, forcedColors } = options;
+    if (colorScheme === 'no-preference')
       throw new UnsupportedError(
         "page.emulateMedia: colorScheme 'no-preference' does not exist in WebKitGTK.",
       );
-    await this.owner.setTheme(scheme ?? null);
-    if (!scheme) return;
+    if (colorScheme !== undefined) {
+      await this.owner.setTheme(colorScheme);
+      if (colorScheme) await this.waitForMedia(`(prefers-color-scheme: ${colorScheme})`);
+    }
+    if (reducedMotion !== undefined) {
+      await this.owner.setAnimations(reducedMotion !== 'reduce');
+      await this.waitForMedia(`(prefers-reduced-motion: ${reducedMotion ?? 'no-preference'})`);
+    }
+    if (forcedColors !== undefined) await this.applyForcedColors(forcedColors === 'active');
+  }
+
+  private async waitForMedia(query: string): Promise<void> {
     const progress = this.progress('page.emulateMedia', 5000);
+    progress.log(`waiting for the page to match ${query}`);
     try {
       await retry(progress, [50], async () =>
-        (await this.evaluate(`matchMedia('(prefers-color-scheme: ${scheme})').matches`)) ? true : again,
+        (await this.evaluate(`matchMedia(${JSON.stringify(query)}).matches`)) ? true : again,
       );
     } catch (error) {
       throw wrapFailure(progress, error);
     }
+  }
+
+  private async applyForcedColors(active: boolean): Promise<void> {
+    const changed = await this.evaluate((on: boolean) => {
+      // The rules that were made to apply, kept with the document they belong to.
+      const page = window as unknown as { forcedColorRules?: CSSMediaRule[] };
+      for (const rule of page.forcedColorRules ?? []) rule.media.mediaText = '(forced-colors: active)';
+      const rules: CSSMediaRule[] = [];
+      const visit = (list: CSSRuleList) => {
+        for (const rule of list) {
+          if (
+            rule instanceof CSSMediaRule &&
+            /^\(\s*forced-colors\s*:\s*active\s*\)$/u.test(rule.media.mediaText)
+          )
+            rules.push(rule);
+          else if ('cssRules' in rule) visit((rule as CSSGroupingRule).cssRules);
+        }
+      };
+      if (on) for (const sheet of document.styleSheets) visit(sheet.cssRules);
+      for (const rule of rules) rule.media.mediaText = 'all';
+      page.forcedColorRules = rules;
+      return rules.length;
+    }, active);
+    if (active && !changed)
+      throw new UnsupportedError(
+        'page.emulateMedia: no style sheet of the page has a rule under @media (forced-colors: active).',
+      );
+    this.owner.substituted('Forced colours: the rules of the application apply, not the system palette.');
   }
 
   /** A picture of the window's content, as the compositor received it. */

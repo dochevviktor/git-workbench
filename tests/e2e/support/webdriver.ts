@@ -27,6 +27,11 @@ export interface WebDriverQuirks {
    * itself (`pointer.button` of the control channel, `src-tauri/src/e2e/pointer.rs`).
    */
   readonly secondaryReleaseIsPrimary: boolean;
+  /**
+   * A point of a pointer action counts the pixels of the web view, not those of the page
+   * (WebKitWebDriver 2.54): on a page zoomed to 1.25 the point 100,100 is hit at 80,80.
+   */
+  readonly pointerIgnoresZoom: boolean;
 }
 
 export class WebDriverError extends Error {
