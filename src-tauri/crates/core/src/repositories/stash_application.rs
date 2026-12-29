@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use self::journal_file::{read_regular_file, remove_if_present, temporary_sibling, write_new_private_file, LiteralOne};
 use super::history_operation::{read_hidden_edits, shown_hidden_edits, HiddenEdit, HIDDEN_LISTING_LIMIT};
+use super::staging::shown_paths;
 use super::working_tree::is_revision_path;
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
@@ -57,8 +58,9 @@ pub struct StashApplication {
     /// Paths the stash changes that exist in `HEAD`: an abort restores them from `HEAD`, in the
     /// index and in the working tree.
     pub paths: Vec<String>,
-    /// Paths the stash adds that existed neither in `HEAD` nor in the working tree: an abort
-    /// removes them. A file that was already there is in neither list and is never touched.
+    /// Paths the stash adds that existed neither in `HEAD` nor in the index nor in the working
+    /// tree: an abort removes them. A file that was already there is in neither list and is never
+    /// touched.
     pub created_paths: Vec<String>,
     /// Present when the application reapplies changes saved around a checkout.
     pub checkout_from: Option<StashCheckoutOrigin>,
@@ -294,10 +296,11 @@ pub(super) async fn refuse_hidden_edits_in_stash(runner: &dyn GitRun, cwd: &Path
 /// application reapplies changes that were saved around a checkout; it enables
 /// [`return_from_stash_checkout`].
 ///
-/// Fails with `OPERATION_FAILED` while an earlier application is still recorded or when the stash
-/// changes a file with an edit that Git was told to ignore, with `INVALID_REQUEST` when the stash
-/// names a path inside a `.git` directory, and with an internal error when Git fails or the stash
-/// cannot be described within the record's bounds. Nothing is recorded in any of those cases.
+/// Fails with `OPERATION_FAILED` while an earlier application is still recorded, when the stash
+/// changes a file with an edit that Git was told to ignore, or when it adds one that is staged here
+/// but missing on disk, with `INVALID_REQUEST` when the stash names a path inside a `.git`
+/// directory, and with an internal error when Git fails or the stash cannot be described within the
+/// record's bounds. Nothing is recorded in any of those cases.
 pub async fn begin_stash_application(
     runner: &dyn GitRun,
     cwd: &Path,
@@ -343,6 +346,30 @@ pub async fn begin_stash_application(
             paths.push(path);
         } else if tokio::fs::symlink_metadata(cwd.join(&path)).await.is_err() {
             created_paths.push(path);
+        }
+    }
+    if !created_paths.is_empty() {
+        // A rollback removes these paths. One that is staged without its file would lose the only
+        // place its content is in.
+        let listing = options.clone().max_output_bytes(HIDDEN_LISTING_LIMIT);
+        let index = runner.run(&git_args!["ls-files", "-z"], listing).await?;
+        let index: HashSet<String> = nul_separated(&index.stdout).collect();
+        let staged: Vec<String> = created_paths
+            .iter()
+            .filter(|path| index.contains(*path))
+            .cloned()
+            .collect();
+        if !staged.is_empty() {
+            let (verb, them) = if staged.len() == 1 {
+                ("is", "it")
+            } else {
+                ("are", "them")
+            };
+            return Err(Error::operation_failed(format!(
+                "{} {verb} staged, but not in the working folder. Restore or unstage {them} before applying the saved \
+                 changes, which are retained.",
+                shown_paths(&staged)
+            )));
         }
     }
     let checkout_branch = match checkout_from {

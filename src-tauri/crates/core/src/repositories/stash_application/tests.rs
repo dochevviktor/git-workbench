@@ -121,10 +121,10 @@ async fn return_to_origin(repository: &TempRepo) -> Result<()> {
 #[track_caller]
 fn assert_limits(observed: &Observed, timeout_ms: u64) {
     for (command, options) in observed.commands().iter().zip(observed.options()) {
-        let (timeout_ms, limit) = if command.starts_with("ls-files") {
-            (120_000, 64)
-        } else {
-            (timeout_ms, 4)
+        let (timeout_ms, limit) = match command.as_str() {
+            "ls-files -v -z" => (120_000, 64),
+            "ls-files -z" => (timeout_ms, 64),
+            _ => (timeout_ms, 4),
         };
         assert_eq!(options.timeout_ms, Some(timeout_ms), "{command}");
         assert_eq!(options.max_output_bytes, Some(limit * 1024 * 1024), "{command}");
@@ -235,6 +235,7 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source}^2 --"),
             format!("ls-tree -r --name-only -z {third}"),
             format!("ls-tree -r --name-only -z {head}"),
+            "ls-files -z".to_owned(),
         ]
     );
     assert_limits(&observed, 15_000);
@@ -419,6 +420,28 @@ async fn refuses_a_stash_that_reaches_into_a_git_directory() {
     let source = forged_stash(&repository, ".github", ".gitignore").await;
     begin(&repository, &source, None).await.unwrap();
     assert_eq!(journal(&repository).await.created_paths, [".github/.gitignore"]);
+}
+
+#[tokio::test]
+async fn does_not_start_over_a_staged_file_that_is_missing_on_disk() {
+    let (repository, _, source) = mixed_stash().await;
+    repository.write("added.txt", "only in the index\n");
+    repository.git(&["add", "added.txt"]).await;
+    std::fs::remove_file(repository.path.join("added.txt")).unwrap();
+    let staged = repository.git(&["ls-files", "--stage"]).await;
+    let error = begin(&repository, &source, None).await.unwrap_err();
+    assert_eq!(code(&error), Some(ErrorCode::OperationFailed));
+    assert_eq!(
+        message(&error),
+        "'added.txt' is staged, but not in the working folder. Restore or unstage it before applying the saved changes, which are retained."
+    );
+    // Without a record there is nothing to abort, so the entry stays.
+    abort(&repository).await.unwrap();
+    assert_eq!(repository.git(&["ls-files", "--stage"]).await, staged);
+
+    repository.git(&["restore", "added.txt"]).await;
+    repository.git(&["rm", "--quiet", "--force", "added.txt"]).await;
+    begin(&repository, &source, None).await.unwrap();
 }
 
 #[tokio::test]
