@@ -102,7 +102,7 @@ where
         .start(descriptor, work)
         .map_err(|refusal| match refusal {
             OperationStart::Busy => Error::operation_failed("An operation is already running for this repository."),
-            OperationStart::ShutDown => Error::other(refusal),
+            OperationStart::ShutDown | OperationStart::TooManyTools => Error::other(refusal),
         })
 }
 

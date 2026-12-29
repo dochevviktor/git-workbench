@@ -3,7 +3,8 @@
 //! - AI ([`ai`]): seven channels over one [`AiService`]. The credential stays in that service's
 //!   memory; no answer carries it.
 //! - External tools and custom commands ([`programs`]): the two stores, the file dialogs, and the
-//!   runs, each an operation inside the repository's mutation queue.
+//!   runs, each an operation. A custom command runs inside the repository's mutation queue; an
+//!   external tool runs beside everything else.
 //! - Git LFS ([`lfs`]): two reads and three operations.
 //!
 //! The services live in [`Services`], which ends what a tab, a document or a window leaves behind.

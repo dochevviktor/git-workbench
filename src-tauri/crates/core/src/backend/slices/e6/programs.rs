@@ -36,13 +36,18 @@ pub(super) async fn pick_program_file(backend: &Backend, owner_id: OwnerId, titl
         .map(|path| path.to_string_lossy().into_owned()))
 }
 
-/// Runs a saved tool on one target. The mutation queue is held until the tool exits.
+/// Runs a saved tool on one target.
+///
+/// A person works in the tool while the application stays usable, so the run is no mutation: it
+/// starts beside whatever runs for the repository and nothing waits for it. Like everything that
+/// starts a program for a repository it needs the repository to be trusted; what the tool is given
+/// is read through the trust gate, one Git command at a time.
 pub(super) fn start_tool(
     backend: &Arc<Backend>,
     owner_id: OwnerId,
     request: ExternalToolRun,
 ) -> Result<RepositoryOperation> {
-    let cached = backend.operation_session(owner_id, &request.repository_id)?;
+    let cached = backend.cached_session(owner_id, &request.repository_id)?;
     let descriptor = OperationDescriptor {
         owner_id,
         repository_id: cached.id().to_owned(),
@@ -53,15 +58,13 @@ pub(super) fn start_tool(
     };
     let work = Arc::clone(backend);
     backend.start_operation(descriptor, move |handle| async move {
-        work.with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
-            if handle.is_cancelled() {
-                return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
-            }
-            let session = work.session(owner_id, cached.id()).await?;
-            let services = work.extension::<Services>();
-            services.tools.run(&session.summary, &request, &handle).await
-        })
-        .await
+        if handle.is_cancelled() {
+            return Ok(OperationOutcome::failed("Cancelled before launch.", ""));
+        }
+        work.authorized(cached.mutation_key(), || async { Ok(()) }).await?;
+        let session = work.session(owner_id, cached.id()).await?;
+        let services = work.extension::<Services>();
+        services.tools.run(&session.summary, &request, &handle).await
     })
 }
 

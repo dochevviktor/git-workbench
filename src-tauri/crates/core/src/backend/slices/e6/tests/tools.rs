@@ -187,39 +187,79 @@ async fn persists_settings_checks_stale_edits_and_removal_and_refuses_a_window_w
     assert_eq!(dialog.title.as_deref(), Some("Select external tool executable"));
 }
 
-// Also what the tool service leaves to the facade: a second start is refused while a tool runs, and other
-// changes of the repository wait for it.
+// Also what the tool service leaves to the facade: while a tool is open the repository is free for
+// other changes, other operations and another tool.
 #[tokio::test]
-async fn cancels_running_tools_keeps_the_repository_busy_and_reports_how_a_tool_ended() {
+async fn cancels_running_tools_keeps_the_repository_free_and_reports_how_a_tool_ended() {
     let h = History::new("value.txt").await;
     let saved = h.save(tool("editor", HOLD, &["$LOCAL"])).await;
     let accepted = h.start(&saved, h.revision()).await;
     let path = h.materialized(&accepted).await;
-    refused(
-        h.f.call(1, EXTERNAL_TOOLS_RUN, h.request(&saved, h.revision())).await,
-        ErrorCode::OperationFailed,
-        BUSY,
-    );
+    let second = h.start(&saved, h.revision()).await;
+    let other = h.materialized(&second).await;
+    assert_ne!(path, other);
+
+    // A change of the repository runs at once.
     let session = h.f.app.backend.cached_session(1, &h.f.id).unwrap();
     let change = h.f.app.backend.with_repository_mutation(
         session.mutation_key(),
         crate::backend::MutationTrust::Required,
         || async { Ok(Path::new(&path).exists()) },
     );
-    let cancel = async {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        h.f.ask(REPOSITORY_CANCEL_OPERATION, json!({ "operationId": accepted.id }))
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(10), change).await;
+    assert!(
+        changed.expect("the change does not wait").unwrap(),
+        "the tool is still open"
+    );
+    // So does another operation, and nothing counts the repository as busy.
+    let command = json!({
+        "name": "Beside", "target": "repository", "fields": [],
+        "action": { "kind": "bash", "script": "echo beside" },
+    });
+    let commands =
+        h.f.ask(CUSTOM_COMMANDS_SAVE, json!({ "definition": command, "enabled": true }))
             .await;
-    };
-    let (still_there, _) = tokio::join!(change, cancel);
-    assert!(!still_there.unwrap(), "the change waited until the tool was gone");
+    let context = json!({ "repositoryId": h.f.id, "target": "repository", "value": "" });
+    let preview =
+        h.f.ask(
+            CUSTOM_COMMANDS_PREVIEW,
+            json!({ "commandId": commands[0]["id"], "context": context, "inputs": [] }),
+        )
+        .await;
+    let beside =
+        h.f.start(CUSTOM_COMMANDS_RUN, json!({ "token": preview["token"] }))
+            .await;
+    assert_eq!(h.f.finish(&beside).await.output, "beside\n");
+    assert!(h.f.app.backend.operation_session(1, &h.f.id).is_ok());
+
+    // Both tools are listed as running and one can be cancelled alone.
+    for operation in [&accepted, &second] {
+        assert_eq!(h.f.find(1, operation).unwrap().status, OperationStatus::Running);
+    }
+    h.f.ask(REPOSITORY_CANCEL_OPERATION, json!({ "operationId": accepted.id }))
+        .await;
     let result = h.f.finish(&accepted).await;
     assert_eq!(result.status, OperationStatus::Cancelled);
     assert!(!Path::new(&path).exists());
+    assert_eq!(h.f.find(1, &second).unwrap().status, OperationStatus::Running);
+    assert!(Path::new(&other).exists());
 
     let failed = h.execute(tool("editor", "exit 7", &[]), h.working()).await;
     assert!(failed.message.contains('7'), "{failed:?}");
     let script = "head -c 70000 /dev/zero | tr '\\0' x";
     let large = h.execute(tool("editor", script, &[]), h.working()).await;
     assert_eq!(large.status, OperationStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_tool_is_not_started_for_a_repository_that_is_not_trusted() {
+    let h = History::new("value.txt").await;
+    let marker = h.f.repository.sibling("started");
+    let saved = h.save(tool("terminal", "echo x > \"$1\"", &[&text(&marker)])).await;
+    h.f.app.backend.set_trust(1, &h.f.id, false).await.unwrap();
+    let accepted = h.start(&saved, json!({ "kind": "repository" })).await;
+    let refusal = h.f.finish(&accepted).await;
+    assert_eq!(refusal.status, OperationStatus::Failed);
+    assert!(refusal.message.contains("Trust this repository"), "{refusal:?}");
+    assert!(!marker.exists());
 }

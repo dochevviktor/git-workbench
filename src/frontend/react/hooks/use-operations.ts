@@ -147,12 +147,19 @@ export function useOperations() {
   };
 }
 
+/**
+ * The operation that has the repository for itself. An open external tool has not: it is listed in Activity
+ * and can be cancelled there, but nothing waits for it.
+ */
 export function runningOperation(
   operations: readonly RepositoryOperation[],
   repositoryId: string | undefined,
 ): RepositoryOperation | undefined {
   if (!repositoryId) return undefined;
   return operations.find(
-    (operation) => operation.repositoryId === repositoryId && operation.status === 'running',
+    (operation) =>
+      operation.repositoryId === repositoryId &&
+      operation.status === 'running' &&
+      operation.kind !== 'external-tool',
   );
 }

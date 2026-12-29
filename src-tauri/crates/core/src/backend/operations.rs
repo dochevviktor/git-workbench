@@ -48,7 +48,7 @@ impl Backend {
     /// Git output, the commands the operation displayed are listed in front of its output.
     ///
     /// One operation runs per repository at a time, whichever window started it; a second one is
-    /// refused with `OPERATION_FAILED`.
+    /// refused with `OPERATION_FAILED`. An external tool is the exception: it runs beside anything.
     pub fn start_operation<Work, Fut>(&self, descriptor: OperationDescriptor, work: Work) -> Result<RepositoryOperation>
     where
         Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
@@ -114,6 +114,7 @@ impl Backend {
             .map_err(|refusal| match refusal {
                 OperationStart::Busy => Error::operation_failed("An operation is already running for this repository."),
                 OperationStart::ShutDown => Error::other(refusal),
+                OperationStart::TooManyTools => Error::operation_failed(refusal.to_string()),
             })
     }
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { RepositoryHistoryDecoration, RepositoryHistoryReference } from '../../src/common/ipc/contracts';
+import type {
+  RepositoryHistoryDecoration,
+  RepositoryHistoryReference,
+  RepositoryOperation,
+} from '../../src/common/ipc/contracts';
 import { compactMenu, menuSeparator, planned } from '../../src/frontend/react/components/menu/menu-model';
 import { changeDetail, statusBadge } from '../../src/frontend/react/lib/change-status';
 import { buildPathTree, flattenPathTree, splitPath } from '../../src/frontend/react/lib/file-tree';
@@ -9,6 +13,7 @@ import {
   selectKey,
   selectKeys,
 } from '../../src/frontend/react/lib/list-selection';
+import { runningOperation } from '../../src/frontend/react/hooks/use-operations';
 import { ariaShortcut, formatShortcut, matchesShortcut } from '../../src/frontend/react/lib/platform';
 import {
   localBranchNameFor,
@@ -396,5 +401,18 @@ describe('reference name validation', () => {
     // A remote whose name contains a slash is matched before the first separator is used.
     expect(localBranchNameFor('my/remote/topic', ['my/remote'])).toBe('topic');
     expect(localBranchNameFor('unknown/topic', [])).toBe('topic');
+  });
+});
+
+describe('the operation that has a repository for itself', () => {
+  const operation = (kind: RepositoryOperation['kind'], status: RepositoryOperation['status']) =>
+    ({ id: `${kind}-${status}`, repositoryId: 'repo-a', kind, status }) as RepositoryOperation;
+
+  it('is never an open external tool, which blocks nothing', () => {
+    const tool = operation('external-tool', 'running');
+    expect(runningOperation([tool], 'repo-a')).toBeUndefined();
+    const fetch = operation('fetch', 'running');
+    expect(runningOperation([tool, operation('push', 'failed'), fetch], 'repo-a')).toBe(fetch);
+    expect(runningOperation([fetch], 'repo-b')).toBeUndefined();
   });
 });

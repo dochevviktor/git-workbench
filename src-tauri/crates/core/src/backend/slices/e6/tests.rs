@@ -22,7 +22,6 @@ mod lfs;
 mod tools;
 
 const NOT_OPEN: &str = "That repository is not open in this window.";
-const BUSY: &str = "An operation is already running for this repository.";
 
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()

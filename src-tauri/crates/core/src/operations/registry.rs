@@ -29,6 +29,9 @@ use crate::text::{tail_utf16, truncate_utf16, utf16_len};
 const HISTORY_LIMIT: usize = 50;
 const OUTPUT_LIMIT: usize = 64 * 1024;
 
+/// External tools that may be open at the same time, in all windows together.
+const OPEN_TOOL_LIMIT: usize = 8;
+
 /// Window identity: the shell assigns one number per window for its whole lifetime.
 pub type OwnerId = u32;
 
@@ -101,6 +104,17 @@ pub enum OperationStart {
     Busy,
     #[error("The operation service has shut down.")]
     ShutDown,
+    #[error("{OPEN_TOOL_LIMIT} external tools are open already. Close one, or cancel it in Activity, and try again.")]
+    TooManyTools,
+}
+
+/// Whether the repository belongs to an operation of this kind until it ends.
+///
+/// An external tool is a program a person works in, perhaps for hours. It changes nothing through
+/// the application, so it neither waits for other operations nor keeps them waiting; it is listed
+/// and can be cancelled like any other operation.
+fn holds_repository(kind: OperationKind) -> bool {
+    kind != OperationKind::ExternalTool
 }
 
 struct Entry {
@@ -112,6 +126,17 @@ struct Entry {
     pending_output: String,
     /// Insertion order, the tie-break for operations accepted in the same millisecond.
     sequence: u64,
+}
+
+impl Entry {
+    fn is_running(&self) -> bool {
+        self.operation.status == OperationStatus::Running
+    }
+
+    /// Whether this operation keeps other operations of the repository from starting.
+    fn holds(&self, repository_id: &str) -> bool {
+        self.is_running() && holds_repository(self.operation.kind) && self.operation.repository_id == repository_id
+    }
 }
 
 struct Inner {
@@ -342,24 +367,26 @@ impl OperationRegistry {
             .map(|entry| entry.operation.clone())
     }
 
-    /// True while this window has an unfinished operation for the repository.
+    /// True while this window has an unfinished operation that holds the repository. An open
+    /// external tool does not.
     pub fn is_busy(&self, owner_id: OwnerId, repository_id: &str) -> bool {
-        lock(&self.inner.entries).values().any(|entry| {
-            entry.owner_id == owner_id
-                && entry.operation.repository_id == repository_id
-                && entry.operation.status == OperationStatus::Running
-        })
+        lock(&self.inner.entries)
+            .values()
+            .any(|entry| entry.owner_id == owner_id && entry.holds(repository_id))
     }
 
-    /// True while any window has unfinished work for the repository.
+    /// True while any window has an unfinished operation that holds the repository.
     pub fn is_busy_for_repository(&self, repository_id: &str) -> bool {
-        lock(&self.inner.entries).values().any(|entry| {
-            entry.operation.repository_id == repository_id && entry.operation.status == OperationStatus::Running
-        })
+        lock(&self.inner.entries)
+            .values()
+            .any(|entry| entry.holds(repository_id))
     }
 
     /// Accepts the operation, publishes it as running, and starts `work` without awaiting it. The
     /// returned record is the accepted state; everything after it reaches listeners as an event.
+    ///
+    /// One operation at a time holds a repository. External tools hold none: they start beside
+    /// anything that runs, up to [`OPEN_TOOL_LIMIT`] of them.
     ///
     /// Must be called within a Tokio runtime. The busy check and the insertion happen under one
     /// lock, which closes the race between a manual request and a scheduler tick that both finish
@@ -406,12 +433,17 @@ impl OperationRegistry {
         };
         {
             let mut entries = lock(&self.inner.entries);
-            let busy = entries.values().any(|entry| {
-                entry.operation.repository_id == descriptor.repository_id
-                    && entry.operation.status == OperationStatus::Running
-            });
-            if busy {
-                return Err(OperationStart::Busy);
+            if holds_repository(descriptor.kind) {
+                if entries.values().any(|entry| entry.holds(&descriptor.repository_id)) {
+                    return Err(OperationStart::Busy);
+                }
+            } else {
+                let open = entries
+                    .values()
+                    .filter(|entry| entry.is_running() && !holds_repository(entry.operation.kind));
+                if open.count() >= OPEN_TOOL_LIMIT {
+                    return Err(OperationStart::TooManyTools);
+                }
             }
             entries.insert(
                 id.clone(),
@@ -628,6 +660,49 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(revisions, sorted, "revisions only increase");
         assert_eq!(seen.lock().unwrap().last().unwrap().status, OperationStatus::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn an_open_external_tool_holds_no_repository_and_a_few_may_be_open() {
+        let registry = OperationRegistry::default();
+        let tool = |owner| OperationDescriptor {
+            kind: OperationKind::ExternalTool,
+            ..descriptor(owner, &repository('a'))
+        };
+        let open = |handle: OperationHandle| async move {
+            handle.cancel.cancelled().await;
+            Ok(OperationOutcome::failed("The tool was stopped.", ""))
+        };
+        let first = registry.start(tool(1), open).unwrap();
+        assert!(!registry.is_busy(1, &repository('a')));
+        assert!(!registry.is_busy_for_repository(&repository('a')));
+        // Git work starts beside the tool, and a tool beside Git work.
+        registry.start(descriptor(1, &repository('a')), open).unwrap();
+        assert!(registry.is_busy_for_repository(&repository('a')));
+        assert_eq!(
+            registry.start(descriptor(2, &repository('a')), open).unwrap_err(),
+            OperationStart::Busy
+        );
+        for index in 1..OPEN_TOOL_LIMIT {
+            registry
+                .start(tool(1 + u32::try_from(index % 2).unwrap()), open)
+                .unwrap();
+        }
+        let refused = registry.start(tool(1), open).unwrap_err();
+        assert_eq!(refused, OperationStart::TooManyTools);
+        assert!(refused.to_string().starts_with("8 external tools are open already."));
+
+        // One that was closed makes room for the next.
+        registry.cancel(1, &first.id);
+        for _ in 0..200 {
+            if registry.get(&first.id).unwrap().status == OperationStatus::Cancelled {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        registry.start(tool(1), open).unwrap();
+        registry.dispose();
+        registry.settled().await;
     }
 
     #[tokio::test]
