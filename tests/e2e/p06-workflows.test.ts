@@ -243,6 +243,42 @@ test('P06 resumes an external rebase through the composer after restart', async 
   }
 });
 
+test('P06 a refresh leaves the conflict ready to be merged', async () => {
+  const f = await uiFixture('multi');
+  const page = f.page;
+  try {
+    await page
+      .getByRole('treeitem', { name: 'feature', exact: true })
+      .dragTo(page.getByRole('treeitem', { name: 'main', exact: true }));
+    await page.getByTestId('reference-dialog-submit').click();
+    await page.getByTestId('working-change').filter({ hasText: 'value.txt' }).click();
+    const merge = page.getByTestId('open-conflict-resolver');
+    await expect(merge).toBeEnabled();
+    await expect(page.getByTestId('recovery-panel')).toBeVisible();
+    // The version of the user stays chosen as well.
+    await page.getByRole('checkbox', { name: 'Select incoming version' }).uncheck();
+    await expect(merge).toHaveText("Choose Current 'main'");
+    await merge.evaluate((button) => {
+      const states = ((window as unknown as { mergeStates: string[] }).mergeStates = []) as string[];
+      new MutationObserver(() =>
+        states.push(
+          `${(button as HTMLButtonElement).disabled ? 'disabled' : 'enabled'}:${button.textContent}`,
+        ),
+      ).observe(button, { attributes: true, childList: true, characterData: true, subtree: true });
+    });
+    await writeFile(join(f.cwd, 'later.txt'), 'written beside the conflict\n');
+    await page.keyboard.press('F5');
+    await expect(page.getByTestId('working-change').filter({ hasText: 'later.txt' })).toBeVisible();
+    await expect(merge).toBeEnabled();
+    expect(await page.evaluate(() => (window as unknown as { mergeStates: string[] }).mergeStates)).toEqual(
+      [],
+    );
+    await expect(merge).toHaveText("Choose Current 'main'");
+  } finally {
+    await f.close();
+  }
+});
+
 test('P06 branch drag reviews and multi-region choices preserve surrounding lines', async () => {
   const f = await uiFixture('multi');
   const page = f.page;

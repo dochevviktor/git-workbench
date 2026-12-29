@@ -33,18 +33,24 @@ export function ConflictPreview({
     };
   }, []);
   useEffect(() => {
-    let active = true;
     setState(undefined);
-    setError(undefined);
     setOurs(true);
     setTheirs(true);
+  }, [path, repositoryId]);
+  // A refresh of the same file keeps the cards, the choice and the button until the new state is
+  // here: a click during the refresh would be lost. Staging checks the snapshot it was made for.
+  useEffect(() => {
+    let active = true;
+    setError(undefined);
     void window.desktop?.repository
       .getConflicts({ id: repositoryId, path })
       .then((result) => {
         if (active) setState(unwrapResult(result));
       })
       .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : 'Could not read this conflict.');
+        if (!active) return;
+        setState(undefined);
+        setError(reason instanceof Error ? reason.message : 'Could not read this conflict.');
       });
     return () => {
       active = false;
