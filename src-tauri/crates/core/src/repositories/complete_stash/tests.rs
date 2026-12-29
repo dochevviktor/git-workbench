@@ -122,17 +122,22 @@ async fn saves_more_names_than_a_command_line_holds() {
 async fn refuses_while_an_unsaved_file_is_in_the_place_of_a_deleted_one() {
     let refused = |name: &str| {
         format!(
-            "{name} is in the place of a deleted file and would be lost, because the stash would not contain it. \
-             Nothing was saved. Move it elsewhere first."
+            "{name} is in the place of a deleted file, and a stash could not give it back. Nothing was saved. \
+             Move it elsewhere first."
         )
     };
     for staged in [false, true] {
         for (inside, new_files) in [
             ("file/deep/mine", NewFiles::Leave),
+            ("file/deep/mine", NewFiles::Include),
             ("file/deep/mine.ignored", NewFiles::Leave),
             ("file/deep/mine.ignored", NewFiles::Include),
             ("file/deep/mine.ignored", NewFiles::Stage),
         ] {
+            // Git gives an untracked file back when the deletion is staged.
+            if staged && (inside, new_files) == ("file/deep/mine", NewFiles::Include) {
+                continue;
+            }
             let repository = repository_with(&["file", "other"]).await;
             repository.git(&["rm", "--quiet", "file"]).await;
             if !staged {

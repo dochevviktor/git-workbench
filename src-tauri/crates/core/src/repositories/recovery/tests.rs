@@ -1000,6 +1000,46 @@ async fn saves_nothing_when_there_is_nothing_to_save_or_nothing_was_asked() {
     }
 }
 
+/// Git deletes an ignored file to put a deleted one back, and no stash holds an ignored file.
+#[tokio::test]
+async fn saves_nothing_while_an_ignored_file_is_in_the_place_of_a_deleted_one() {
+    for policy in [Policy::Stash, Policy::Discard] {
+        let repository = with_topic().await;
+        repository.write(".git/info/exclude", "*.ignored\nfolder\n");
+        repository.write("folder/tracked.txt", "tracked\n");
+        repository.git(&["add", "--force", "folder/tracked.txt"]).await;
+        repository.git(&["commit", "--quiet", "-m", "folder"]).await;
+        std::fs::remove_file(repository.path.join("unrelated.txt")).unwrap();
+        repository.write("unrelated.txt/mine.ignored", "mine\n");
+        std::fs::remove_dir_all(repository.path.join("folder")).unwrap();
+        repository.write("folder", "mine\n");
+        let before = status(&repository).await;
+        let bench = Bench::new(&repository);
+        assert_failure(
+            bench.around(policy, "work", &[&["checkout", "--quiet", "topic"]]).await,
+            ErrorCode::OperationFailed,
+            "'folder', 'unrelated.txt/mine.ignored' are in the place of a deleted file, and a stash could not give \
+             them back. Nothing was saved. Move them elsewhere first.",
+        );
+        assert_eq!(repository.read("unrelated.txt/mine.ignored"), "mine\n");
+        assert_eq!(repository.read("folder"), "mine\n");
+        assert_eq!(
+            (status(&repository).await, branch(&repository).await),
+            (before, "main".into())
+        );
+        assert_eq!(repository.git(&["stash", "list"]).await, "");
+        assert!(bench.state().await.copies.is_empty());
+
+        // An untracked file in the place of the folder is saved with the others and comes back.
+        std::fs::remove_dir_all(repository.path.join("unrelated.txt")).unwrap();
+        repository.write(".git/info/exclude", "");
+        bench.around(policy, "work", &[]).await.unwrap();
+        let copy = bench.state().await.copies[0].commit_id.clone().unwrap();
+        assert_eq!(repository.git(&["show", &format!("{copy}^3:folder")]).await, "mine");
+        assert_eq!(repository.path.join("folder").is_file(), policy == Policy::Stash);
+    }
+}
+
 #[tokio::test]
 async fn refuses_to_save_during_an_operation_or_beyond_the_limit() {
     let repository = diverged().await;

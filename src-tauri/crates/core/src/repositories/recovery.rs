@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use super::complete_stash::{unsaved_obstacles, NewFiles};
 use super::history_operation::{
     abandoned_edits, keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits,
     HIDDEN_LISTING_LIMIT,
@@ -581,6 +582,13 @@ pub async fn preview_local_changes(
     context: RecoveryContext<'_>,
 ) -> Result<RepositoryLocalChangesPreview> {
     let changes = working_changes(runner, context, true).await?;
+    preview_of(context, &changes).await
+}
+
+async fn preview_of(
+    context: RecoveryContext<'_>,
+    changes: &RepositoryWorkingChanges,
+) -> Result<RepositoryLocalChangesPreview> {
     let mut seen = HashSet::new();
     let paths: Vec<String> = changes
         .staged
@@ -607,7 +615,7 @@ pub async fn preview_local_changes(
     let mut bytes = 0;
     for change in selected() {
         let details = tokio::fs::symlink_metadata(context.cwd.join(&change.path)).await.ok();
-        if details.as_ref().is_some_and(std::fs::Metadata::is_dir) {
+        if change.nested_repository {
             return Err(Error::unavailable(
                 "Save nested repository changes separately before stashing or discarding them.",
             ));
@@ -700,7 +708,8 @@ where
     if policy == RepositoryLocalChangesPolicy::Keep {
         return work().await;
     }
-    let preview = preview_local_changes(runner, context).await?;
+    let changes = working_changes(runner, context, true).await?;
+    let preview = preview_of(context, &changes).await?;
     if expected != Some(preview.snapshot.as_str()) {
         return Err(changed_after_preview());
     }
@@ -725,6 +734,10 @@ where
         ));
     }
     refuse_unsaved_hidden_edits(runner, context.cwd).await?;
+    let untracked: Vec<&str> = preview.untracked_paths.iter().map(String::as_str).collect();
+    if let Some(refusal) = unsaved_obstacles(context.cwd, &changes, NewFiles::Include, &untracked).await? {
+        return Err(Error::operation_failed(refusal));
+    }
     let mut saved = RepositoryRecoveryCopy {
         id: uuid::Uuid::new_v4().to_string(),
         commit_id: None,

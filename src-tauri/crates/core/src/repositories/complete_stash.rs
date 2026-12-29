@@ -64,7 +64,9 @@ pub async fn save_complete_stash(runner: &dyn GitRun, input: CompleteStashInput<
     if input.new_files != NewFiles::Leave {
         new_paths.extend(changes.untracked.iter().map(|change| change.path.as_str()));
     }
-    refuse_unsaved_obstacles(input.cwd, &tracked, &new_paths).await?;
+    if let Some(refusal) = unsaved_obstacles(input.cwd, changes, input.new_files, &new_paths).await? {
+        return refused(refusal);
+    }
     let paths: Vec<String> = tracked.iter().map(|change| change.path.clone()).collect();
     if let Some(refusal) = refuse_saving_hidden_edits(runner, input.cwd, &paths).await {
         return refused(refusal);
@@ -130,33 +132,55 @@ pub async fn save_complete_stash(runner: &dyn GitRun, input: CompleteStashInput<
     }
 }
 
-/// Refuses to begin when Git would delete a file to put a deleted one back, and the stash would
-/// not contain it: an untracked or ignored file in a folder that has the name of the deleted file,
-/// or one that has the name of a folder the deleted file was in.
-async fn refuse_unsaved_obstacles(cwd: &Path, tracked: &[&RepositoryWorkingChange], new: &[&str]) -> Result<()> {
-    let deleted: Vec<String> = tracked
-        .iter()
-        .filter_map(|change| match change.status {
-            RepositoryWorkingChangeStatus::Deleted => Some(change.path.clone()),
-            RepositoryWorkingChangeStatus::Renamed => change.previous_path.clone(),
-            _ => None,
-        })
-        .collect();
+/// Why `changes` cannot be saved by a stash without a path: Git would delete a file to put a deleted
+/// one back, and the stash could not give it back. That is a file in a folder that has the name of
+/// the deleted file, or one that has the name of a folder the deleted file was in. A stash does not
+/// contain ignored files; `new` names the untracked ones it does contain.
+pub(super) async fn unsaved_obstacles(
+    cwd: &Path,
+    changes: &RepositoryWorkingChanges,
+    new_files: NewFiles,
+    new: &[&str],
+) -> Result<Option<String>> {
+    let deleted = |changes: &[RepositoryWorkingChange], staged: bool| -> Vec<(String, bool)> {
+        changes
+            .iter()
+            .filter_map(|change| match change.status {
+                RepositoryWorkingChangeStatus::Deleted => Some(change.path.clone()),
+                RepositoryWorkingChangeStatus::Renamed => change.previous_path.clone(),
+                _ => None,
+            })
+            .map(|path| (path, staged))
+            .collect()
+    };
+    let deleted = [deleted(&changes.staged, true), deleted(&changes.unstaged, false)].concat();
     if deleted.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
+    let tracked: HashSet<String> = changes
+        .staged
+        .iter()
+        .chain(&changes.unstaged)
+        .map(|change| change.path.clone())
+        .collect();
     let saved: HashSet<String> = tracked
         .iter()
-        .map(|change| change.path.as_str())
-        .chain(new.iter().copied())
-        .map(str::to_owned)
+        .cloned()
+        .chain(new.iter().map(|path| (*path).to_owned()))
         .collect();
     let root = cwd.to_owned();
     let obstacles = tokio::task::spawn_blocking(move || {
         let mut known = HashMap::new();
         let mut obstacles: Vec<String> = Vec::new();
-        for path in &deleted {
-            if let Some(obstacle) = obstacle(&root, path, &saved, &mut known)? {
+        for (path, staged) in &deleted {
+            // Git does not notice an unstaged deletion while a folder has the name of the file. The
+            // stash then has the file, and the untracked files of the folder cannot be put back.
+            let inside = if !staged && new_files == NewFiles::Include {
+                &tracked
+            } else {
+                &saved
+            };
+            if let Some(obstacle) = obstacle(&root, path, &saved, inside, &mut known)? {
                 if !obstacles.contains(&obstacle) {
                     obstacles.push(obstacle);
                 }
@@ -167,18 +191,18 @@ async fn refuse_unsaved_obstacles(cwd: &Path, tracked: &[&RepositoryWorkingChang
     .await
     .map_err(std::io::Error::other)??;
     if obstacles.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let (stands, it) = if obstacles.len() == 1 {
         ("is", "it")
     } else {
         ("are", "them")
     };
-    refused(format!(
-        "{} {stands} in the place of a deleted file and would be lost, because the stash would not contain {it}. \
-         Nothing was saved. Move {it} elsewhere first.",
+    Ok(Some(format!(
+        "{} {stands} in the place of a deleted file, and a stash could not give {it} back. Nothing was saved. \
+         Move {it} elsewhere first.",
         shown_paths(&obstacles)
-    ))
+    )))
 }
 
 #[derive(Clone, Copy)]
@@ -204,12 +228,14 @@ fn look(path: &Path) -> std::io::Result<Found> {
     }
 }
 
-/// The first file that is not `saved` and stands where the deleted file `path` is put back. `known`
-/// holds the folders that were looked at before.
+/// The first file that is not `saved` and stands where the deleted file `path` is put back; `inside`
+/// are the files that may be in a folder of that name. `known` holds the folders that were looked at
+/// before.
 fn obstacle(
     root: &Path,
     path: &str,
     saved: &HashSet<String>,
+    inside: &HashSet<String>,
     known: &mut HashMap<String, Found>,
 ) -> std::io::Result<Option<String>> {
     for (end, _) in path.match_indices('/') {
@@ -231,7 +257,7 @@ fn obstacle(
     match look(&root.join(path))? {
         // Whatever is in a file with the very name of the deleted one, the stash has it.
         Found::Nothing | Found::File => Ok(None),
-        Found::Folder => first_unsaved(root, path, saved),
+        Found::Folder => first_unsaved(root, path, inside),
     }
 }
 
