@@ -18,13 +18,11 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### History and diffs
 
-- Saving an old version of a file over 8 MiB, or one from a revision that is gone, shows only the generic internal error, not the reason (e1, by reading).
-- Saving an old version of a file into a missing folder, or a write that fails, shows only the generic internal error (e1, by reading).
 - When saving an old version of a file, the repository's other linked worktrees are not protected as destinations (e1, by reading).
 - History pages, file histories and blames of all tabs of a window share four places; a fifth request is refused (e1, by reading).
 - A history, file history or blame read that hits the 20 s limit is reported as cancelled, not as too slow (e1, by reading).
 - The check read made before a blame inspector opens cannot be cancelled; its read ID is ignored (e1, by reading).
-- More than 10,000 references are cut without a notice, and about 80,000 exceed the 8 MiB read (e1 and b3, by estimate).
+- More than 10,000 references are cut, which the sidebar says; about 80,000 exceed the 8 MiB read (e1 and b3, by estimate).
 - Cancelling a diff does not stop its short first Git commands; they run to their end (e1, by reading).
 - Listing stashes counts as a write, so every history page stops later requests from joining reads that already run (e1, by reading).
 - Entries beyond the 105,000th of one folder in a revision cannot be listed (b1, by reading).
@@ -36,21 +34,11 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### Staging, commit and stash
 
-- "Save all" as a stash fails with "pathspec did not match" when a rename or a deletion is staged (d1 and e2, by reading; the Git command was run).
-- "Save all" with a copied file also stashes the changes of the file it was copied from (e2, by reading).
-- "Save all" with thousands of files fails, because every path is a command-line argument and the system's limit is exceeded (e2, by reading).
-- When a stash was made but a later step failed, "Save all" can still say "Git could not save those changes as a stash." (e2, by reading).
-- When Git had nothing to stash, the message says "Saved stash" with the name of an older stash, or a generic failure if there is none (c3 and e2, by reading).
 - A stash beyond the newest 100 "no longer exists" for the application (e2, by reading).
-- If Git refuses to apply a stash without changing anything, the worktree stays in a pending "stash" state until Recovery's Abort (e2, by reading).
 - Pop: when the drop fails, the operation is shown as failed although the stash was applied (e2, by reading).
-- A stash failure is called a conflict when the word "conflict" or "unmerged" appears anywhere in Git's output, a file name included (e2, by reading).
-- A stash action that is cancelled or times out is reported so without checking whether the stash was already made or applied (e2, by reading).
 - When files were staged, unstaged or discarded but the status read afterwards fails, the change is reported as an error (e2, by reading).
 - Problems in the steps after a commit are not shown and, in the port, not logged either (e2 and c1, by reading).
 - A cancellation or the output limit that arrives after Git made the commit shows a cancelled or failed commit, with no hint that it may exist (c1 and e2).
-- "Stage all" is refused as an invalid request, and nothing is staged, while an untracked nested repository is listed (d1 and e2, by reading).
-- If a selected-files stash was saved but could not be cleaned up, the operation reads as failed instead of "saved" (e2).
 - No more than 100 files can be discarded at once: "Select between 1 and 100 tracked files." (d1).
 - A discarded file whose line endings or content Git converts comes back from Recovery as Git stores it, for example CRLF as LF (d1, seen).
 - A Recovery copy that is no longer needed stays behind when the check after saving finds a change (d1).
@@ -63,6 +51,8 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - If recording a stash application fails at the last step, a temporary file stays in the Git folder (a3, by reading).
 - Two stash entries with the same commit cannot be told apart (found with the data-loss fixes).
 - In a repository whose list of tracked files exceeds 4 MiB, applying a stash may be refused (found with the data-loss fixes, by reading).
+- Saving or discarding changes is refused while an untracked nested repository or a changed submodule is listed (found with the later requests).
+- **Data loss:** Saving the changes before a checkout, pull or reset loses an ignored file that stands in the place of a deleted tracked one (found with the later requests).
 
 ### Branches, tags, worktrees and submodules
 
@@ -77,13 +67,13 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - Tabs of a removed worktree close only after Git removed the folder; a read running there meanwhile fails with Git's error (e3, by reading).
 - The operation title quotes the old or remote name for a rename and a remote checkout, and quotes "3 selected" like a name (e3, by reading).
 - Opening or comparing a submodule refreshes the session twice, and removing one reads the whole submodule list twice (e3, by reading).
-- The removal dialog of a worktree shows how many paths are changed, not which; hidden edits are counted but not named (b5).
 - The worktree list stops at 1,000 without saying so, and the current worktree can be among those left out (b5).
 - A later edit to a file whose name is not UTF-8 does not make the review before a removal expire (a3 and b5, by reading).
 - Adding a submodule that fails after cloning leaves the clone in place; the port says so (b4).
 - A failed update of a submodule with an `ext::` URL leaves that URL in `.git/config` (b4).
-- **Data loss:** Deleting a branch together with its upstream does not check for commits pushed there since the last fetch (found with the data-loss fixes, by reading).
 - A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes).
+- "Delete on Remote" does not work for a remote with a slash in its name (found with the later requests, by reading).
+- Deleting a tag on a remote does not check that it is still the tag that was seen (found with the later requests, by reading).
 
 ### Fetch, pull, push and clone
 
@@ -127,7 +117,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - After a checkout made outside the application, the title of a rebase or reset names the old branch (e5, seen).
 - A merge stopped while Git is still writing files leaves some of them as unstaged or untracked changes (d2).
 - After a rebase stopped while writing files, Git's own abort leaves new files it had already written as untracked (d2).
-- When a merge or rebase is cancelled, the message about what it left behind appears only in Activity's output (d2).
 - With `rerere.autoUpdate`, a stop with every conflict already resolved reads as "could not complete" instead of conflicts (d2, by reasoning).
 - A cancelled hard reset is not rolled back: index and files are replaced but the branch has not moved; the Recovery copy exists (d3).
 - Files that differ only in the case of non-ASCII letters are not seen as obstacles to a reset, pick or revert (d3, by reading).
@@ -135,9 +124,9 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - The path check of a patch's header does not decode all of Git's escapes; Git's own names are still checked (a5, by reading).
 - An empty line that lost its leading space makes later file headers of a patch skip the header check (a5, by reading).
 - A mailbox patch series that repeats an identical edit previews as clean; not clearly a defect (a5).
-- **Data loss:** Aborting a merge that stopped in a modify/delete conflict overwrites an edit in that file if it is marked assume-unchanged (found with the data-loss fixes, seen with Git alone).
-- If the application is killed while Git resets the working tree, edits it kept safe stay in `.git/git-workbench-kept-edits-<id>/`, and nothing announces them (found with the data-loss fixes).
 - An octopus merge inside `rebase --rebase-merges` could still reset edits in files marked assume-unchanged (found with the data-loss fixes, by reading).
+- **Data loss:** Git overwrites an edit in a skip-worktree file when a merge or pick stops there in a modify/delete conflict (found with the later requests, seen).
+- Taking back a stash application with thousands of files may exceed the command-line limit of Windows (found with the later requests, by reading).
 
 ### Conflicts
 
@@ -162,7 +151,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - A failure to read the remote's URL for a pull request shows only the generic internal error (e7, by reading).
 - A pull request for a branch beyond the branch list's limit is refused as if the branch did not exist (e7, by reading).
 - A token renewal that takes longer than five seconds at quit is stopped, and the account needs a new authorization (b7).
-- The user is not told that an account's renewed credential could not be saved yet (b7).
 - Replacing a credential during a notification check can pause the account's checks until a manual refresh (b7, by reading).
 - After 20 remembered credentials, an invalid request for a later page makes another browsing session start over (a7, seen).
 - A Bitbucket workspace named `.` or `..` is accepted and changes the request's path; no token leaks (a7, by reading).
@@ -270,6 +258,32 @@ Defects taken over from the original and corrected since, with the commit that e
 
 - The tabs of an older settings file are used even when the file cannot be rewritten (3edd7a6).
 - Damaged settings files that are set aside never share a name (dbef668).
+
+### Stashes
+
+- "Save all" works with staged renames and deletions and with any number of files. It refuses while an unsaved file stands in the place of a deleted one, because Git would delete it (dcf5704).
+- Stashing a copied file leaves the file it was copied from alone (296f2a6).
+- After a failure, a timeout or a cancellation the message says whether there is a stash now, names it, and says what may still be in the working tree (6751938).
+- A stash that Git refused without changing anything leaves nothing pending (11909e5).
+- A stash failure is a conflict only when the index has unmerged entries (57b9a78).
+- Unstaging or stashing `a[1].txt` no longer takes `a1.txt` along (4f15607).
+
+### More edits and commits that could be lost
+
+- A remote branch is deleted only at the commit the last fetch brought, together with a local branch or alone (39c9c22, 57f8f24).
+- Aborting a merge, pick or revert keeps an edit made before it in a file the other side deleted (ea60e43).
+- Recovery names the folders with edits that were kept safe and never put back (1fbaf7f).
+
+### What the application says
+
+- A nested repository is marked, and "Stage All" stages everything else (2169635).
+- The dialog that removes a worktree lists the changed paths, edits hidden from Git's status first (3620c00).
+- The sidebar says when not every reference is listed (60b7978).
+- The accounts panel says that a renewed authorization is not saved yet (ce89d06).
+- A cancelled operation shows its own message about what it left (36f53b3), a submodule action too (a45cee9).
+- The tabs of a worktree whose removal left files behind are closed (a95e91f).
+- Saving an old version of a file says why it failed: too large, a folder, a commit that is gone (0678387).
+- A deleted file whose folder became a file counts as deleted for images, patches, submodules and conflicts (c5f5017).
 
 ## Defects of the original that the port no longer has
 
@@ -652,19 +666,11 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 ## Requests for later
 
 - A log that the backend's channels can write to, so that problems after a commit are not lost (e2, c1).
-- A mark on untracked nested repositories in the working-changes result, so that "stage all" can leave them out and explain it (e2).
-- Turn the errors of reading an old file version into their own messages when saving it (e1).
-- The commit ID in the error of a selected-files stash that was saved but not cleaned up (e2).
-- Keep an operation's own message after a cancellation, so that it reaches the status line (d2).
 - Compare what is left of a stopped AI agent's process handling with the original; three differences could be closed (b9, by reading).
 - A function that tells whether a Git-flow journal fits its size limit, in place of a temporary copy (d5).
 - A neutral place for the person and date types that history and commit share (c1).
-- A list of the changed paths per worktree, with hidden edits marked, for the removal dialog (b5).
-- A sign that the worktree list or a count of changes is incomplete (b5).
-- A sign on a history page that its list of references is incomplete (b3).
-- A field that says an account's renewed authorization could not be saved yet (b7).
+- A sign that the worktree list stops at 1,000 (b5). The count of changes says so now.
 - Reading references beside the history, which would save about 15 to 25 ms on the test repository (b3).
-- Treating "not a folder" like "not found" when a working file is looked at (b1, d1).
 - The strict UUID rule of the contract in the shared check, which accepts more (a2, a4, b6; state unclear in the reports).
 - One definition of the type for a changed file's status, now defined twice (a5, b0; state unclear in the reports).
 - Shared helpers for optional and empty request fields instead of private copies (a3, b6; state unclear in the reports).
@@ -672,8 +678,6 @@ Nothing was compiled or run for Windows or macOS; only Linux was tested. The pla
 - Reporting whether an AI agent read all its input, to show the original's message again (a8).
 - Removal of the unused older search for nested repositories (b4).
 - Tests should remove the temporary configuration folder that each test process leaves behind (a1).
-- Closing or refreshing tabs of a worktree whose removal left files behind (b5).
-- Saying after a cancelled submodule action that part of the work may remain (b4).
 
 ## Decided against
 
