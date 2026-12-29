@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 
-use git_workbench_core::ipc::Router;
+use git_workbench_core::ipc::{FailureLog, Router};
 use git_workbench_core::shell::SharedShell;
 use tauri::{Manager, RunEvent};
 
@@ -121,13 +121,17 @@ pub fn run() {
             // Failures the user is not shown go to standard error. The detail can name paths and
             // remotes, so a release build logs the channel alone, as the Electron shell did.
             let detailed = tauri::is_dev();
+            let failure_log: FailureLog = Arc::new(move |what, error| {
+                if detailed {
+                    log_failure(what, error);
+                } else {
+                    eprintln!("{what}");
+                }
+            });
+            let of_channels = Arc::clone(&failure_log);
             let mut router = Router::new()
                 .with_failure_log(Arc::new(move |channel, error| {
-                    if detailed {
-                        log_failure(&format!("IPC handler failed: {channel}"), error);
-                    } else {
-                        eprintln!("IPC handler failed: {channel}");
-                    }
+                    of_channels(&format!("IPC handler failed: {channel}"), error);
                 }))
                 .with_contract_samples();
             let backend = {
@@ -137,6 +141,7 @@ pub fn run() {
                     profile_directory: profile.directory(),
                     shell: Arc::clone(&desktop) as SharedShell,
                     router: &mut router,
+                    failure_log,
                 })
             };
             let shell = ShellApp::new(ShellParts {

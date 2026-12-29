@@ -19,7 +19,7 @@ use git_workbench_core::git::credential_broker::CredentialBroker;
 use git_workbench_core::git::executable::windows_git_locations;
 use git_workbench_core::git::{CredentialBridge, GitRunnerOptions};
 use git_workbench_core::http::{HttpError, HttpRequest, HttpResponse, HttpTransport, ReqwestTransport, SharedHttp};
-use git_workbench_core::ipc::{OwnerId, Router};
+use git_workbench_core::ipc::{FailureLog, OwnerId, Router};
 use git_workbench_core::repositories::file_history::RepositoryHistoryScope;
 use git_workbench_core::shell::SharedShell;
 use git_workbench_core::{Error, Result};
@@ -43,6 +43,8 @@ pub struct BackendSeam<'a> {
     /// channel that is not in `channels::SHELL_CHANNELS`; the shell adds its own afterwards, and
     /// the router panics at startup if a channel is registered twice.
     pub router: &'a mut Router,
+    /// Receives the failures the backend does not show to the user.
+    pub failure_log: FailureLog,
 }
 
 /// Connects the backend.
@@ -56,6 +58,7 @@ pub fn connect_backend(seam: BackendSeam<'_>) -> Arc<dyn ShellBackend> {
         profile_directory,
         shell,
         router,
+        failure_log,
     } = seam;
 
     // Git asks this executable for the credentials of a connected account (`helper.rs`). Without
@@ -95,6 +98,7 @@ pub fn connect_backend(seam: BackendSeam<'_>) -> Arc<dyn ShellBackend> {
         services::key_provider(),
     );
     options.git_credentials = credentials;
+    options.failure_log = Some(failure_log);
     let backend = Backend::new(options);
     git_workbench_core::backend::register(router, &backend);
     Arc::new(ConnectedBackend { backend })

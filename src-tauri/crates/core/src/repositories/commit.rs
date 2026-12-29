@@ -255,9 +255,8 @@ impl From<RepositoryCommitResult> for CommitOutcome {
     }
 }
 
-/// One step after a commit that could not be done. Displays as one line for a log.
-#[derive(Debug, thiserror::Error)]
-#[error("after the commit, {step} failed: {error}")]
+/// One step after a commit that could not be done.
+#[derive(Debug)]
 pub struct CommitFollowUpFailure {
     pub step: CommitFollowUpStep,
     pub error: Error,

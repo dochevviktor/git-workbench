@@ -123,14 +123,7 @@ async fn commit_with_failures(
     request.amend = amend;
     let outcome = commit_changes(runner, &input, &request, None, None).await.unwrap();
     sample("repositoryCommitResultSchema", &outcome.result);
-    let steps = outcome
-        .follow_up_failures
-        .iter()
-        .map(|failure| {
-            assert!(failure.to_string().starts_with("after the commit, "), "{failure}");
-            failure.step
-        })
-        .collect();
+    let steps = outcome.follow_up_failures.iter().map(|failure| failure.step).collect();
     (outcome.result, steps)
 }
 

@@ -142,7 +142,7 @@ use crate::git::{git_capabilities, Environment, GitCapabilities, GitRun, MINIMUM
 use crate::hosting::secrets::KeyProvider;
 use crate::http::SharedHttp;
 use crate::ipc::channels::{EVENT_REPOSITORY_OPERATION_CHANGED, EVENT_SETTINGS_CHANGED, EVENT_WORKSPACE_CHANGED};
-use crate::ipc::OwnerId;
+use crate::ipc::{FailureLog, OwnerId};
 use crate::operations::registry::Subscription;
 use crate::operations::OperationRegistry;
 use crate::shell::SharedShell;
@@ -271,6 +271,8 @@ pub struct BackendOptions {
     /// The credential source the Git runner was built on, when it has one. The hosting slice
     /// connects its accounts to it; a new, unused one when the runner asks nobody.
     pub git_credentials: Arc<AccountCredentials>,
+    /// Receives what the user is not told; see [`Backend::log_failure`]. Nothing when `None`.
+    pub failure_log: Option<FailureLog>,
 }
 
 impl BackendOptions {
@@ -296,6 +298,7 @@ impl BackendOptions {
             read_concurrency: None,
             git_instance_environment: None,
             git_credentials: AccountCredentials::new(),
+            failure_log: None,
         }
     }
 }
@@ -361,6 +364,7 @@ pub struct Backend {
     extensions: Extensions,
     ports: Ports,
     git_credentials: Arc<AccountCredentials>,
+    failure_log: Option<FailureLog>,
     /// `BackendOptions::git_instance_environment`, kept for [`Backend::user_environment`].
     user_environment: Option<Environment>,
     git_info: OnceCell<GitInfo>,
@@ -396,6 +400,7 @@ impl Backend {
             read_concurrency,
             git_instance_environment,
             git_credentials,
+            failure_log,
         } = options;
         let max_open_tabs = max_open_tabs.unwrap_or(20).clamp(1, 20);
         let trust = Arc::new(RepositoryTrustStore::new(&paths.trust));
@@ -482,6 +487,7 @@ impl Backend {
                 extensions: Extensions::default(),
                 ports: Ports::default(),
                 git_credentials,
+                failure_log,
                 user_environment,
                 git_info: OnceCell::new(),
                 automatic_fetch_enabled: AtomicBool::new(true),
@@ -577,6 +583,15 @@ impl Backend {
 
     pub fn trust(&self) -> &Arc<RepositoryTrustStore> {
         &self.trust
+    }
+
+    /// Notes a failure the user is not told of, in the log of the application. `what` names the step
+    /// and nothing of the repository: paths, names and what Git said belong to `error`, which a
+    /// release build leaves out.
+    pub fn log_failure(&self, what: &str, error: &Error) {
+        if let Some(log) = &self.failure_log {
+            log(what, error);
+        }
     }
 
     pub fn operations(&self) -> &OperationRegistry {

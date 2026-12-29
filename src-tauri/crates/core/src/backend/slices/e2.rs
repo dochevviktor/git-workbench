@@ -242,8 +242,13 @@ async fn commit(
                 commit_changes(backend.runner().as_ref(), &input, request, cancel.clone(), on_command).await
             };
             match committed.await {
-                // What failed after the commit was made is for a log, and the backend has none.
-                Ok(outcome) => Ok(outcome.result),
+                // The commit is made, so this is no failure of it.
+                Ok(outcome) => {
+                    for failure in &outcome.follow_up_failures {
+                        backend.log_failure(&format!("After a commit, {} failed", failure.step), &failure.error);
+                    }
+                    Ok(outcome.result)
+                }
                 Err(error) if error.downcast_ref::<StaleCommitSnapshotError>().is_some() => {
                     Err(Error::stale_snapshot(error.to_string()))
                 }

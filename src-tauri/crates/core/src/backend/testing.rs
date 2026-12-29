@@ -13,7 +13,7 @@
 //! inspector restrictions and the contract samples are all exercised.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -175,6 +175,11 @@ impl TestBackendBuilder {
         }
         options.background_fetch_interval_ms = self.background_fetch_interval_ms;
         options.git_instance_environment = Some(isolated_environment());
+        let logged = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&logged);
+        options.failure_log = Some(Arc::new(move |what, error| {
+            log.lock().unwrap().push(format!("{what}: {error}"));
+        }));
         let backend = Backend::new(options);
         let mut router = Router::new().with_contract_samples();
         if self.session_core_only {
@@ -187,6 +192,7 @@ impl TestBackendBuilder {
             router,
             shell,
             http,
+            logged,
             profile,
             session_core_only: self.session_core_only,
         }
@@ -200,6 +206,8 @@ pub struct TestBackend {
     pub router: Router,
     pub shell: Arc<FakeShell>,
     pub http: Arc<FakeHttp>,
+    /// What the backend wrote to the log, a line each.
+    pub logged: Arc<Mutex<Vec<String>>>,
     profile: Profile,
     session_core_only: bool,
 }

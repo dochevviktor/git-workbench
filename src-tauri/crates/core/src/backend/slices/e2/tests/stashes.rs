@@ -14,8 +14,30 @@ use crate::dto::{FailureReason, OperationKind, OperationStatus};
 use crate::error::{ErrorCode, GitError, Result};
 use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::repositories::stash_application::STASH_APPLICATION_FILE;
 use crate::testing::TempRepo;
+
+/// The commit exists, so its message says so, and why its ID is missing goes to the log.
+#[tokio::test]
+async fn a_problem_after_a_commit_is_logged() {
+    let repository = TempRepo::with_commit().await;
+    let runner = InterferingRunner::answering(repository.runner.clone(), |args| {
+        (args == ["rev-parse", "--verify", "HEAD"]).then(|| Err(GitError::Spawn.into()))
+    });
+    let app = TestBackend::builder().runner(Arc::new(runner)).build();
+    let fixture = Fixture::over(repository, app).await;
+    fixture.repository.write("file.txt", "two\n");
+    fixture.repository.git(&["add", "--all"]).await;
+    let committed = fixture.commit("Second").await;
+    assert!(
+        committed.message.starts_with("The commit was created"),
+        "{}",
+        committed.message
+    );
+    let expected = format!("After a commit, reading its ID failed: {}", GitError::Spawn);
+    assert_eq!(*fixture.app.logged.lock().unwrap(), [expected]);
+}
 
 // stash-service.test.ts
 
