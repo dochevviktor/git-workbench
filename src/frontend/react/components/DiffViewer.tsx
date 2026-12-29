@@ -672,7 +672,8 @@ export function DiffViewer({
           ? 'This diff cannot be changed.'
           : undefined;
 
-  useEffect(() => {
+  // Together with the new diff, not some time after it is shown: lines selected in between are kept.
+  useLayoutEffect(() => {
     setSelectedLines(undefined);
   }, [value]);
 
