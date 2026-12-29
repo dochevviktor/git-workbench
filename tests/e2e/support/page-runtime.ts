@@ -279,9 +279,31 @@ export function installRuntime(InjectedScript: any, name: string): void {
     return { status: 'done', value: result, log };
   };
 
+  /**
+   * React puts a `value` of its own on every field, to learn of the values the page itself sets. It
+   * ignores the event of a field that it has seen set. Playwright's script sets the value of a date
+   * or a slider from a world of its own, where that property does not exist; this one runs in the
+   * page, so the property is out of the way until the event tells the page of the new value.
+   */
+  const unobserved = <T>(element: Element, task: () => T): T => {
+    const own = Object.getOwnPropertyDescriptor(element, 'value');
+    if (!own?.configurable) return task();
+    const restore = () => {
+      window.removeEventListener('input', restore, true);
+      Object.defineProperty(element, 'value', own);
+    };
+    delete (element as any).value;
+    window.addEventListener('input', restore, true);
+    try {
+      return task();
+    } finally {
+      restore();
+    }
+  };
+
   const fill = (selector: string, value: string, force: boolean) =>
     withElement(selector, force ? [] : ['visible', 'enabled', 'editable'], (element) => {
-      const result = injected.fill(element, value);
+      const result = unobserved(element, () => injected.fill(element, value));
       if (result !== 'needsinput') return result;
       // The element has the focus and its content is selected. A value goes in through the
       // editor, as typed text does; an empty one is left to a real Delete key.

@@ -39,6 +39,8 @@ async function mount(page: Page): Promise<Locator> {
       <label for="i-name">Name</label><input id="i-name" placeholder="Your name" class="field wide">
       <label>Email <input id="i-email" type="email"></label>
       <textarea id="i-notes" aria-label="Notes"></textarea>
+      <label>From <input id="i-from" type="date"></label>
+      <label>Opacity <input id="i-opacity" type="range" min="0" max="100"></label>
       <label><input id="c-agree" type="checkbox"> I agree</label>
       <label><input id="r-alpha" type="radio" name="letter" value="a"> Alpha</label>
       <label><input id="r-beta" type="radio" name="letter" value="b"> Beta</label>
@@ -495,6 +497,46 @@ test('forms and the keyboard', async () => {
     const notes = root.getByRole('textbox', { name: 'Notes' });
     await notes.fill('first line\nsecond line');
     await expect(notes).toHaveValue('first line\nsecond line');
+
+    // A date and a slider are set as a whole. React puts a property over the value of a field, and
+    // tells its component of an event only when the field changed without that property.
+    await page.evaluate(() => {
+      for (const field of document.querySelectorAll<HTMLInputElement>('#i-from, #i-opacity')) {
+        const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!;
+        let seen = field.value;
+        Object.defineProperty(field, 'value', {
+          configurable: true,
+          enumerable: true,
+          get: () => value.get!.call(field) as string,
+          set: (next: string) => {
+            seen = next;
+            value.set!.call(field, next);
+          },
+        });
+        field.addEventListener('input', () => {
+          if (field.value === seen) return;
+          seen = field.value;
+          field.dataset.reported = field.value;
+        });
+      }
+    });
+    const from = root.getByLabel('From');
+    await from.fill('2025-03-03');
+    await expect(from).toHaveValue('2025-03-03');
+    await expect(from).toHaveAttribute('data-reported', '2025-03-03');
+    await from.fill('');
+    await expect(from).toHaveAttribute('data-reported', '');
+    const opacity = root.getByRole('slider', { name: 'Opacity' });
+    await opacity.fill('100');
+    await expect(opacity).toHaveAttribute('data-reported', '100');
+    // The page's own changes still pass through the property.
+    await page.evaluate(() => {
+      const field = document.querySelector<HTMLInputElement>('#i-opacity')!;
+      field.value = '20';
+      field.dispatchEvent(new Event('input'));
+    });
+    await expect(opacity).toHaveValue('20');
+    await expect(opacity).toHaveAttribute('data-reported', '100');
 
     await clearEvents(page);
     await name.press('Enter');
