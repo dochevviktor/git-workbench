@@ -13,9 +13,10 @@ use crate::error::{Error, Result};
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationOutcome};
 use crate::repositories::worktree::{
-    apply_worktree_action, read_worktree_context, RepositoryWorktreeActionKind, RepositoryWorktreeActionRequest,
-    RepositoryWorktreeActionResult, RepositoryWorktreeContext, RepositoryWorktreeFailureReason,
-    StaleWorktreeSnapshotError, WorktreeActionInput, WorktreeContextInput,
+    apply_worktree_action, read_registered_path, read_worktree_context, RepositoryWorktreeAction,
+    RepositoryWorktreeActionKind, RepositoryWorktreeActionRequest, RepositoryWorktreeActionResult,
+    RepositoryWorktreeContext, RepositoryWorktreeFailureReason, StaleWorktreeSnapshotError, WorktreeActionInput,
+    WorktreeContextInput,
 };
 
 fn context_input(session: &Session) -> WorktreeContextInput {
@@ -126,16 +127,25 @@ pub(super) fn start_worktree_operation(
                 cancel: Some(handle.cancel.clone()),
                 on_command: Some(command_observer(&handle)),
             };
-            let value = apply_worktree_action(work.runner().as_ref(), input)
-                .await
-                .map_err(worktree_failure)?;
-            if value.is_applied() && kind == RepositoryWorktreeActionKind::Remove {
-                if let Some(path) = value.path().filter(|path| !path.is_empty()) {
-                    // The directory is gone: no tab of any window may keep reading in it.
-                    work.close_removed_repository_tabs(path, Some(&session.summary.common_dir), false)
+            // The path is read before the removal: afterwards nothing names it.
+            let registered = async || match &request.action {
+                RepositoryWorktreeAction::Remove { worktree_id, .. } => {
+                    read_registered_path(work.runner().as_ref(), &context_input(&session), worktree_id).await
+                }
+                _ => Ok(None),
+            };
+            let removing = registered().await.unwrap_or_default();
+            let value = apply_worktree_action(work.runner().as_ref(), input).await;
+            if let Some(path) = removing {
+                // Git forgets the worktree also when it could not delete all of its files, or was
+                // stopped after that. What is left is no repository: no tab of any window may keep
+                // reading in it.
+                if matches!(registered().await, Ok(None)) {
+                    work.close_removed_repository_tabs(&path, Some(&session.summary.common_dir), false)
                         .await;
                 }
             }
+            let value = value.map_err(worktree_failure)?;
             let outcome = if value.is_applied() {
                 OperationOutcome::succeeded(value.message(), value.output())
             } else {

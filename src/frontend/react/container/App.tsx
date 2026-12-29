@@ -709,12 +709,15 @@ function Workbench({
           }
           setWorktreeFailure(result.message);
           setReferenceStatus({ message: result.message, blocked: true });
+          // A removal that left files behind closed the tabs of the worktree all the same.
+          if (action.kind === 'remove') refresh();
         })
         .catch((reason: unknown) => {
           if (activeRepositoryId.current !== owner) return;
           setWorktreeFailure(reason instanceof Error ? reason.message : 'The worktree action failed.');
           reportError(reason instanceof Error ? reason.message : 'The worktree action failed.');
-          reloadWorktrees();
+          if (action.kind === 'remove') refresh();
+          else reloadWorktrees();
         });
     },
     [active?.id, applyWorktree, openRecent, refresh, reloadWorktrees, reportError],

@@ -480,6 +480,20 @@ pub async fn read_worktree_context(
     Ok(read_layout(runner, input).await?.context)
 }
 
+/// The path Git registers the worktree `id` under, or `None` when it registers none. Looks at the
+/// registrations only, not at the directories.
+pub async fn read_registered_path(
+    runner: &dyn GitRun,
+    input: &WorktreeContextInput,
+    id: &str,
+) -> Result<Option<String>> {
+    let registrations = read_registrations(runner, input).await?;
+    Ok(registrations
+        .into_iter()
+        .find(|worktree| worktree.id == id)
+        .map(|worktree| worktree.text))
+}
+
 async fn read_layout(runner: &dyn GitRun, input: &WorktreeContextInput) -> Result<WorktreeLayout> {
     let listing = read_listing(runner, &input.cwd).await?;
     let current_path = match &input.current_worktree_path {

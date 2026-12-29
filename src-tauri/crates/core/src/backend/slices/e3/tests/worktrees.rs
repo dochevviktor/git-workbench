@@ -120,3 +120,38 @@ async fn creates_locates_and_removes_a_linked_worktree_and_closes_its_tab() {
     assert!(is_open(&f, 1, &f.id) && is_open(&f, 2, &f.id));
     assert_eq!(worktrees(&f).await["worktrees"].as_array().map(Vec::len), Some(1));
 }
+
+/// Git forgets the worktree even when it cannot delete every file. A tab in what is left would read
+/// a folder that is no repository any more, or the one around it.
+#[cfg(unix)]
+#[tokio::test]
+async fn closes_the_tab_of_a_worktree_whose_removal_left_files_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new().await;
+    f.git(&["branch", "topic"]).await;
+    let linked = f.repository.sibling("linked");
+    let path = linked.to_string_lossy();
+    f.git(&["worktree", "add", "--quiet", &path, "topic"]).await;
+    let guarded = linked.join("guarded");
+    std::fs::create_dir(&guarded).unwrap();
+    std::fs::write(guarded.join("file"), "x").unwrap();
+    let mode = |mode| std::fs::set_permissions(&guarded, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    if std::fs::write(guarded.join("probe"), "").is_ok() {
+        eprintln!("skipped: permissions do not apply to this user");
+        return;
+    }
+    let tab = f.app.open_path(1, &linked).await;
+    let listed = worktrees(&f).await;
+    let id = &listed["worktrees"][1]["id"];
+    let removed = action(&f, json!({ "kind": "remove", "worktreeId": id, "force": true })).await;
+    mode(0o755);
+    assert_eq!(removed.status, OperationStatus::Failed);
+    assert!(
+        removed.message.contains("could not delete all of its files"),
+        "{}",
+        removed.message
+    );
+    assert!(guarded.join("file").exists());
+    assert!(!is_open(&f, 1, &tab.id) && is_open(&f, 1, &f.id));
+}
