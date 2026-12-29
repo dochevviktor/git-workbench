@@ -1278,6 +1278,21 @@ export const repositoryReferenceActionResultSchema = z.discriminatedUnion('statu
 
 export const repositoryWorktreeIdSchema = z.string().regex(/^worktree-[a-f0-9]{64}$/);
 
+/** The first changed paths of a worktree, hidden edits before the others. */
+export const repositoryWorktreeChangesSchema = z.strictObject({
+  paths: z
+    .array(
+      z.strictObject({
+        path: z.string().min(1).max(32_768),
+        /** An edit that Git was told to ignore, so no status shows it. */
+        hidden: z.boolean(),
+      }),
+    )
+    .max(50),
+  /** Whether `paths` holds every change. */
+  complete: z.boolean(),
+});
+
 export const repositoryWorktreeSchema = z.strictObject({
   id: repositoryWorktreeIdSchema,
   path: repositoryPathSchema,
@@ -1292,6 +1307,8 @@ export const repositoryWorktreeSchema = z.strictObject({
   prunable: z.boolean(),
   pruneReason: z.string().max(512).nullable(),
   workingTree: repositoryWorkingTreeSchema,
+  /** What a removal would discard. Only for a worktree with changes that can be removed. */
+  changes: repositoryWorktreeChangesSchema.optional(),
 });
 
 export const repositoryWorktreeContextSchema = z.strictObject({

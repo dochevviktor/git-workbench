@@ -1140,6 +1140,24 @@ async fn names_a_few_hidden_edits_and_lists_them_before_other_changes() {
         std::fs::write(linked.join(format!("m{index}")), "edited\n").unwrap();
     }
     std::fs::write(linked.join("a-new-file"), "x").unwrap();
+    let changes = f.find(&linked).await.changes.unwrap();
+    assert!(changes.complete);
+    let listed: Vec<(&str, bool)> = changes
+        .paths
+        .iter()
+        .map(|change| (change.path.as_str(), change.hidden))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("m0", true),
+            ("m1", true),
+            ("m2", true),
+            ("m3", true),
+            ("m4", true),
+            ("a-new-file", false)
+        ]
+    );
     let refused = f.remove(&linked, false).await;
     assert_eq!(paths(&refused), ["m0", "m1", "m2", "m3", "m4", "a-new-file"]);
     assert!(refused
@@ -1226,6 +1244,8 @@ async fn a_worktree_with_many_untracked_files_stays_removable() {
     assert_eq!(paths(&refused).len(), 200);
     assert_eq!(paths(&refused)[0], "d000/00");
     assert!(refused.message().ends_with(" 200 of 20000 changed paths are listed."));
+    let changes = f.find(&linked).await.changes.unwrap();
+    assert_eq!((changes.paths.len(), changes.complete), (50, false));
     assert_eq!(f.state().await, state);
     // Every single file is part of the review, the last one too.
     let before = f.context().await.snapshot;
@@ -1251,6 +1271,11 @@ async fn more_changes_than_a_status_can_hold_are_local_changes_without_a_count()
         .unwrap();
     assert_eq!(tree.working_tree.state, WorkingTreeState::Dirty);
     assert_eq!(tree.working_tree.changed_file_count, None);
+    let changes = tree.changes.as_ref().unwrap();
+    assert!(changes.paths.is_empty() && !changes.complete);
+    // The main worktree cannot be removed, so what a removal would discard is not sent.
+    assert_eq!(context.worktrees[0].working_tree.state, WorkingTreeState::Dirty);
+    assert_eq!(context.worktrees[0].changes, None);
     let remove = |force| {
         let action = RepositoryWorktreeAction::Remove {
             worktree_id: tree.id.clone(),

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::working_tree::is_revision_path;
-use crate::dto::RepositoryWorkingTree;
+use crate::dto::{RepositoryWorkingTree, WorkingTreeState};
 use crate::git::{GitRun, RunOptions};
 use crate::ipc::strict;
 use crate::ipc::validate::{
@@ -45,6 +45,8 @@ const REASON_LIMIT: usize = 512;
 const OUTPUT_LIMIT: usize = 65_536;
 const PATH_LIMIT: usize = 32_768;
 const BLOCKED_PATH_LIMIT: usize = 200;
+/// The most changed paths a context lists of one worktree.
+const LISTED_PATH_LIMIT: usize = 50;
 
 /// `repositoryWorktreeIdSchema`: `worktree-` and 64 lower-case hexadecimal digits.
 pub fn is_worktree_id(value: &str) -> bool {
@@ -78,6 +80,52 @@ pub struct RepositoryWorktree {
     #[serde(deserialize_with = "strict::nullable")]
     pub prune_reason: Option<String>,
     pub working_tree: RepositoryWorkingTree,
+    /// What a removal would discard. Only for a worktree with changes that can be removed.
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub changes: Option<RepositoryWorktreeChanges>,
+}
+
+/// `repositoryWorktreeChangesSchema`: the first changed paths of a worktree, hidden edits before
+/// the others. A folder that Git reports as one entry is one path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepositoryWorktreeChanges {
+    pub paths: Vec<RepositoryWorktreeChange>,
+    /// Whether `paths` holds every change.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepositoryWorktreeChange {
+    pub path: String,
+    /// An edit that Git was told to ignore, so no status shows it.
+    pub hidden: bool,
+}
+
+impl RepositoryWorktreeChanges {
+    fn of(inspection: &Inspection) -> Option<Self> {
+        if inspection.working_tree.state != WorkingTreeState::Dirty {
+            return None;
+        }
+        let paths: Vec<RepositoryWorktreeChange> = inspection
+            .changes
+            .iter()
+            .take(LISTED_PATH_LIMIT)
+            .map(|path| RepositoryWorktreeChange {
+                path: path.clone(),
+                hidden: inspection.hidden.contains(path),
+            })
+            .collect();
+        Some(Self {
+            complete: inspection.total == Some(paths.len()),
+            paths,
+        })
+    }
 }
 
 /// `repositoryWorktreeContextSchema`.
@@ -472,6 +520,7 @@ async fn read_layout(runner: &dyn GitRun, input: &WorktreeContextInput) -> Resul
             prunable: item.prunable,
             prune_reason: item.prune_reason,
             working_tree: inspection.working_tree.clone(),
+            changes: RepositoryWorktreeChanges::of(&inspection).filter(|_| !is_current && !registration.is_main),
         });
         inspections.push(inspection);
     }

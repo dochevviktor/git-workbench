@@ -193,6 +193,10 @@ function RemoveWorktreeDialog({
   // Forcing discards uncommitted work or a lock, so it is chosen for each removal, never remembered.
   const [forcePreference, setForce] = useState(false);
   const force = destructive && forcePreference;
+  const { changes } = worktree;
+  const count = worktree.workingTree.changedFileCount;
+  // The backend stops counting at 100,000 and does not count a status that is too long to read.
+  const counted = count === null ? null : `${count.toLocaleString()}${count >= 100_000 ? ' or more' : ''}`;
   const status = [
     worktree.workingTree.state === 'dirty' ? 'uncommitted changes' : null,
     worktree.locked ? 'locked' : null,
@@ -223,10 +227,37 @@ function RemoveWorktreeDialog({
           <dd>
             {status.join(', ')}
             {worktree.lockReason ? `: ${worktree.lockReason}` : ''}
-            {worktree.workingTree.changedFileCount
-              ? ` · ${worktree.workingTree.changedFileCount} changed paths (including ignored files)`
-              : ''}
+            {count
+              ? ` · ${counted} changed ${count === 1 ? 'path' : 'paths'} (including ignored files)`
+              : worktree.workingTree.state === 'dirty'
+                ? ' · too many changed paths to count'
+                : ''}
           </dd>
+          {changes && (
+            <>
+              <dt>Changes:</dt>
+              <dd data-testid="worktree-changes">
+                {changes.paths.length > 0 && (
+                  <ul className="p09-path-list">
+                    {changes.paths.map(({ path, hidden }) => (
+                      <li key={path}>
+                        {path}
+                        {hidden && ' (edited, but Git is set to ignore changes to it)'}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {!changes.complete && (
+                  <p className="dialog-inline-note">
+                    This list is incomplete:{' '}
+                    {counted === null
+                      ? 'there are more changes than can be read.'
+                      : `it shows ${changes.paths.length} of ${counted} changed paths.`}
+                  </p>
+                )}
+              </dd>
+            </>
+          )}
           <dt />
           <dd className="reference-dialog-options">
             <label className="reference-checkbox">
