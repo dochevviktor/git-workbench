@@ -327,19 +327,139 @@ pub(crate) async fn drop_stash_at(
             .map(|result| result.text().trim().to_owned())
             .unwrap_or_default(),
     };
+    store_stash(runner, cwd, other, &message).await.map_err(|_| {
+        Error::operation_failed(format!(
+            "The stash list changed at that moment, so Git deleted another stash, and it could not be put back. \
+             Restore it with git stash store {other}"
+        ))
+    })?;
+    Ok(StashDrop::AnotherPutBack { message })
+}
+
+/// Puts the commit of a stash at the top of the list. Git does nothing, and says nothing, when that
+/// commit is at the top already, whatever its message there is.
+async fn store_stash(runner: &dyn GitRun, cwd: &Path, commit_id: &str, message: &str) -> Result<()> {
+    let args = git_args!["stash", "store", "--message", message, commit_id];
+    runner.run(&args, list_change_options(cwd)).await.map(drop)
+}
+
+/// How a new name for a stash ended. The stash is in the list in every case but the second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StashRename {
+    Renamed,
+    NotFound,
+    /// The list has the stash twice, under the new and the old name.
+    OldNameKept {
+        /// Another stash that Git deleted by mistake, see [`StashDrop::AnotherPutBack`].
+        put_back: Option<String>,
+    },
+    /// The list has the stash under its old name only.
+    NotRenamed {
+        put_back: Option<String>,
+    },
+}
+
+/// Gives the stash `commit_id` another message in the list and moves it to the top. The commit
+/// itself stays as it is.
+pub(crate) async fn rename_stash(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    commit_id: &str,
+    message: &str,
+) -> Result<StashRename> {
+    let list = read_stash_list(runner, cwd).await?;
+    let position = list.iter().position(|line| line.commit_id == commit_id);
+    let old_name = match position {
+        None => return Ok(StashRename::NotFound),
+        Some(0) => return rename_newest_stash(runner, cwd, &list, message).await,
+        Some(position) => list[position].message.as_str(),
+    };
+    // Store before deleting: a rename that is interrupted leaves the stash in the list twice.
+    store_stash(runner, cwd, commit_id, message).await?;
+    let list = read_stash_list(runner, cwd).await?;
+    let mut entries = (0..list.len()).filter(|position| list[*position].commit_id == commit_id);
+    match entries.next() {
+        None => return Ok(StashRename::NotFound),
+        // Everything above the stash was deleted by another program, and Git did nothing.
+        Some(0) if list[0].message != message => return rename_newest_stash(runner, cwd, &list, message).await,
+        Some(_) => {}
+    }
+    let Some(old) = entries.find(|position| list[*position].message == old_name) else {
+        return Ok(StashRename::Renamed);
+    };
+    if let StashDrop::AnotherPutBack { message } = drop_stash_at(runner, cwd, &list, old).await? {
+        return Ok(StashRename::OldNameKept {
+            put_back: Some(message),
+        });
+    }
+    // Both entries are the same commit, so Git's answer does not tell which of them it deleted.
+    Ok(if has_name(runner, cwd, commit_id, message).await? {
+        StashRename::Renamed
+    } else {
+        StashRename::NotRenamed { put_back: None }
+    })
+}
+
+async fn has_name(runner: &dyn GitRun, cwd: &Path, commit_id: &str, message: &str) -> Result<bool> {
+    let list = read_stash_list(runner, cwd).await?;
+    Ok(list
+        .iter()
+        .any(|line| line.commit_id == commit_id && line.message == message))
+}
+
+/// Renames the stash at the top of `list`. Git does not store a stash again that is at the top, so
+/// it has to leave the list first. Until it is back, a reference of its own keeps it.
+async fn rename_newest_stash(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    list: &[StashListLine],
+    message: &str,
+) -> Result<StashRename> {
+    let StashListLine {
+        commit_id,
+        message: old_name,
+    } = &list[0];
+    if old_name == message {
+        return Ok(StashRename::Renamed);
+    }
+    let guard = format!("refs/git-workbench/renamed-stash/{commit_id}");
     runner
         .run(
-            &git_args!["stash", "store", "--message", message.as_str(), other],
+            &git_args!["update-ref", guard.as_str(), commit_id.as_str()],
             list_change_options(cwd),
         )
-        .await
-        .map_err(|_| {
-            Error::operation_failed(format!(
-                "The stash list changed at that moment, so Git deleted another stash, and it could not be put back. \
-                 Restore it with git stash store {other}"
-            ))
-        })?;
-    Ok(StashDrop::AnotherPutBack { message })
+        .await?;
+    let renamed = async {
+        if let StashDrop::AnotherPutBack { message } = drop_stash_at(runner, cwd, list, 0).await? {
+            return Ok(StashRename::NotRenamed {
+                put_back: Some(message),
+            });
+        }
+        if let Err(error) = store_stash(runner, cwd, commit_id, message).await {
+            store_stash(runner, cwd, commit_id, old_name).await?;
+            return Err(error);
+        }
+        Ok(if has_name(runner, cwd, commit_id, message).await? {
+            StashRename::Renamed
+        } else {
+            StashRename::NotRenamed { put_back: None }
+        })
+    }
+    .await;
+    let list = read_stash_list(runner, cwd).await?;
+    if !list.iter().any(|line| line.commit_id == *commit_id) {
+        return Err(Error::operation_failed(format!(
+            "The stash left the list while it was renamed. Its contents are kept: restore it with git stash store \
+             {commit_id}"
+        )));
+    }
+    let _ = runner
+        .run(
+            &git_args!["update-ref", "-d", guard, commit_id.as_str()],
+            list_change_options(cwd),
+        )
+        .await;
+    renamed
 }
 
 async fn find_stash(runner: &dyn GitRun, cwd: &Path, stash_id: &str) -> Result<RepositoryStashEntry> {

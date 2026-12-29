@@ -24,7 +24,9 @@ use crate::repositories::partial_stash::{
 use crate::repositories::recovery::{preview_local_changes, read_recovery, RecoveryContext};
 use crate::repositories::revision::RevisionPathError;
 use crate::repositories::staging::{StaleWorkingSnapshotError, WorkingChangeActionError};
-use crate::repositories::stash::{drop_stash, read_stashes, RepositoryStashEntry, StashDrop};
+use crate::repositories::stash::{
+    drop_stash, read_stashes, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
+};
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, read_stash_application,
 };
@@ -32,7 +34,7 @@ use crate::repositories::working_tree::{read_working_changes, ReadWorkingChanges
 use crate::text::truncate_utf16;
 
 const STASH_TIMEOUT_MS: u64 = 120_000;
-/// The output limit of the commands that print little: `add`, `stash store` and `stash drop`.
+/// The output limit of `add`.
 const SHORT_OUTPUT_LIMIT: usize = 64 * 1024;
 /// The output limit of `stash push` and `stash apply`.
 const LONG_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -413,22 +415,12 @@ async fn act_on_stash(
             "That stash is a Recovery copy. Use the Recovery panel so it remains recoverable.",
         ));
     }
-    let short = || {
-        RunOptions::new(cwd)
-            .cancel(Some(handle.cancel.clone()))
-            .timeout_ms(STASH_TIMEOUT_MS)
-            .max_output_bytes(SHORT_OUTPUT_LIMIT)
-    };
-
     let (pop, changes_snapshot) = match existing {
         Existing::Rename { message } => {
-            let renamed = rename_stash(runner, cwd, &entries, entry, message, &short).await;
-            return Ok(renamed.unwrap_or_else(|error| {
-                stash_command_failure(
-                    &error,
-                    "The stash could not be renamed. Its saved contents were retained.",
-                )
-            }));
+            if handle.is_cancelled() {
+                return Ok(stash_command_failure(&GitError::Cancelled.into(), ""));
+            }
+            return Ok(rename(runner, cwd, entry, message).await);
         }
         Existing::Drop => {
             handle.set_command(&format!("git stash drop {}", quoted(&entry.selector)));
@@ -529,51 +521,37 @@ fn put_back(message: &str) -> String {
     )
 }
 
-/// Gives the stash a new message: it is stored again under that message, which puts it on top of
-/// the list, and its old entry is deleted when the list is otherwise as it was.
-async fn rename_stash(
-    runner: &dyn GitRun,
-    cwd: &Path,
-    entries: &[RepositoryStashEntry],
-    entry: &RepositoryStashEntry,
-    message: &str,
-    short: impl Fn() -> RunOptions,
-) -> Result<OperationOutcome> {
+/// Gives the stash a new message, which also moves it to the top of the list.
+async fn rename(runner: &dyn GitRun, cwd: &Path, entry: &RepositoryStashEntry, message: &str) -> OperationOutcome {
     let trimmed = message.trim_matches(is_ecmascript_whitespace);
     let message = match entry.branch.as_deref() {
         Some(branch) if !branch.is_empty() => format!("On {branch}: {trimmed}"),
         _ => trimmed.to_owned(),
     };
-    // Store before dropping: a failed or interrupted rename leaves a recoverable duplicate.
-    runner
-        .run(
-            &git_args!["stash", "store", "--message", message, entry.commit_id.as_str()],
-            short(),
-        )
-        .await?;
-    let updated = read_stashes(runner, cwd).await?;
-    let unchanged_below = entries
-        .iter()
-        .enumerate()
-        .all(|(offset, candidate)| updated.get(offset + 1).map(|stash| &stash.commit_id) == Some(&candidate.commit_id));
-    if updated.len() != entries.len() + 1
-        || updated.first().map(|stash| &stash.commit_id) != Some(&entry.commit_id)
-        || !unchanged_below
-    {
-        return Ok(failed(
-            FailureReason::Other,
+    let (what, other) = match rename_stash(runner, cwd, &entry.commit_id, &message).await {
+        Ok(StashRename::Renamed) => return succeeded("Renamed the stash and moved it to the top of the list."),
+        Ok(StashRename::NotFound) => return failed(FailureReason::NotFound, GONE),
+        Ok(StashRename::OldNameKept { put_back }) => (
             "The stash was renamed, but the list changed before its old entry could be removed. Review the retained entries.",
-        ));
-    }
-    let index = entries
-        .iter()
-        .position(|candidate| candidate.selector == entry.selector)
-        .unwrap_or_default();
-    drop_selector(runner, &updated[index + 1].selector, short()).await?;
-    Ok(succeeded("Renamed the stash and moved it to the top of the list."))
-}
-
-async fn drop_selector(runner: &dyn GitRun, selector: &str, options: RunOptions) -> Result<()> {
-    runner.run(&git_args!["stash", "drop", selector], options).await?;
-    Ok(())
+            put_back,
+        ),
+        Ok(StashRename::NotRenamed { put_back }) => (
+            "The stash kept its old name because the list changed at that moment. Try again.",
+            put_back,
+        ),
+        Err(error) => {
+            if let Some(expected) = error.as_expected() {
+                return failed(FailureReason::Other, expected.message.clone());
+            }
+            return stash_command_failure(
+                &error,
+                "The stash could not be renamed. Its saved contents were retained.",
+            );
+        }
+    };
+    let message = match other {
+        Some(other) => format!("{what} {}", put_back(&other)),
+        None => what.to_owned(),
+    };
+    failed(FailureReason::Other, message)
 }

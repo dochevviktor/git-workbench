@@ -80,6 +80,24 @@ async fn renames_a_non_top_stash_while_preserving_all_saved_objects_and_worktree
 }
 
 #[tokio::test]
+async fn renames_the_newest_stash() {
+    let f = Fixture::stash().await;
+    f.repository.write("a.txt", "saved\n");
+    succeeded(&f.save_all("before").await);
+    let entry = f.stashes().await.remove(0);
+    let renamed = f
+        .stash_action(json!({ "kind": "rename", "stashId": entry.commit_id, "message": "after" }))
+        .await;
+    succeeded(&renamed);
+    let listed = f.stashes().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (listed[0].commit_id.as_str(), listed[0].message.as_str()),
+        (entry.commit_id.as_str(), "after")
+    );
+}
+
+#[tokio::test]
 async fn retains_a_conflicting_pop_and_accepts_external_resolution_without_moving_head() {
     let f = Fixture::stash().await;
     let repository = &f.repository;

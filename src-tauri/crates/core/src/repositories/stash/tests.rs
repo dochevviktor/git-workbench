@@ -746,3 +746,209 @@ async fn puts_back_a_stash_that_moved_to_the_chosen_position() {
     );
     assert_eq!(listed(&repository).await.len(), 3);
 }
+
+async fn rename(runner: &dyn GitRun, repository: &TempRepo, commit_id: &str, name: &str) -> StashRename {
+    let renamed = rename_stash(runner, &repository.path, commit_id, &format!("On main: {name}")).await;
+    // Nothing is left behind, however it ended.
+    let guards = repository.git(&["for-each-ref", "refs/git-workbench"]).await;
+    assert_eq!(guards, "");
+    renamed.unwrap()
+}
+
+#[tokio::test]
+async fn renames_a_stash_at_the_top_in_the_middle_and_at_the_bottom() {
+    let repository = fixture().await;
+    let runner = &*repository.runner;
+    let commits = stash_names(&repository, &["first", "second", "third"]).await;
+    let (first, second, third) = (&commits[0], &commits[1], &commits[2]);
+    for (commit, name, expected) in [
+        (third, "top", [(third, "top"), (second, "second"), (first, "first")]),
+        (third, "top", [(third, "top"), (second, "second"), (first, "first")]),
+        (second, "middle", [(second, "middle"), (third, "top"), (first, "first")]),
+        // The next one keeps its name but still moves up.
+        (first, "first", [(first, "first"), (second, "middle"), (third, "top")]),
+        (first, "third", [(first, "third"), (second, "middle"), (third, "top")]),
+    ] {
+        assert_eq!(rename(runner, &repository, commit, name).await, StashRename::Renamed);
+        assert_eq!(listed(&repository).await, pairs(&expected), "{name}");
+    }
+    repository.git(&["stash", "clear"]).await;
+    assert_eq!(rename(runner, &repository, first, "gone").await, StashRename::NotFound);
+}
+
+#[tokio::test]
+async fn renames_in_a_list_longer_than_the_one_shown() {
+    let repository = fixture().await;
+    let commits = stash_names(&repository, &["oldest", "a", "b"]).await;
+    // Two commits in turn: Git does not store one that is at the top already.
+    for index in 0..150 {
+        repository
+            .git(&["stash", "store", "-m", "filler", &commits[1 + index % 2]])
+            .await;
+    }
+    let renamed = rename(&*repository.runner, &repository, &commits[0], "renamed").await;
+    assert_eq!(renamed, StashRename::Renamed);
+    let list = listed(&repository).await;
+    assert_eq!(list.len(), 153);
+    assert_eq!(list[0], (commits[0].clone(), "renamed".to_owned()));
+    assert_eq!(list.iter().filter(|(commit, _)| *commit == commits[0]).count(), 1);
+}
+
+#[tokio::test]
+async fn a_rename_survives_a_list_that_changes_at_the_same_time() {
+    let repository = fixture().await;
+    let commits = stash_names(&repository, &["first", "second"]).await;
+    let (first, second) = (&commits[0], &commits[1]);
+    let other = repository
+        .git(&[
+            "commit-tree",
+            "-p",
+            "HEAD",
+            "-p",
+            "refs/stash^2",
+            "-m",
+            "On main: other",
+            "HEAD^{tree}",
+        ])
+        .await;
+    let store: &[&str] = &["stash", "store", "-m", "On main: other", &other];
+
+    // The other stash arrives before the old entry is deleted: the position now is another one's.
+    let runner = Intervening::new(&repository, "stash drop", &[store]);
+    assert_eq!(
+        rename(&runner, &repository, first, "renamed").await,
+        StashRename::OldNameKept {
+            put_back: Some("On main: second".into())
+        }
+    );
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[
+            (second, "second"),
+            (&other, "other"),
+            (first, "renamed"),
+            (first, "first")
+        ])
+    );
+
+    // The same for the stash at the top. Nothing is renamed, nothing is lost.
+    repository.git(&["stash", "drop", "--quiet", "stash@{1}"]).await;
+    let runner = Intervening::new(&repository, "stash drop", &[store]);
+    assert_eq!(
+        rename(&runner, &repository, second, "renamed").await,
+        StashRename::NotRenamed {
+            put_back: Some("On main: other".into())
+        }
+    );
+    assert_eq!(
+        listed(&repository).await[..2],
+        pairs(&[(&other, "other"), (second, "second")])
+    );
+
+    // Two stashes arrive, so the position is that of the new entry. It has the same commit.
+    let restart = async || {
+        repository.git(&["stash", "clear"]).await;
+        for (name, commit) in [("On main: first", first), ("On main: second", second)] {
+            repository.git(&["stash", "store", "-m", name, commit]).await;
+        }
+    };
+    restart().await;
+    let runner = Intervening::new(
+        &repository,
+        "stash drop",
+        &[store, &["stash", "store", "-m", "On main: second", second]],
+    );
+    assert_eq!(
+        rename(&runner, &repository, first, "renamed").await,
+        StashRename::NotRenamed { put_back: None }
+    );
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[
+            (second, "second"),
+            (&other, "other"),
+            (second, "second"),
+            (first, "first")
+        ])
+    );
+
+    // The stash gets to the top just before it is stored under its new name.
+    restart().await;
+    let drop: &[&str] = &["stash", "drop", "--quiet", "stash@{0}"];
+    let runner = Intervening::new(&repository, "stash store", &[drop]);
+    assert_eq!(
+        rename(&runner, &repository, first, "renamed").await,
+        StashRename::Renamed
+    );
+    assert_eq!(listed(&repository).await, pairs(&[(first, "renamed")]));
+}
+
+#[tokio::test]
+async fn a_failed_rename_of_the_newest_stash_keeps_it_in_the_list() {
+    let repository = fixture().await;
+    let commits = stash_names(&repository, &["first", "second"]).await;
+    // Git refuses the new name once; the old one is stored again.
+    let runner = Failing {
+        repository: &repository,
+        command: "stash store --message On main: renamed",
+    };
+    let error = rename_stash(&runner, &repository.path, &commits[1], "On main: renamed")
+        .await
+        .unwrap_err();
+    assert!(error.is_git_command());
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[(&commits[1], "second"), (&commits[0], "first")])
+    );
+
+    // Nothing can be stored at all: the contents stay reachable, and the message says how.
+    let runner = Failing {
+        repository: &repository,
+        command: "stash store",
+    };
+    let error = rename_stash(&runner, &repository.path, &commits[1], "On main: renamed")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.as_expected().unwrap().message,
+        format!(
+            "The stash left the list while it was renamed. Its contents are kept: restore it with git stash store {}",
+            commits[1]
+        )
+    );
+    let kept = repository
+        .git(&["for-each-ref", "--format=%(objectname)", "refs/git-workbench"])
+        .await;
+    assert_eq!(kept, commits[1]);
+}
+
+/// Refuses the commands that begin with `command`.
+struct Failing<'a> {
+    repository: &'a TempRepo,
+    command: &'static str,
+}
+
+#[async_trait]
+impl GitRun for Failing<'_> {
+    fn executable(&self) -> String {
+        self.repository.runner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        if args.join(" ").starts_with(self.command) {
+            return Err(GitError::Command(Box::new(GitCommandError {
+                args: args.to_vec(),
+                exit_code: Some(1),
+                signal: None,
+                stdout: Vec::new(),
+                stderr: "refused".into(),
+            }))
+            .into());
+        }
+        self.repository.runner.run(args, options).await
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.repository.runner.version().await
+    }
+}
