@@ -32,12 +32,13 @@ or [CI build artifacts](https://github.com/dochevviktor/git-workbench/actions).
 | Linux x64   | `.rpm`  | `sudo dnf install ./git-workbench-<version>-linux-x86_64.rpm`                   |
 | Arch Linux  | recipe  | Extract `git-workbench-bin-<version>.tar.gz`, review `PKGBUILD`, `makepkg -si`. |
 | Windows x64 | NSIS    | Configured, not built yet.                                                      |
-| macOS       | `.dmg`  | Configured, not built yet.                                                      |
+| macOS 14.5+ | `.dmg`  | Configured, not built yet.                                                      |
 
 The packages use the system's WebKitGTK 4.1 and need `bubblewrap` and `xdg-dbus-proxy` for the
-web view's sandbox; the package managers install them. The application has not been started on
-Ubuntu 24.04 or later yet, where unprivileged user namespaces are restricted. There is no AppImage
-at present: its bundled web view cannot start the sandbox. AUR publication is separate.
+web view's sandbox; the package managers install them. The `.deb` needs Ubuntu 24.04, Debian 13 or
+newer. On Ubuntu it installs an AppArmor profile, because Ubuntu lets only programs with a profile
+create the user namespaces that the sandbox is built from. There is no AppImage: its bundled web view
+cannot start the sandbox. AUR publication is separate.
 
 Downloads include `SHA256SUMS`. Updates are manual.
 
