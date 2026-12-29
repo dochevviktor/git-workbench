@@ -479,9 +479,11 @@ async fn aborting_restores_exactly_the_recorded_paths() {
         [
             "rev-parse --verify HEAD".to_owned(),
             "ls-files -v -z".to_owned(),
-            format!("--literal-pathspecs restore --source={head} --staged --worktree -- base.txt staged.txt"),
-            "update-index --force-remove -- added.txt".to_owned(),
-            "update-index --force-remove -- new dir/ünï \"q\".txt".to_owned(),
+            format!(
+                "--literal-pathspecs restore --source={head} --staged --worktree --pathspec-from-file=- \
+                 --pathspec-file-nul"
+            ),
+            "update-index --force-remove -z --stdin".to_owned(),
         ]
     );
     assert_limits(&observed, 120_000);
@@ -762,8 +764,11 @@ async fn returning_restores_the_original_branch_with_its_index_and_untracked_fil
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
             "ls-files -v -z".to_owned(),
-            format!("--literal-pathspecs restore --source={topic} --staged --worktree -- base.txt"),
-            "update-index --force-remove -- new.txt".to_owned(),
+            format!(
+                "--literal-pathspecs restore --source={topic} --staged --worktree --pathspec-from-file=- \
+                 --pathspec-file-nul"
+            ),
+            "update-index --force-remove -z --stdin".to_owned(),
             "checkout --no-recurse-submodules main --".to_owned(),
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),

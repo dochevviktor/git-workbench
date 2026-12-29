@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use self::journal_file::{read_regular_file, remove_if_present, temporary_sibling, write_new_private_file, LiteralOne};
 use super::history_operation::{read_hidden_edits, shown_hidden_edits, HiddenEdit, HIDDEN_LISTING_LIMIT};
-use super::staging::shown_paths;
+use super::staging::{nul_terminated, shown_paths};
 use super::working_tree::is_revision_path;
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
@@ -511,25 +511,28 @@ pub async fn abort_stash_application(
             ));
         }
     }
+    // A stash can hold more paths than a command line does.
     if !journal.paths.is_empty() {
-        let mut args = git_args![
+        let args = git_args![
             "--literal-pathspecs",
             "restore",
             format!("--source={}", journal.head),
             "--staged",
             "--worktree",
-            "--",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
         ];
-        args.extend(journal.paths.iter().cloned());
-        runner.run(&args, options.clone()).await?;
+        runner
+            .run(&args, options.clone().stdin(nul_terminated(&journal.paths)))
+            .await?;
+    }
+    if !journal.created_paths.is_empty() {
+        let args = git_args!["update-index", "--force-remove", "-z", "--stdin"];
+        runner
+            .run(&args, options.clone().stdin(nul_terminated(&journal.created_paths)))
+            .await?;
     }
     for path in &journal.created_paths {
-        runner
-            .run(
-                &git_args!["update-index", "--force-remove", "--", path.as_str()],
-                options.clone(),
-            )
-            .await?;
         if submodules.contains(path.as_str()) {
             // Git created the folder. With something in it, it stays.
             let _ = tokio::fs::remove_dir(cwd.join(path)).await;
