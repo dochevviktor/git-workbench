@@ -15,6 +15,7 @@
 //! | `window.set-zoom` | `window?`, `factor` | the web view's zoom, not remembered |
 //! | `window.set-theme` | `theme` (`light`, `dark`, null) | the theme of every window, as the system setting would |
 //! | `window.set-animations` | `enabled` | the desktop's setting for animations: without them a page prefers reduced motion |
+//! | `window.evaluate` | `window?`, `expression` | the value of an expression in the page, for a page WebDriver has lost (it gives up on a window whose web process died) |
 //! | `window.watch-requests` | `window?` | records what the document asks the web view to load (`requests.rs`) |
 //! | `window.requests` | `window?` | the addresses asked for since the last call |
 //! | `screen.work-areas` | | the work area of every display |
@@ -202,6 +203,14 @@ struct ThemeChoice {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Expression {
+    #[serde(default)]
+    window: Option<String>,
+    expression: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Animations {
     enabled: bool,
 }
@@ -343,7 +352,38 @@ fn set_animations(_shell: &ShellApp, _enabled: bool) -> Result<(), String> {
     Err("the setting for animations is changed on Linux only".to_owned())
 }
 
-/// Runs one command. Everything here answers at once; nothing waits for the renderer.
+/// Asks the web view itself for the value of an expression, without WebDriver.
+fn evaluate(shell: &ShellApp, request: &Expression) -> Result<Value, String> {
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        value: Value,
+        error: Option<String>,
+    }
+    let (_, window) = window_of(shell, request.window.as_deref())?;
+    let (done, answered) = std::sync::mpsc::channel();
+    window
+        .eval_with_callback(
+            format!(
+                "(() => {{ try {{ return {{ value: ({}) }}; }} catch (error) {{ return {{ error: String(error) }}; }} }})()",
+                request.expression
+            ),
+            move |answer| {
+                let _ = done.send(answer);
+            },
+        )
+        .map_err(failed)?;
+    let answer = answered
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|_| "the page did not answer".to_owned())?;
+    let answer: Answer = serde_json::from_str(&answer).map_err(|_| "the page did not run the expression".to_owned())?;
+    match answer.error {
+        Some(error) => Err(error),
+        None => Ok(answer.value),
+    }
+}
+
+/// Runs one command. Nothing here waits for the renderer but `window.evaluate`.
 pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value, String> {
     let control = control();
     match command {
@@ -434,6 +474,7 @@ pub fn run(shell: &Arc<ShellApp>, command: &str, params: Value) -> Result<Value,
             set_animations(shell, choice.enabled)?;
             Ok(Value::Null)
         }
+        "window.evaluate" => evaluate(shell, &parameters(params)?),
         "window.watch-requests" => {
             let target: WindowTarget = parameters(params)?;
             let (_, window) = window_of(shell, target.window.as_deref())?;
