@@ -43,7 +43,7 @@ use crate::ipc::validate::{check, is_repository_id, max_items, max_len, Validate
 use crate::operations::{OperationHandle, OperationOutcome, OwnerId};
 use crate::process::{
     find_bash, find_program_in, isolate, program_invocation, selected_environment, supervise, ChunkCallback,
-    ProgramInvocation, Stopped, Supervised,
+    CombinedLimit, ProgramInvocation, ProgramOutput, Stopped, Supervised,
 };
 use crate::stores::custom_commands::{
     CustomAction, CustomCommandStore, CustomField, CustomFieldKind, CustomSelection, CustomShowOutput, CustomTarget,
@@ -750,11 +750,11 @@ impl CustomCommandService {
 }
 
 /// The exit status as the operation's message shows it. Windows statuses are unsigned.
-fn shown_status(code: i32) -> String {
-    if cfg!(windows) {
-        (code as u32).to_string()
-    } else {
-        code.to_string()
+pub(crate) fn shown_status(code: Option<i32>) -> String {
+    match code {
+        Some(code) if cfg!(windows) => (code as u32).to_string(),
+        Some(code) => code.to_string(),
+        None => "unknown".to_owned(),
     }
 }
 
@@ -817,6 +817,155 @@ fn start_detached(
     Ok(())
 }
 
+/// The messages of a program that did not start.
+const NOT_STARTED: &str = "The configured program could not be started.";
+const NOT_STARTABLE: &str =
+    "The configured program could not be started. Select a native executable or a Node CLI; scripts need an explicit interpreter.";
+
+/// How to start `executable`, which without a directory is looked up in the `PATH` of
+/// `environment`; or the message that says why it cannot be started.
+async fn resolve_program(
+    executable: &str,
+    args: &[String],
+    environment: &[(String, OsString)],
+) -> std::result::Result<ProgramInvocation, &'static str> {
+    let invocation = program_invocation(executable, args).await.map_err(|_| NOT_STARTABLE)?;
+    // Windows has resolved the program already, in the same way.
+    if cfg!(windows) || executable.contains('/') {
+        return Ok(invocation);
+    }
+    let search_path = environment
+        .iter()
+        .find(|(name, _)| name == "PATH")
+        .map(|(_, value)| value.as_os_str());
+    match program_on_search_path(executable, search_path).await {
+        Some(program) => Ok(ProgramInvocation {
+            executable: program,
+            ..invocation
+        }),
+        None => Err(NOT_STARTED),
+    }
+}
+
+/// What a followed program printed on both streams, in the order it arrived, and how it ended.
+struct Followed {
+    output: String,
+    ended: std::result::Result<ProgramOutput, Stopped>,
+}
+
+/// Runs a program as the leader of its own process group until it ends or is stopped: when the
+/// operation is cancelled, after `timeout`, or for what it prints, as `output` says. Its output
+/// reaches the operation while it runs.
+async fn follow(
+    invocation: ProgramInvocation,
+    cwd: &str,
+    environment: Vec<(String, OsString)>,
+    handle: &OperationHandle,
+    timeout: Duration,
+    output: CombinedLimit,
+) -> Followed {
+    let printed = Arc::new(Mutex::new(String::new()));
+    let on_output: ChunkCallback = {
+        let printed = Arc::clone(&printed);
+        let handle = handle.clone();
+        Arc::new(move |text: &str| {
+            lock(&printed).push_str(text);
+            handle.append_output(text);
+        })
+    };
+    let ended = supervise(Supervised {
+        program: invocation.executable,
+        args: invocation.args,
+        cwd: PathBuf::from(cwd),
+        env: environment,
+        stdin: None,
+        timeout,
+        // Neither stream can hold more than the two may hold together.
+        stdout_limit: OUTPUT_LIMIT,
+        stderr_limit: OUTPUT_LIMIT,
+        discard_stdout: false,
+        cancel: Some(handle.cancel.clone()),
+        on_stdout: Some(Arc::clone(&on_output)),
+        on_stderr: Some(on_output),
+        grace: COMMAND_GRACE,
+        combined_limit: Some(output),
+        read_while_stopping: true,
+        end_group_after_exit: true,
+        drop_incomplete_text: true,
+    })
+    .await;
+    let output = std::mem::take(&mut *lock(&printed));
+    Followed { output, ended }
+}
+
+/// How a program a person works in ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveEnd {
+    /// It never ran; the message says why.
+    NotStarted(&'static str),
+    /// It was stopped because the operation was cancelled, its window closed or the application ended.
+    Cancelled,
+    /// It ended on its own, with this status where the platform reports one.
+    Exited(Option<i32>),
+}
+
+/// What a run of [`run_interactive_program`] printed and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InteractiveRun {
+    pub end: InteractiveEnd,
+    /// The first 64 KiB of what the program printed.
+    pub output: String,
+    /// Whether the program printed more than that.
+    pub output_cut: bool,
+}
+
+/// Runs a program a person works in, such as an editor or a merge tool, until that person closes it.
+///
+/// It is started like a custom command, but it has no time limit and is not stopped for what it
+/// prints: the first 64 KiB are kept and the rest is read and thrown away. Only cancelling the
+/// operation, closing its window or ending the application stops it, with its whole process tree.
+pub async fn run_interactive_program(
+    executable: &str,
+    args: &[String],
+    cwd: &str,
+    handle: &OperationHandle,
+) -> InteractiveRun {
+    let ended = |end| InteractiveRun {
+        end,
+        output: String::new(),
+        output_cut: false,
+    };
+    let mut environment = selected_environment(&INHERITED_ENVIRONMENT);
+    let invocation = match resolve_program(executable, args, &environment).await {
+        Ok(invocation) => invocation,
+        Err(message) => return ended(InteractiveEnd::NotStarted(message)),
+    };
+    set_environment(&mut environment, "GIT_TERMINAL_PROMPT".to_owned(), "0".into());
+    if handle.is_cancelled() {
+        return ended(InteractiveEnd::Cancelled);
+    }
+    let run = follow(
+        invocation,
+        cwd,
+        environment,
+        handle,
+        // Longer than any session: the timer ends centuries from now.
+        Duration::MAX,
+        CombinedLimit::Discard(OUTPUT_LIMIT),
+    )
+    .await;
+    let output_cut = run.ended.as_ref().is_ok_and(|program| program.output_cut);
+    InteractiveRun {
+        end: match run.ended {
+            Ok(program) => InteractiveEnd::Exited(program.exit_code),
+            Err(Stopped::Spawn) => InteractiveEnd::NotStarted(NOT_STARTED),
+            Err(Stopped::Cancelled | Stopped::Timeout | Stopped::OutputLimit(_)) => InteractiveEnd::Cancelled,
+        },
+        output: run.output,
+        output_cut,
+    }
+}
+
 /// Runs a previewed command with the default time limit. See [`run_custom_command_within`].
 pub async fn run_custom_command<Open, Opening>(
     preview: &CustomPreview,
@@ -876,7 +1025,6 @@ where
     Open: FnOnce(String) -> Opening,
     Opening: Future<Output = Result<()>>,
 {
-    const NOT_STARTED: &str = "The configured program could not be started.";
     if handle.is_cancelled() {
         return Ok(OperationOutcome::failed("Cancelled before execution.", ""));
     }
@@ -899,28 +1047,9 @@ where
                 ));
             }
         },
-        CustomAction::Process { executable, args } => match program_invocation(executable, args).await {
-            // Windows has resolved the program already, in the same way.
-            Ok(invocation) if cfg!(windows) || executable.contains('/') => invocation,
-            Ok(invocation) => {
-                let search_path = inherited
-                    .iter()
-                    .find(|(name, _)| name == "PATH")
-                    .map(|(_, value)| value.as_os_str());
-                match program_on_search_path(executable, search_path).await {
-                    Some(program) => ProgramInvocation {
-                        executable: program,
-                        ..invocation
-                    },
-                    None => return Ok(OperationOutcome::failed(NOT_STARTED, "")),
-                }
-            }
-            Err(_) => {
-                return Ok(OperationOutcome::failed(
-                    "The configured program could not be started. Select a native executable or a Node CLI; scripts need an explicit interpreter.",
-                    "",
-                ));
-            }
+        CustomAction::Process { executable, args } => match resolve_program(executable, args, &inherited).await {
+            Ok(invocation) => invocation,
+            Err(message) => return Ok(OperationOutcome::failed(message, "")),
         },
     };
     let mut environment = inherited;
@@ -940,39 +1069,16 @@ where
         );
     }
 
-    let printed = Arc::new(Mutex::new(String::new()));
-    let on_output: ChunkCallback = {
-        let printed = Arc::clone(&printed);
-        let handle = handle.clone();
-        Arc::new(move |text: &str| {
-            lock(&printed).push_str(text);
-            handle.append_output(text);
-        })
-    };
-    let finished = supervise(Supervised {
-        program: invocation.executable,
-        args: invocation.args,
-        cwd: PathBuf::from(&preview.cwd),
-        env: environment,
-        stdin: None,
+    let Followed { output, ended } = follow(
+        invocation,
+        &preview.cwd,
+        environment,
+        handle,
         timeout,
-        // Neither stream can hold more than the two may hold together.
-        stdout_limit: OUTPUT_LIMIT,
-        stderr_limit: OUTPUT_LIMIT,
-        discard_stdout: false,
-        cancel: Some(handle.cancel.clone()),
-        on_stdout: Some(Arc::clone(&on_output)),
-        on_stderr: Some(on_output),
-        grace: COMMAND_GRACE,
-        combined_limit: Some(OUTPUT_LIMIT),
-        read_while_stopping: true,
-        end_group_after_exit: true,
-        drop_incomplete_text: true,
-    })
+        CombinedLimit::Stop(OUTPUT_LIMIT),
+    )
     .await;
-
-    let output = std::mem::take(&mut *lock(&printed));
-    Ok(match finished {
+    Ok(match ended {
         Err(Stopped::Spawn) => OperationOutcome::failed(NOT_STARTED, output),
         Err(Stopped::OutputLimit(_)) => {
             OperationOutcome::failed(format!("Output limit reached (64 KiB). {NOT_ROLLED_BACK}"), output)
@@ -981,10 +1087,7 @@ where
         Err(Stopped::Cancelled) => OperationOutcome::failed(format!("Cancelled. {NOT_ROLLED_BACK}"), output),
         Ok(program) => match program.exit_code {
             Some(0) => OperationOutcome::succeeded("Command completed.", output),
-            Some(code) => {
-                OperationOutcome::failed(format!("Command exited with status {}.", shown_status(code)), output)
-            }
-            None => OperationOutcome::failed("Command exited with status unknown.", output),
+            code => OperationOutcome::failed(format!("Command exited with status {}.", shown_status(code)), output),
         },
     })
 }

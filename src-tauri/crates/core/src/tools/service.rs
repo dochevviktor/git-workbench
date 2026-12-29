@@ -9,14 +9,15 @@
 //!
 //! The tool is a saved definition named by ID and revision, never a program taken from the
 //! request. It runs without a shell, in the repository, as the operation of the caller: its output
-//! reaches the operation, and cancelling the operation stops it.
+//! reaches the operation. A person works in it, so it runs for as long as they want and may print
+//! what it likes: only cancelling the operation, closing its window or ending the application stops it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::service::{run_custom_command, CustomPreview, CustomVariables};
+use crate::commands::service::{run_interactive_program, shown_status, InteractiveEnd};
 use crate::dto::{OperationResult, RepositorySummary};
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions, SharedRunner};
@@ -32,7 +33,6 @@ use crate::repositories::revision::{read_commit_changes, ReadRevisionInput};
 use crate::repositories::working_tree::{
     read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeArea, RepositoryWorkingChangeStatus,
 };
-use crate::stores::custom_commands::CustomAction;
 use crate::stores::external_tools::{
     expand_tool_arguments, ExternalTool, ExternalToolKind, ExternalToolSelection, ExternalToolStore,
 };
@@ -585,24 +585,21 @@ impl ExternalToolService {
             .collect();
         let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
         handle.set_command(&tool.name);
-        let outcome = run_custom_command(
-            &CustomPreview {
-                // The tool is waited for: its end is when its files go and its result is read.
-                wait_for_exit: None,
-                show_output: None,
-                token: uuid::Uuid::new_v4().to_string(),
-                name: tool.name.clone(),
-                cwd: summary.path.clone(),
-                action: CustomAction::Process {
-                    executable: tool.executable.clone(),
-                    args,
-                },
-                variables: CustomVariables::new(),
-            },
-            handle,
-            |_| async { Ok(()) },
-        )
-        .await?;
+        let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
+        let mut outcome = match run.end {
+            InteractiveEnd::NotStarted(message) => OperationOutcome::failed(message, run.output),
+            InteractiveEnd::Cancelled => OperationOutcome::failed("The tool was stopped.", run.output),
+            InteractiveEnd::Exited(Some(0)) => OperationOutcome::succeeded("Command completed.", run.output),
+            InteractiveEnd::Exited(code) => OperationOutcome::failed(
+                format!("Command exited with status {}.", shown_status(code)),
+                run.output,
+            ),
+        };
+        if run.output_cut {
+            outcome
+                .message
+                .push_str(" Only the first 64 KiB of its output are kept.");
+        }
         let ExternalTarget::Conflict { path, snapshot } = target else {
             return Ok(outcome);
         };

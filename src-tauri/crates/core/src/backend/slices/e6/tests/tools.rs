@@ -221,5 +221,5 @@ async fn cancels_running_tools_keeps_the_repository_busy_and_reports_how_a_tool_
     assert!(failed.message.contains('7'), "{failed:?}");
     let script = "head -c 70000 /dev/zero | tr '\\0' x";
     let large = h.execute(tool("editor", script, &[]), h.working()).await;
-    assert_eq!(large.status, OperationStatus::Failed);
+    assert_eq!(large.status, OperationStatus::Succeeded);
 }

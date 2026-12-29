@@ -807,15 +807,55 @@ async fn cancels_running_tools_cleans_materializations_reports_nonzero_exit_and_
     assert_eq!(exited.record.status, OperationStatus::Failed);
     assert!(exited.record.message.contains('7'), "{}", exited.record.message);
 
+    // A graphical tool that logs a lot is left alone: the first 64 KiB are kept, the rest is dropped.
     let noisy = f
         .execute(
-            tool(ExternalToolKind::Editor, "head -c 70000 /dev/zero | tr '\\000' x", &[]),
+            tool(
+                ExternalToolKind::Editor,
+                "head -c 3000000 /dev/zero | tr '\\000' x; printf 'still here' > \"$1\"",
+                &["$LOCAL"],
+            ),
             working(&f.path, ExternalWorkingArea::Unstaged),
         )
         .await;
-    assert_eq!(noisy.record.status, OperationStatus::Failed);
-    assert!(noisy.record.message.starts_with("Output limit reached (64 KiB)."));
-    assert!(noisy.output().len() <= 64 * 1024);
+    assert_eq!(noisy.record.status, OperationStatus::Succeeded);
+    assert_eq!(
+        noisy.record.message,
+        "Command completed. Only the first 64 KiB of its output are kept."
+    );
+    assert_eq!(noisy.output().len(), 64 * 1024);
+    assert_eq!(f.repository.read(&f.path), "still here");
+}
+
+/// The time limit of a custom command is five minutes; a person takes as long as they need.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tool_has_no_time_limit() {
+    let f = Fixture::new("file.txt").await;
+    let (started, release) = (f.beside("started"), f.beside("release"));
+    let script = "echo x > \"$1\"; while [ ! -e \"$2\" ]; do sleep 0.05; done; echo done";
+    let tool = f
+        .save(tool(
+            ExternalToolKind::Terminal,
+            script,
+            &[&text(&started), &text(&release)],
+        ))
+        .await;
+    let running = f.start(tool, ExternalTarget::Repository {});
+    eventually(|| started.exists().then_some(())).await;
+    // With the clock stopped, every timer that is due within a day fires at once.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        f.registry.get(&running.operation.id).unwrap().status,
+        OperationStatus::Running
+    );
+    std::fs::write(&release, "").unwrap();
+    let finished = running.finish().await;
+    assert_eq!(finished.record.status, OperationStatus::Succeeded);
+    assert_eq!(finished.output(), "done\n");
 }
 
 #[cfg(unix)]
@@ -836,7 +876,7 @@ async fn cancels_the_tool_process_tree_before_releasing_the_request() {
     let finished = running.finish().await;
     let outcome = finished.outcome.unwrap();
     assert!(!outcome.succeeded);
-    assert!(outcome.message.contains("Cancelled"), "{}", outcome.message);
+    assert_eq!(outcome.message, "The tool was stopped.");
     // The child ignored the request to stop: it was killed with the rest of the tool's processes.
     eventually(|| matches!(process_state(pid).as_str(), "Z" | "gone").then_some(())).await;
 }

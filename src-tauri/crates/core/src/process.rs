@@ -390,6 +390,26 @@ pub const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 /// the caller waiting.
 const DRAIN_AFTER_STOP: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// A limit on what a program prints on standard output and standard error together, in bytes as the
+/// program wrote them, and what happens to a program that prints more. Either way the read that
+/// crosses the limit is cut there: what fits is kept and handed to the callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombinedLimit {
+    /// The program is stopped with [`Stopped::OutputLimit`] naming the stream that crossed the limit.
+    Stop(usize),
+    /// The program goes on: the rest of its output is read and thrown away, so that it never waits
+    /// for a reader, and [`ProgramOutput::output_cut`] says so. For a program a person works in.
+    Discard(usize),
+}
+
+impl CombinedLimit {
+    fn bytes(self) -> usize {
+        match self {
+            CombinedLimit::Stop(bytes) | CombinedLimit::Discard(bytes) => bytes,
+        }
+    }
+}
+
 /// One supervised run of a program: explicit argv and environment, bounded output and lifetime.
 pub struct Supervised {
     pub program: PathBuf,
@@ -409,13 +429,9 @@ pub struct Supervised {
     /// How long a stopped program has to exit after it was asked to, before it is killed:
     /// [`STOP_GRACE`] as a rule.
     pub grace: std::time::Duration,
-    /// A limit on standard output and standard error together, in bytes as the program wrote them.
-    ///
-    /// The read that crosses it is cut at the limit: what fits is kept and handed to the callbacks,
-    /// the rest is dropped, and the program is stopped with [`Stopped::OutputLimit`] naming the
-    /// stream that crossed it. The limits of the single streams apply as well; they keep nothing of
-    /// the read that crosses them.
-    pub combined_limit: Option<usize>,
+    /// A limit on standard output and standard error together. The limits of the single streams apply
+    /// as well; they keep nothing of the read that crosses them.
+    pub combined_limit: Option<CombinedLimit>,
     /// Go on reading both streams while the program is being stopped, until it has exited and they
     /// are closed, so that what it prints on its way out still reaches the callbacks. The program
     /// then counts as ended only when its streams are closed too: a process that holds them and
@@ -449,6 +465,8 @@ pub struct ProgramOutput {
     pub exit_code: Option<i32>,
     /// The signal that ended the program, where the platform reports one.
     pub signal: Option<i32>,
+    /// Whether the program printed more than [`CombinedLimit::Discard`] let it keep.
+    pub output_cut: bool,
 }
 
 /// Ends the process tree if the supervising future is dropped before the program exits.
@@ -512,7 +530,7 @@ impl Utf8Stream {
 
 /// What two streams have written against the limit they share.
 struct SharedLimit {
-    limit: usize,
+    limit: CombinedLimit,
     written: std::sync::atomic::AtomicUsize,
     /// The stream whose output crossed the limit.
     crossed_by: std::sync::OnceLock<crate::error::OutputStream>,
@@ -520,7 +538,7 @@ struct SharedLimit {
 }
 
 impl SharedLimit {
-    fn new(limit: usize) -> Self {
+    fn new(limit: CombinedLimit) -> Self {
         Self {
             limit,
             written: std::sync::atomic::AtomicUsize::new(0),
@@ -532,11 +550,16 @@ impl SharedLimit {
     /// Counts `read` more bytes and tells how many of them, from the first, are within the limit.
     fn admit(&self, read: usize) -> usize {
         let before = self.written.fetch_add(read, std::sync::atomic::Ordering::Relaxed);
-        self.limit.saturating_sub(before).min(read)
+        self.limit.bytes().saturating_sub(before).min(read)
     }
 
     fn is_crossed(&self) -> bool {
-        self.written.load(std::sync::atomic::Ordering::Relaxed) > self.limit
+        self.written.load(std::sync::atomic::Ordering::Relaxed) > self.limit.bytes()
+    }
+
+    /// Whether the program has to be stopped for what it wrote.
+    fn stops(&self) -> bool {
+        matches!(self.limit, CombinedLimit::Stop(_)) && self.is_crossed()
     }
 }
 
@@ -580,7 +603,7 @@ async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(reader: Option<R>, how: S
                 callback(&text);
             }
         }
-        if let Some(shared) = how.shared.as_ref().filter(|shared| shared.is_crossed()) {
+        if let Some(shared) = how.shared.as_ref().filter(|shared| shared.stops()) {
             // The supervisor stops the program; this stream is read on for as long as it wants.
             let _ = shared.crossed_by.set(how.stream);
             shared.crossed.cancel();
@@ -737,6 +760,7 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
                 stderr,
                 exit_code: status.code(),
                 signal,
+                output_cut: shared.as_ref().is_some_and(|shared| shared.is_crossed()),
             })
         }
         Err(reason) => {
@@ -1034,7 +1058,7 @@ mod tests {
     async fn a_combined_limit_counts_both_streams_and_keeps_what_fits() {
         // Exactly the limit is not over it, and the output is whole.
         let mut within = supervised("/bin/sh", &["-c", "printf 1234; printf 5678 >&2"]);
-        within.combined_limit = Some(8);
+        within.combined_limit = Some(CombinedLimit::Stop(8));
         let seen = collecting(&mut within);
         let output = supervise(within).await.unwrap();
         assert_eq!(
@@ -1048,7 +1072,7 @@ mod tests {
             "/bin/sh",
             &["-c", "printf 12345; sleep 0.3; printf 67890 >&2; sleep 30"],
         );
-        over.combined_limit = Some(8);
+        over.combined_limit = Some(CombinedLimit::Stop(8));
         let seen = collecting(&mut over);
         assert_eq!(
             supervise(over).await.unwrap_err(),
@@ -1058,7 +1082,7 @@ mod tests {
 
         // A program that crosses the limit and exits at once is reported like one that was stopped.
         let mut brief = supervised("/bin/sh", &["-c", "printf 123456789; exit 3"]);
-        brief.combined_limit = Some(8);
+        brief.combined_limit = Some(CombinedLimit::Stop(8));
         let seen = collecting(&mut brief);
         assert_eq!(
             supervise(brief).await.unwrap_err(),
@@ -1070,7 +1094,7 @@ mod tests {
         // was kept, once the stream has been read to its end.
         for (drop_incomplete_text, kept) in [(false, "ab\u{fffd}"), (true, "ab")] {
             let mut cut = supervised("/bin/sh", &["-c", "printf 'ab\\303\\251c'"]);
-            cut.combined_limit = Some(3);
+            cut.combined_limit = Some(CombinedLimit::Stop(3));
             cut.read_while_stopping = true;
             cut.drop_incomplete_text = drop_incomplete_text;
             let seen = collecting(&mut cut);
@@ -1081,13 +1105,31 @@ mod tests {
             assert_eq!(*seen.lock().unwrap(), kept);
         }
 
+        // Beyond a limit that discards, the program goes on and ends as it wants to.
+        let mut working = supervised(
+            "/bin/sh",
+            &[
+                "-c",
+                "printf 12345; head -c 300000 /dev/zero; sleep 0.2; printf x >&2; exit 3",
+            ],
+        );
+        working.combined_limit = Some(CombinedLimit::Discard(4));
+        let seen = collecting(&mut working);
+        let output = supervise(working).await.unwrap();
+        assert_eq!((output.exit_code, output.output_cut), (Some(3), true));
+        assert_eq!((output.stdout.as_slice(), output.stderr.len()), (&b"1234"[..], 0));
+        assert_eq!(*seen.lock().unwrap(), "1234");
+        let mut quiet = supervised("/bin/sh", &["-c", "printf 1234"]);
+        quiet.combined_limit = Some(CombinedLimit::Discard(4));
+        assert!(!supervise(quiet).await.unwrap().output_cut);
+
         // Discarded output is not counted, and the limit of one stream still holds on its own.
         let mut discarded = supervised("/bin/sh", &["-c", "printf 123456789; printf err >&2"]);
-        discarded.combined_limit = Some(8);
+        discarded.combined_limit = Some(CombinedLimit::Stop(8));
         discarded.discard_stdout = true;
         assert_eq!(supervise(discarded).await.unwrap().stderr, b"err");
         let mut narrow = supervised("/bin/sh", &["-c", "printf 12345; sleep 30"]);
-        narrow.combined_limit = Some(8);
+        narrow.combined_limit = Some(CombinedLimit::Stop(8));
         narrow.stdout_limit = 4;
         let seen = collecting(&mut narrow);
         assert_eq!(
@@ -1122,7 +1164,7 @@ mod tests {
             ],
         );
         noisy.read_while_stopping = true;
-        noisy.combined_limit = Some(10);
+        noisy.combined_limit = Some(CombinedLimit::Stop(10));
         let seen = cancelled_when_ready(&mut noisy);
         assert_eq!(supervise(noisy).await.unwrap_err(), Stopped::Cancelled);
         assert_eq!(*seen.lock().unwrap(), "ready\n1234");
