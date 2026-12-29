@@ -14,6 +14,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
+use std::time::SystemTime;
 
 use futures::future::try_join_all;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::history_operation::{
-    keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits, HIDDEN_LISTING_LIMIT,
+    keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits, HIDDEN_LISTING_LIMIT,
 };
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, dismiss_rebase_backup, is_utc_datetime, read_rebase_backups,
@@ -1119,11 +1120,16 @@ async fn leave_operation(
     } else {
         git_args![pending_operation.as_str(), format!("--{}", action.as_str())]
     };
-    // Leaving a rebase resets hard, which also replaces edits the user was never shown.
-    let kept = if pending_operation == Pending::Rebase && action != Action::Continue {
-        keep_hidden_edits(runner, context.cwd, context.git_dir).await?
-    } else {
-        KeptEdits::default()
+    let kept = match pending_operation {
+        _ if action == Action::Continue => KeptEdits::default(),
+        // Leaving a rebase resets hard, which also replaces edits the user was never shown.
+        Pending::Rebase => keep_hidden_edits(runner, context.cwd, context.git_dir).await?,
+        // Leaving the others resets every conflicted file, also one that Git had left alone with an
+        // edit from before because the other side only deleted it.
+        _ => {
+            let stopped = stopped_at(context.git_dir, pending_operation).await;
+            keep_edits_from_before(runner, context.cwd, context.git_dir, stopped).await?
+        }
     };
     // These commands reuse the message Git prepared. An editor would wait for input nobody can give.
     let result = runner
@@ -1156,6 +1162,23 @@ async fn leave_operation(
         Some(left) => Err(Error::operation_failed(left)),
         None => settled,
     }
+}
+
+/// When Git stopped a merge, pick or revert: it writes this file once, as its last step. `None` when
+/// there is no such file, between two picks of a series for example.
+async fn stopped_at(git_dir: &Path, operation: RepositoryCommitPendingOperation) -> Option<SystemTime> {
+    use RepositoryCommitPendingOperation as Pending;
+    let state = match operation {
+        Pending::Merge => "MERGE_HEAD",
+        Pending::Squash => "SQUASH_MSG",
+        Pending::CherryPick => "CHERRY_PICK_HEAD",
+        Pending::Revert => "REVERT_HEAD",
+        Pending::Rebase | Pending::Stash => return None,
+    };
+    tokio::fs::symlink_metadata(git_dir.join(state))
+        .await
+        .and_then(|details| details.modified())
+        .ok()
 }
 
 /// Refuses to go on with a rebase that would move a dependent branch (`--update-refs`) which has

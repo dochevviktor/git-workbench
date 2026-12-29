@@ -15,7 +15,7 @@ use crate::repositories::staging::shown_path;
 
 mod kept;
 
-pub(in crate::repositories) use kept::{keep_hidden_edits, KeptEdits};
+pub(in crate::repositories) use kept::{keep_edits_from_before, keep_hidden_edits, KeptEdits};
 
 /// The listing in which the marked files are found has a line for every tracked file.
 pub(in crate::repositories) const HIDDEN_LISTING_LIMIT: usize = 64 * 1024 * 1024;
@@ -122,7 +122,7 @@ async fn edited_files(runner: &dyn GitRun, cwd: &Path, options: RunOptions) -> R
     let present = tokio::task::spawn_blocking(move || present_files(&root, marked))
         .await
         .map_err(|_| Error::internal("The marked files could not be inspected."))??;
-    let differs = differ_from_index(runner, &present, options).await?;
+    let differs = differ_from_index(runner, &present, 0, options).await?;
     Ok(present
         .into_iter()
         .zip(differs)
@@ -131,15 +131,21 @@ async fn edited_files(runner: &dyn GitRun, cwd: &Path, options: RunOptions) -> R
         .collect())
 }
 
-/// Whether the content of each file is another one than that of its index entry. `None` when the
-/// index has no such entry: the file is not tracked, is in conflict, or is a submodule.
-async fn differ_from_index(runner: &dyn GitRun, present: &[Marked], options: RunOptions) -> Result<Vec<Option<bool>>> {
+/// Whether the content of each file is another one than that of its index entry at `stage`, which
+/// is 0 unless the file is in conflict. `None` when the index has no such entry: the file is not
+/// tracked, is or is not in conflict, or is a submodule.
+async fn differ_from_index(
+    runner: &dyn GitRun,
+    present: &[Marked],
+    stage: u8,
+    options: RunOptions,
+) -> Result<Vec<Option<bool>>> {
     if present.is_empty() {
         return Ok(Vec::new());
     }
     let mut names = Vec::new();
     for file in present {
-        names.push(b':');
+        names.extend([b':', b'0' + stage, b':']);
         names.extend_from_slice(&file.path);
         names.push(0);
     }
@@ -212,6 +218,7 @@ async fn lines(runner: &dyn GitRun, args: Vec<String>, options: RunOptions, coun
     }
 }
 
+/// The files that exist, with what they are.
 fn present_files(root: &Path, marked: Vec<(Vec<u8>, bool)>) -> Result<Vec<Marked>> {
     let mut present = Vec::new();
     for (path, skip_worktree) in marked {

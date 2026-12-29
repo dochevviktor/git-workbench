@@ -7,7 +7,13 @@
 //! directory first, and what Git replaced is put back afterwards.
 //!
 //! A file marked skip-worktree needs none of this: Git leaves it alone, or refuses.
+//!
+//! Aborting a merge, pick or revert has the same effect on one more kind of file. When the other
+//! side deleted a file, Git leaves it in the working tree as it is, with an edit made before, and
+//! records the conflict beside it. Any mark of the file is lost then. The abort replaces the file
+//! with the committed version.
 
+use std::collections::HashSet;
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,6 +22,7 @@ use std::time::SystemTime;
 use super::{differ_from_index, edited_files, native, present_files, shown_names, Kind, Marked, HIDDEN_LISTING_LIMIT};
 use crate::error::{Error, GitError, Result};
 use crate::git::{CommandResult, GitRun, RunOptions};
+use crate::git_args;
 
 const TIMEOUT_MS: u64 = 60_000;
 
@@ -49,22 +56,83 @@ pub(in crate::repositories) async fn keep_hidden_edits(
             shown_names(replaced.iter().map(String::as_str))
         )));
     }
+    keep(cwd, git_dir, edits, Reason::Ignored).await
+}
+
+/// Keeps the edits that Git found in the files of a merge, pick or revert when it stopped there
+/// because the other side deleted them. `stopped` is when it stopped, if that is known: a file
+/// that was written later holds what the user did about the conflict, which leaving the operation
+/// is meant to discard.
+///
+/// Fails like [`keep_hidden_edits`].
+pub(in crate::repositories) async fn keep_edits_from_before(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    git_dir: &Path,
+    stopped: Option<SystemTime>,
+) -> Result<KeptEdits> {
+    let mut edits = left_in_conflict(runner, cwd).await.map_err(|_| {
+        Error::operation_failed("The conflicted files could not be checked for older edits, so nothing was done.")
+    })?;
+    if let Some(stopped) = stopped {
+        edits.retain(|edit| {
+            std::fs::symlink_metadata(cwd.join(native(&edit.path)))
+                .and_then(|details| details.modified())
+                .map_or(true, |modified| modified <= stopped)
+        });
+    }
+    keep(cwd, git_dir, edits, Reason::FromBefore).await
+}
+
+/// The conflicted files that only this side has, and whose content is not the one of this side.
+async fn left_in_conflict(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<Marked>> {
+    let listing = runner
+        .run(&git_args!["ls-files", "--unmerged", "-z"], options(cwd))
+        .await?;
+    let (mut ours, mut theirs) = (Vec::new(), HashSet::new());
+    for record in listing.stdout.split(|byte| *byte == 0) {
+        // `<mode> <object> <stage>` and the path, separated by a tab.
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let path = record[tab + 1..].to_vec();
+        match record[..tab].last() {
+            Some(b'2') => ours.push((path, false)),
+            Some(b'3') => {
+                theirs.insert(path);
+            }
+            _ => {}
+        }
+    }
+    ours.retain(|(path, _)| !theirs.contains(path));
+    if ours.is_empty() {
+        return Ok(Vec::new());
+    }
+    let root = cwd.to_owned();
+    let present = tokio::task::spawn_blocking(move || present_files(&root, ours))
+        .await
+        .map_err(io::Error::other)??;
+    let differs = differ_from_index(runner, &present, 2, options(cwd)).await?;
+    Ok(present
+        .into_iter()
+        .zip(differs)
+        .filter(|(file, differs)| *differs == Some(true) && file.kind != Kind::Other)
+        .map(|(file, _)| file)
+        .collect())
+}
+
+async fn keep(cwd: &Path, git_dir: &Path, edits: Vec<Marked>, reason: Reason) -> Result<KeptEdits> {
     let mut kept = KeptEdits {
         root: cwd.to_owned(),
         folder: git_dir.join(format!("{FOLDER}{}", uuid::Uuid::new_v4())),
         files: Vec::new(),
+        reason,
     };
     if edits.is_empty() {
         return Ok(kept);
     }
-    let names = shown_names(
-        edits
-            .iter()
-            .map(Marked::name)
-            .collect::<Vec<_>>()
-            .iter()
-            .map(String::as_str),
-    );
+    let names: Vec<String> = edits.iter().map(Marked::name).collect();
+    let names = shown_names(names.iter().map(String::as_str));
     tokio::task::spawn_blocking(move || match kept.keep(edits) {
         Ok(()) => Ok(kept),
         Err(error) => {
@@ -76,10 +144,16 @@ pub(in crate::repositories) async fn keep_hidden_edits(
     .ok()
     .and_then(io::Result::ok)
     .ok_or_else(|| {
-        Error::operation_failed(format!(
-            "Git is set to ignore changes to {names} and could overwrite them. They could not be kept safe, so nothing \
-             was done."
-        ))
+        Error::operation_failed(match reason {
+            Reason::Ignored => format!(
+                "Git is set to ignore changes to {names} and could overwrite them. They could not be kept safe, so \
+                 nothing was done."
+            ),
+            Reason::FromBefore => format!(
+                "{names} had edits before the operation started, and Git would overwrite them. They could not be kept \
+                 safe, so nothing was done."
+            ),
+        })
     })
 }
 
@@ -96,6 +170,17 @@ pub(in crate::repositories) struct KeptEdits {
     root: PathBuf,
     folder: PathBuf,
     files: Vec<Kept>,
+    reason: Reason,
+}
+
+/// Why the user may not know that the files had edits.
+#[derive(Clone, Copy, Default)]
+enum Reason {
+    /// Git was told to ignore them.
+    #[default]
+    Ignored,
+    /// They were made before the operation, which stopped at the file for another reason.
+    FromBefore,
 }
 
 struct Kept {
@@ -109,6 +194,7 @@ struct Kept {
 pub(in crate::repositories) struct PutBack {
     /// The files Git had replaced, by name. They hold the user's edits again.
     restored: Vec<String>,
+    reason: Reason,
     /// What the user must know about files that could not be put back.
     pub left: Option<String>,
 }
@@ -118,10 +204,15 @@ impl PutBack {
     /// sees no change.
     pub fn explanation(&self) -> Option<String> {
         let restored = (!self.restored.is_empty()).then(|| {
-            format!(
-                "Git is set to ignore changes to {}. The edits there were put back.",
-                shown_names(self.restored.iter().map(String::as_str))
-            )
+            let names = shown_names(self.restored.iter().map(String::as_str));
+            match self.reason {
+                Reason::Ignored => {
+                    format!("Git is set to ignore changes to {names}. The edits there were put back.")
+                }
+                Reason::FromBefore => {
+                    format!("The edits in {names} from before the operation were put back.")
+                }
+            }
         });
         let lines: Vec<String> = restored.into_iter().chain(self.left.clone()).collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -172,10 +263,16 @@ impl KeptEdits {
         if self.files.is_empty() {
             return PutBack::default();
         }
-        let Self { root, folder, files } = self;
+        let Self {
+            root,
+            folder,
+            files,
+            reason,
+        } = self;
         let failed = |folder: &Path| PutBack {
             restored: Vec::new(),
-            left: Some(left_in(folder, "Edits")),
+            reason,
+            left: Some(left_in(folder, "Edits", reason)),
         };
         // What is where, before anything is changed.
         let inspected = {
@@ -232,15 +329,20 @@ impl KeptEdits {
             left_in(
                 &folder,
                 &format!("The edits in {}", shown_names(left.iter().map(String::as_str))),
+                reason,
             )
         });
-        PutBack { restored, left }
+        PutBack { restored, reason, left }
     }
 }
 
-fn left_in(folder: &Path, what: &str) -> String {
+fn left_in(folder: &Path, what: &str, reason: Reason) -> String {
+    let which = match reason {
+        Reason::Ignored => "which Git is set to ignore",
+        Reason::FromBefore => "made before the operation",
+    };
     format!(
-        "{what}, which Git is set to ignore, could not be put back. They are kept in '{}'.",
+        "{what}, {which}, could not be put back. They are kept in '{}'.",
         folder.display()
     )
 }
@@ -261,7 +363,7 @@ async fn is_stored_content(runner: &dyn GitRun, root: &Path, changed: Vec<(Vec<u
     let Ok(Ok(present)) = tokio::task::spawn_blocking(move || present_files(&folder, changed)).await else {
         return Vec::new();
     };
-    let differs = differ_from_index(runner, &present, options(root))
+    let differs = differ_from_index(runner, &present, 0, options(root))
         .await
         .unwrap_or_default();
     present

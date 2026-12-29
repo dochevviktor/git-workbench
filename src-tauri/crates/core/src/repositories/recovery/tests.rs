@@ -2843,6 +2843,87 @@ async fn the_other_ways_out_leave_ignored_edits_alone() {
     }
 }
 
+/// `main` changed `notes.txt` and `feature` removed it, so Git leaves the file of `main` in the
+/// working tree and stops. `added` on `main` can be reverted with the same result.
+async fn removed_elsewhere() -> TempRepo {
+    let repository = base().await;
+    repository.commit_file("notes.txt", "added\n", "added").await;
+    repository.git(&["tag", "added"]).await;
+    repository.git(&["checkout", "--quiet", "-b", "feature"]).await;
+    repository.git(&["rm", "--quiet", "notes.txt"]).await;
+    repository.commit_file("base.txt", "feature\n", "feature").await;
+    repository.git(&["checkout", "--quiet", "main"]).await;
+    repository.commit_file("notes.txt", "changed\n", "changed").await;
+    repository
+}
+
+#[tokio::test]
+async fn leaving_an_operation_keeps_an_edit_in_a_file_the_other_side_deleted() {
+    // Git replaces a file marked skip-worktree already when it stops.
+    for mark in [None, Some("--assume-unchanged")] {
+        for (command, action) in [
+            (&["merge", "feature"][..], Action::Abort),
+            (&["merge", "--squash", "feature"], Action::Abort),
+            (&["cherry-pick", "feature"], Action::Abort),
+            (&["cherry-pick", "feature"], Action::Skip),
+            (&["revert", "--no-edit", "added"], Action::Abort),
+        ] {
+            let repository = removed_elsewhere().await;
+            repository.write("notes.txt", "mine\n");
+            if let Some(mark) = mark {
+                repository.git(&["update-index", mark, "notes.txt"]).await;
+            }
+            stops(&repository, command).await;
+            let bench = Bench::new(&repository);
+            assert_eq!(bench.state().await.conflicted_count, 1, "{command:?}");
+            bench.act(action, None).await.unwrap();
+            assert_eq!(bench.state().await.pending_operation, None);
+            assert_eq!(repository.read("notes.txt"), "mine\n", "{mark:?} {command:?}");
+            // Git dropped the mark with the conflict, so the edit is no longer hidden either.
+            assert_eq!(status(&repository).await.trim(), "M notes.txt");
+            assert_eq!(repository.git(&["diff", "--cached", "--name-only"]).await, "");
+        }
+    }
+}
+
+/// What was done about the conflict is what leaving the operation is for.
+#[tokio::test]
+async fn aborting_discards_what_was_written_after_the_merge_stopped() {
+    let repository = removed_elsewhere().await;
+    stops(&repository, &["merge", "feature"]).await;
+    repository.write("notes.txt", "half a resolution\n");
+    let later = SystemTime::now() + std::time::Duration::from_secs(2);
+    let file = std::fs::File::options()
+        .append(true)
+        .open(repository.path.join("notes.txt"))
+        .unwrap();
+    file.set_modified(later).unwrap();
+    Bench::new(&repository).act(Action::Abort, None).await.unwrap();
+    assert_eq!(repository.read("notes.txt"), "changed\n");
+    assert_eq!(status(&repository).await, "");
+}
+
+#[tokio::test]
+async fn an_abort_does_not_start_when_older_edits_cannot_be_checked() {
+    let repository = removed_elsewhere().await;
+    repository.write("notes.txt", "mine\n");
+    stops(&repository, &["merge", "feature"]).await;
+    let mut observed = Observed::new(&repository);
+    observed.fail_before = Some("ls-files --unmerged");
+    assert_failure(
+        Bench::with_runner(&repository, &observed)
+            .act(Action::Abort, None)
+            .await,
+        ErrorCode::OperationFailed,
+        "The conflicted files could not be checked for older edits, so nothing was done.",
+    );
+    assert_eq!(
+        Bench::new(&repository).state().await.pending_operation,
+        Some(Pending::Merge)
+    );
+    assert_eq!(repository.read("notes.txt"), "mine\n");
+}
+
 #[tokio::test]
 async fn does_not_apply_a_copy_over_an_ignored_edit() {
     for (mark, clear) in [
