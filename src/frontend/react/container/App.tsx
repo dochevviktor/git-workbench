@@ -3332,6 +3332,7 @@ function Workbench({
               branches={referenceContext?.branches ?? []}
               remotes={remotes}
               worktrees={worktreesReady ? worktreeContext.worktrees : []}
+              worktreesIncomplete={worktreesReady && worktreeContext.incomplete === true}
               submodules={submoduleContext?.submodules ?? []}
               referencesLoading={history.loading}
               referencesIncomplete={history.referencesIncomplete}

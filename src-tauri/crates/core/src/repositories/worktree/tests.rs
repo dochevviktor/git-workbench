@@ -1350,7 +1350,20 @@ async fn the_checks_see_worktrees_beyond_the_listed_ones() {
     }
     let context = f.context().await;
     assert_eq!(context.worktrees.len(), WORKTREE_LIMIT);
+    assert!(context.incomplete);
     assert!(!context.worktrees.iter().any(|item| item.path == text(&last)));
+    // Opened in a tab, it is in the list, in the place of another.
+    let input = WorktreeContextInput {
+        cwd: last.clone(),
+        current_worktree_path: Some(last.clone()),
+        ..f.input()
+    };
+    let opened = read_worktree_context(&*f.repository.runner, &input).await.unwrap();
+    assert_eq!(opened.worktrees.len(), WORKTREE_LIMIT);
+    let current: Vec<_> = opened.worktrees.iter().filter(|item| item.is_current).collect();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].path, text(&last));
+    assert!(opened.worktrees[0].is_main);
     assert!(f.listed().await.contains("zz-last"));
     let state = f.state().await;
 

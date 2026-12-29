@@ -1316,6 +1316,8 @@ export const repositoryWorktreeSchema = z.strictObject({
 export const repositoryWorktreeContextSchema = z.strictObject({
   repositoryId: repositoryIdSchema,
   worktrees: z.array(repositoryWorktreeSchema).max(1_000),
+  /** Set when the repository has more worktrees than are listed. The current one always is. */
+  incomplete: z.boolean().optional(),
   snapshot: repositoryDiffSnapshotSchema,
 });
 

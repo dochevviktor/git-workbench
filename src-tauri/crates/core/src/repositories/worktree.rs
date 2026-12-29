@@ -134,6 +134,9 @@ impl RepositoryWorktreeChanges {
 pub struct RepositoryWorktreeContext {
     pub repository_id: String,
     pub worktrees: Vec<RepositoryWorktree>,
+    /// Whether the repository has more worktrees than are listed. The current one always is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
     /// Compare-and-swap token over the registrations and the local files of every worktree.
     pub snapshot: String,
 }
@@ -500,7 +503,17 @@ async fn read_layout(runner: &dyn GitRun, input: &WorktreeContextInput) -> Resul
         Some(path) => Some(canonical_or_original(path).await),
         None => None,
     };
-    let raw = parse_worktree_list(&listing);
+    let mut raw = parse_worktree_list(&listing);
+    let incomplete = raw.len() > WORKTREE_LIMIT;
+    if let Some(current) = &current_path {
+        for index in WORKTREE_LIMIT..raw.len() {
+            if canonical_or_original(&native_path(&raw[index].path)).await == *current {
+                let current = raw.remove(index);
+                raw.insert(WORKTREE_LIMIT - 1, current);
+                break;
+            }
+        }
+    }
     let registrations = register(&input.common_dir, &raw);
     let mut worktrees = Vec::new();
     let mut inspections = Vec::new();
@@ -550,6 +563,7 @@ async fn read_layout(runner: &dyn GitRun, input: &WorktreeContextInput) -> Resul
     let context = RepositoryWorktreeContext {
         repository_id: input.repository_id.clone(),
         worktrees,
+        incomplete,
         snapshot,
     };
     if !context_within_contract(&context) {
