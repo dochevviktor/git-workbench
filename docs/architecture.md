@@ -3,9 +3,10 @@
 ## Tauri shell and Rust backend (2026-12-29)
 
 The application is a Tauri 2 shell with a Rust backend. The React renderer, the zod contract in
-`src/common/ipc/` and every channel name are unchanged. The sections below this one were written
+`src/common/ipc/` and every channel name are unchanged. The dated feature notes below were written
 for the Electron implementation: where they say "main" read the Rust backend, and where they say
-"preload" read the renderer bridge. The Electron code in `src/backend/` is a frozen reference until
+"preload" read the renderer bridge. The sections on boundaries, build, contract, windows and
+security describe the Tauri application. The Electron code in `src/backend/` is a frozen reference until
 the remaining end-to-end tests are ported. State, evidence and remaining work are in the
 [migration record](reviews/tauri-migration.md); defects taken over from the original backend are
 in the [defect list](reviews/tauri-migration-defects.md).
@@ -669,19 +670,22 @@ The [F31 handoff](reviews/f31-quick-launch.md) records enumeration bounds and in
 ```mermaid
 flowchart LR
     UI["React renderer"] --> API["window.desktop: explicit capabilities"]
-    API --> Bridge["Sandboxed preload"]
-    Bridge --> IPC["Validated main-process handlers"]
-    IPC --> Window["Window and application services"]
-    IPC -. "future phases" .-> Git["Git process runner and repository services"]
-    Shared["Shared TypeScript schemas and DTOs"] --> UI
+    API --> Bridge["Renderer bridge: contract checks, deadlines"]
+    Bridge --> IPC["ipc command: window and document check"]
+    IPC --> Router["Router: typed, validated requests"]
+    Router --> Shell["Shell: windows, dialogs, clipboard"]
+    Router --> Backend["Core crate: sessions, trust, queues, operations"]
+    Backend --> Git["Git process runner and repository services"]
+    Shared["Shared TypeScript schemas"] --> UI
     Shared --> Bridge
-    Shared --> IPC
+    Shared -. "recorded samples" .-> Router
 ```
 
-The renderer owns presentation and transient view state. The preload adapts a narrow API to Electron
-IPC. Main owns privileges, resource lifetime, and future Git orchestration. Shared code contains
-serializable data and schemas; it cannot import Electron, Node, or frontend state libraries.
-DTOs cross IPC, not class instances with methods, Redux actions, errors, or native event objects.
+The renderer owns presentation and transient view state. The bridge adapts a narrow API to the one
+Tauri command and is the only renderer code that imports `@tauri-apps/api`. The Rust side owns
+privileges, resource lifetime and Git orchestration. Shared code contains serializable data and
+schemas; it cannot import Tauri, Node, or frontend state libraries. DTOs cross IPC, not class
+instances with methods, errors, or native event objects.
 
 The initial UI uses React state. The starter's Redux store contained only a context-menu demo. The
 initial F03 slice keeps tab, active-repository, and status-refresh state in the repository hook while
@@ -691,30 +695,28 @@ invalidation lifecycles are understood.
 
 ## Build and dependency decisions
 
-One `electron.vite.config.ts` builds main, preload, and renderer. It replaces the three Webpack
-configurations and custom Electron launcher. See the [electron-vite guide](https://electron-vite.org/guide/).
+`vite.config.ts` builds the renderer into `out/tauri`. Its content security policy comes from
+`src-tauri/tauri.conf.json`, the same place Tauri reads the one it sends, so the two cannot differ.
+Cargo builds the shell and the core crate; `Cargo.lock` and `package-lock.json` pin every version.
+The supported development runtime is Node 24 LTS for the renderer, the scripts and their tests, and
+stable Rust for the rest.
 
-Main and preload are explicit CommonJS `.cjs` bundles; the renderer uses browser ESM. The package uses
-ESM for tooling. Preload dependencies are fully bundled so the sandbox only needs Electron's supported
-runtime APIs. This follows [electron-vite's dependency guidance](https://electron-vite.org/guide/dependency-handling).
-Do not introduce a dynamic preload chunk or a runtime require of an application dependency.
+`scripts/package-tauri.ts` runs Tauri's bundler. Installer names include version, platform and
+architecture. A release holds the deb, the rpm, the Arch recipe and its files, the NSIS installer
+and the universal DMG; a manual run may leave out the last two and release for Linux alone. Release
+assembly uses an explicit artifact list, not a wildcard over prior local builds. Every package
+carries the license and the license texts of the bundled npm packages and Rust crates.
 
-Compatibility was checked against npm metadata on 2026-09-16: electron-vite 5 accepts Vite 7, so this
-project uses Vite 7 rather than upgrading independently to Vite 8. The React plugin is on its compatible
-5.x line. TypeScript is on 6.0 because the selected typescript-eslint version declares support below
-6.1. Electron is on 44.x, React on 19.x, and the supported development runtime is Node 24 LTS.
-The exact reproducible versions live in `package-lock.json`; recheck peers before future upgrades.
-
-Installer names include version, platform and architecture. CI builds NSIS x64, AppImage x64 and a
-universal DMG; package smoke uses the packaged executable with the same platform-specific launch
-options as development smoke. Electron/Chromium licenses are also copied to the platform's resources
-directory, giving the package-boundary test a consistent attribution location. The generated Arch
-recipe installs the exact bundled runtime with a root-owned SUID helper and no sandbox-disabling
-arguments. Release assembly uses an explicit artifact list, not a wildcard over prior local builds.
+The deb and the rpm use the system's WebKitGTK and depend on `bubblewrap` and `xdg-dbus-proxy`, which
+its sandbox starts. The deb adds an AppArmor profile, because Ubuntu lets only programs with a profile
+create user namespaces. Packages are built on Ubuntu 24.04, the oldest system they support. The
+Windows installer brings MinGit, pinned by checksum in `scripts/mingit.ts`; the application uses it
+only when it finds no other Git. macOS needs 14.5, the first version whose web view knows the
+`light-dark()` colors of the stylesheet.
 
 Three type checks protect distinct environments: shared code has no Node/browser globals; renderer
-code has browser types; backend/tooling has Node and Electron types. ESLint additionally blocks Node,
-Electron, and backend imports from the shared and renderer directories.
+code has browser types; tooling and tests have Node types. ESLint additionally blocks Node, Tauri and
+backend imports from the shared layer, and all but the bridge from importing Tauri in the renderer.
 
 ## IPC contract
 
@@ -728,14 +730,14 @@ or general asset protocol are required. Limits, alpha/pixel policy, and unsuppor
 specified in the [F27 handoff](reviews/f27-image-diffs.md). The diff hook compares target identity and
 image payloads when reusing results, preventing two empty-text binary revisions from sharing a view.
 
-| Concern                   | Location                                      | Rule                                                               |
-| ------------------------- | --------------------------------------------- | ------------------------------------------------------------------ |
-| Request names and schemas | `src/common/ipc/contracts.ts`                 | Stable names such as `app:get-info`; separate input/output schemas |
-| Result envelope           | `src/common/ipc/result.ts`                    | `{ ok, value }` or `{ ok, error: { code, message } }`              |
-| Renderer capabilities     | `src/common/ipc/api.ts`                       | Named methods; no arbitrary channel or process access              |
-| Preload implementation    | `src/backend/preload/create-desktop-api.ts`   | Validate responses/events, strip native events, bound wait time    |
-| Main execution boundary   | `src/backend/electron/ipc/execute-request.ts` | Authorize first, validate input, run service, validate output      |
-| Registration and routing  | `src/backend/electron/ipc/register.ts`        | Register once; route to the exact owning window                    |
+| Concern                   | Location                                          | Rule                                                               |
+| ------------------------- | ------------------------------------------------- | ------------------------------------------------------------------ |
+| Request names and schemas | `src/common/ipc/contracts.ts`                     | Stable names such as `app:get-info`; separate input/output schemas |
+| Result envelope           | `src/common/ipc/result.ts`                        | `{ ok, value }` or `{ ok, error: { code, message } }`              |
+| Renderer capabilities     | `src/common/ipc/api.ts`                           | Named methods; no arbitrary channel or process access              |
+| Bridge                    | `src/frontend/react/bridge/create-desktop-api.ts` | Validate requests, responses and events; bound the wait time       |
+| Command and sender check  | `src-tauri/src/ipc.rs`, `security.rs`             | One command; a registered window showing its own document          |
+| Routing and validation    | `src-tauri/crates/core/src/ipc/`                  | Register once; authorize, parse, validate, run, wrap               |
 
 The actual API is `desktop.app.getInfo()`, `desktop.window.getState()`,
 `desktop.window.command({ action })`, and `desktop.window.onStateChanged(listener)`. The F01 slice adds
@@ -855,12 +857,11 @@ the exact upstream ref, remote, and remote branch; Push uses those mappings and 
 The runner normalizes inherited pathspec flags and applies literal-path handling only to file-oriented
 commands, avoiding interference with pathspecs Git constructs inside stash operations.
 
-Requests return typed result envelopes because errors crossing Electron/contextBridge lose useful
-structure. Expected failures have stable codes; backend exceptions become a generic internal error.
+Requests return typed result envelopes, so that an expected failure keeps its code and message. Expected failures have stable codes; backend exceptions become a generic internal error.
 The UI may call `unwrapResult` locally. The backend currently logs internal exceptions for development;
 introduce structured, redacted logging before adding repository paths, credentials, and subprocess output.
 
-The preload's 15-second deadline bounds short control requests. **A timeout does not cancel backend
+The bridge's 15-second deadline bounds short control requests. **A timeout does not cancel backend
 work and must never trigger automatic retries of mutations.** Git work in P01 gets job IDs, progress
 events, explicit cancellation, and queryable completion state. Do not hold a clone/rebase inside this
 short request deadline or assume that an IPC disconnection rolls back Git.
@@ -869,34 +870,33 @@ Subscriptions retain the exact registered callback and return idempotent cleanup
 subscribes in an effect and handles React Strict Mode and reloads. An initial state reply cannot overwrite
 a newer event. Future repository snapshots need explicit generation IDs to reject stale responses.
 
-Each registered window is paired with its expected document URL. Requests must originate from that
-window's current top frame and exact URL (a fragment is permitted). Another frame, a navigated document,
-or an unregistered window is rejected. Closing a window releases its registration and event listeners.
-The registry supports multiple windows; the current shell creates one and restores it on a second launch.
+Each registered window is paired with its expected document URL. Requests must come from that window
+while it shows exactly this URL (a fragment is permitted). A navigated document or an unregistered
+window is rejected, and events are delivered only under the same condition. Closing a window releases its
+registration and event listeners. A workspace has one main window and any number of inspector windows;
+a second launch goes to the running instance.
 
 To add a capability:
 
 1. Add a serializable schema and a named request/event contract in the shared layer.
-2. Add the domain method to `DesktopApi` and implement its fixed preload call.
-3. Register a main handler and delegate substantive work to a service.
-4. Add validation, failure, sender, and lifecycle tests where the behavior changes.
+2. Add the domain method to `DesktopApi` and implement its fixed call in the bridge.
+3. Add the Rust request and result types with their validation, register the handler in the owning
+   backend slice, and delegate substantive work to a service.
+4. Add validation, failure and lifecycle tests, and run the contract check on the recorded samples.
 5. Connect the UI with cleanup, loading/error handling, and explicit mutation intent.
 
 ## Window chrome, menus, and context menus
 
-Linux and Windows windows are frameless; the renderer draws the title bar, its File/View/Repository/
-Window/Help menu bar, and minimize/maximize/close buttons. The title bar is an app-region drag area and
-its interactive children opt out, so native moving, resize borders, and platform double-click handling
-remain with Electron and the window manager. On Linux, Electron draws the shadow and resize margin around
-the window, or a solid 4px frame where the window manager cannot show client-drawn shadows. Window
-managers must handle the move, resize, minimize, and maximize requests; xwayland-satellite does not.
-Because Electron chooses Wayland only from `XDG_SESSION_TYPE`, before the main process runs,
-`electron.vite.config.ts` sets it for development launches that can reach a Wayland display. macOS uses
-`hiddenInset` traffic lights and keeps a small native application menu, because the global menu bar and
-standard editing key equivalents depend on it; that menu omits roles that would close the window for tab
-shortcuts.
+Linux and Windows main windows have no native frame; the renderer draws the title bar, its File/View/
+Repository/Window/Help menu bar, and minimize/maximize/close buttons. `window-drag.ts` makes the title
+bar a drag region: a press on the bar itself hands the pointer to the window manager, a double click
+maximizes or restores, and the controls in the bar are left out. The window keeps its shadow and with it
+the resize border that the toolkit or the system provides. Inspector windows keep the native frame.
+macOS uses an overlaid title bar with its own traffic-light buttons and keeps a small native application
+menu, because the global menu bar and standard editing key equivalents depend on it; that menu omits
+roles that would close the window for tab shortcuts.
 
-There is no native application menu on Linux or Windows, and main no longer builds a native context
+There is no native application menu on Linux or Windows, and the shell builds no native context
 menu. Renderer keyboard handling owns application shortcuts (tabs, open, refresh, zoom, full screen,
 quit, and development tools), with Alt mnemonics for the menu bar. One `MenuPopup` component renders
 title-bar menus, toolbar dropdowns, and context menus: it clamps to the viewport, supports submenus,
@@ -941,25 +941,28 @@ the measured audit cases without claiming the outstanding large-repository perfo
 
 ## Desktop security and lifecycle
 
-Windows enable context isolation and sandboxing, disable Node integration and webviews, deny new windows
-and permissions, and block navigation away from the application document. No generic `ipcRenderer`,
-`shell`, filesystem, or command execution API is exposed. These boundaries follow
-[Electron's security guidance](https://www.electronjs.org/docs/latest/tutorial/security) and
-[context-isolation guidance](https://www.electronjs.org/docs/latest/tutorial/context-isolation).
+The page has no privileges of its own. The capability file grants it the `ipc` command, listening to
+events and dragging the window, and nothing else: no plugin, no filesystem, no process, no remote origin.
+Navigation away from the application document and new windows are refused, and a link goes to the system
+browser only through a named request that builds or checks the address in the backend. On Linux the web
+processes run in WebKitGTK's bubblewrap and seccomp sandbox, which the application turns on at start-up
+and which no option turns off. See [Tauri's security model](https://v2.tauri.app/security/).
 
 Production HTML uses a CSP without inline scripts, inline styles, or remote connections. Development
 permits Vite's local WebSocket and inline refresh/style bootstrap. Remote content is never loaded into
 the privileged application window. Repository text and metadata must remain text, including SVG/HTML
 files and commit messages. New image or syntax-rendering features require a review of their rendering path.
 
-The current local bundle is loaded through `file:` with exact document authorization. P02's
+The bundle is embedded in the binary and served by Tauri's own protocol, with exact document
+authorization; the asset protocol, which could serve files from disk, is off. P02's
 [asset-boundary evaluation](reviews/p02-repository-sessions.md#asset-boundary-evaluation) retains bounded
-content DTOs and inert text/allowlisted raster rendering. No repository-serving protocol is needed for
-these workflows; repository files never become navigable privileged documents.
+content DTOs and inert text/allowlisted raster rendering: repository files never become navigable
+documents.
 
-The main process owns the single-instance lock, startup failures, native menus, window restoration, and
-macOS activation behavior. Closing the last window quits on Linux/Windows and leaves macOS activation
-available. Startup failure exits with an error rather than leaving a hidden broken window.
+The shell owns the single-instance lock (one per profile), startup failures, window restoration and
+macOS activation. Closing the last window quits on Linux and Windows and leaves macOS running. Quitting
+lets the backend stop or finish its work first, within a bound. Startup failure exits with an error
+rather than leaving a hidden broken window.
 
 ## Git service direction (P01 onward)
 
@@ -1089,7 +1092,10 @@ Directory and selected-code requests do not cross IPC.
 ### F29 GitHub account boundary
 
 Historical 2026-09-23 policy; the provider accounts correction at the top of this document supersedes
-credential acquisition, supported providers/destinations and OAuth availability in this section.
+credential acquisition, supported providers/destinations and OAuth availability in this section. Under
+Tauri the token blobs are sealed with AES-256-GCM under a key in the system's credential store
+(`hosting/secrets.rs`), where the text says safeStorage, and the credential helper is the application's
+own binary, not a separate entry.
 
 `desktop.hosting` exposes named account/list/selection/browser/cancel capabilities, plus default Git
 account selection and a fixed GitHub token-settings browser handoff. Preferences embeds the accounts
@@ -1182,7 +1188,7 @@ not yet been verified. Tests establish the local topology, tab/status behavior, 
 behavior, history ancestry/metadata, changed-path/tree/blob inspection, working-tree status categories,
 merge collapse, commit and amend behavior, branch/tag creation, checkout, and deletion with their
 refusals, fetch/pull/push against local bare remotes including divergence and lease refusals, ordinary
-and interactive merge/rebase and sequencer recovery against disposable histories, and the Electron bridge; later Git
+and interactive merge/rebase and sequencer recovery against disposable histories; later Git
 correctness will continue to be checked against independent CLI assertions as each workflow is added.
 Signing and the full conflict editor remain future work. The reviewed
 checkout/pull/fast-forward/push workflows, recovery controls, and PR browser handoff are verified within

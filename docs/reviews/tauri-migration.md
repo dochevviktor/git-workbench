@@ -138,7 +138,8 @@ Ordered by what blocks a release first.
       `scripts/package-deb.ts`, the `electron*` dependencies and `postinstall`, the scripts
       `dev:electron`, `build:electron` and `test:e2e`, the Node type-check project's Electron
       parts, and the unit tests of the TypeScript backend (their Rust ports are in the core crate).
-- [ ] Then rewrite the sections of `docs/architecture.md` that still describe main and preload.
+- [x] Rewrite the sections of `docs/architecture.md` that described main and preload. The dated feature
+      notes in it stay as they were written.
 
 ### Windows and macOS
 
