@@ -37,19 +37,20 @@ Decisions and their reasons are in [architecture](../architecture.md#tauri-shell
 
 ## Verification — Linux, 2026-12-29
 
-| Check                                                          | Result                                                    |
-| -------------------------------------------------------------- | --------------------------------------------------------- |
-| `cargo test --workspace` (core unit tests)                     | 2235 passed, 0 failed, 6 ignored                          |
-| core integration tests (credential helper, hosting, Git LFS)   | 11, 5 and 5 passed                                        |
-| shell unit tests, without and with the `e2e` feature           | 67 and 92 passed                                          |
-| `cargo clippy --workspace --all-targets -- -D warnings`        | clean, also with `e2e`                                    |
-| `cargo fmt --all -- --check`                                   | clean                                                     |
-| contract check                                                 | every recorded sample parses                              |
-| routing test                                                   | the backend leaves exactly the shell's 12 channels        |
-| `npm run check`                                                | 803 tests passed, 13 capability/benchmark skips           |
-| `npm run test:e2e:tauri`                                       | 19 of 19 passed (13 ported tests, 6 driver tests)         |
-| `npm run test:package` (deb and rpm, unpacked, headless start) | contents and dependencies ok, 19 of 19 start-up checks    |
-| Arch recipe (`makepkg` in a container)                         | builds, dependencies resolve; the application not started |
+| Check                                                          | Result                                                                                                                                       |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cargo test --workspace` (core unit tests)                     | 2354 passed, 0 failed, 6 ignored                                                                                                             |
+| core integration tests (credential helper, hosting, Git LFS)   | 11, 5 and 5 passed                                                                                                                           |
+| shell unit tests, without and with the `e2e` feature           | 68 and 93 passed                                                                                                                             |
+| `cargo clippy --workspace --all-targets -- -D warnings`        | clean, also with `e2e`, and for Windows and macOS                                                                                            |
+| `cargo fmt --all -- --check`                                   | clean                                                                                                                                        |
+| contract check                                                 | every recorded sample parses                                                                                                                 |
+| `npm run check`                                                | 178 tests passed, 1 capability skip                                                                                                          |
+| `npm run test:e2e` on Fedora 44 (WebKitGTK 2.54, Git 2.55)     | 126 passed, 3 opt-in benchmarks skipped                                                                                                      |
+| `npm run test:e2e` on Ubuntu 24.04 (WebKitGTK 2.52, Git 2.43)  | 123 passed, 3 skipped, before the last requests were merged                                                                                  |
+| `npm run test:rust` on Ubuntu 24.04 (Git 2.43, Git LFS 3.4.1)  | 2351 core unit tests passed, 3 failed (see Remaining work), 6 ignored; 68 shell tests passed; the integration tests did not start after that |
+| `npm run test:package` (deb and rpm, unpacked, headless start) | passed on an earlier build; not repeated since                                                                                               |
+| Arch recipe (`makepkg` in a container)                         | builds, dependencies resolve; the application not started                                                                                    |
 
 The six ignored core tests need something a routine run must not touch (the system credential
 store, for one). Git LFS tests ran against a local Git LFS (`GW_TEST_GIT_LFS_DIR`).
@@ -66,6 +67,11 @@ Porting them found five faults of the new build, all corrected: right-clicking a
 "Copy" in the menu of a file or a diff copied nothing; a damaged image showed as an empty one; copied
 patches lost their carriage returns on Linux; and lines selected in a diff that had only just appeared
 were deselected.
+
+Running the suite on Ubuntu 24.04 found two more: a refresh disabled "Merge" in a conflict for a moment and
+undid the choice of a side, and the history list took back a scroll made right after "Home". Its GTK 3.24.41
+ends an application that starts a drag while no pointer is over its window; newer versions refuse the drag.
+Only the test driver got there, with a scripted pointer.
 
 One regression was found by the first ported tests and corrected: under WebKitGTK the process that renders the
 page ran without a sandbox (`NoNewPrivs: 0`, `Seccomp: 0`), because the 4.1 API leaves it off
@@ -125,7 +131,20 @@ Ordered by what blocks a release first.
       the user namespaces the web-process sandbox needs. The deb now installs a profile that allows
       them. Tested in a virtual machine with Ubuntu 24.04.5; the web process has its sandbox. CI
       starts the installed deb with the restriction in force.
-- [ ] Run the CI workflow. `.github/workflows/ci.yml` was only parsed.
+- [ ] Make three Rust tests pass with Git 2.43, the oldest version the application supports and the one of
+      CI's Ubuntu 24.04. Until then the CI job `backend` fails there. By their output all three expect what a
+      newer Git prints, but that is not confirmed yet:
+  - `bisect::tests::the_snapshot_is_the_token_the_electron_backend_computed`: the token of a started bisect
+    was computed with Git 2.55 and differs.
+  - `integration_preview::tests::reports_unknown_when_git_cannot_simulate`: the preview of a cherry-pick of a
+    commit that does not exist says "will cause conflicts" instead of "unknown", as a merge preview does
+    with every version.
+  - `merge_rebase::tests::hooks::a_refused_fast_forward_is_rolled_back_unless_something_was_staged_before`:
+    Git says "ref updates aborted by hook" and does not name the hook. The rollback itself worked.
+- [ ] Run the three integration test files (credential helper, hosting, Git LFS) with Git 2.43 after that;
+      they did not start, because cargo stops at the first target that fails.
+- [ ] Run the CI workflow, which needs a push. The jobs `desktop` and `backend` were rehearsed in an Ubuntu
+      24.04 container, without the Rust lint; `package` and `release-assets` were not.
 - [ ] Use real services once: a GitHub, GitLab and Bitbucket account (OAuth device flow, token
       renewal, notifications) and an AI provider. Tests run real clones, fetches, pulls and pushes
       over HTTPS with the credential helper, over SSH with an agent and an encrypted key, and Git
@@ -164,11 +183,11 @@ Ordered by what blocks a release first.
 - [x] External tools: a tool runs until the user closes it, blocks nothing meanwhile, and what it saved
       decides whether a merge result is used.
 - [x] A stash is dropped, popped and renamed by its commit, not by its position in a list read earlier.
-- [ ] The requests for later in that list. Fifteen are done, six were decided against (the list says
-      why), 13 are left: a log for the backend slices, the schema checks in the core crate that still
-      count UTF-16 units where the contract counts code points, one `for-each-ref` for the reference
-      listing, and small clean-ups. Eight defects of the original around stashes are corrected too,
-      and so are two more ways to lose data; two new ones were found on the way.
+- [x] The requests for later in that list. All are done or decided against; the list says why.
+- [ ] The defects that are still in the list. None is marked as data loss, but three narrow cases can still
+      cost an edit: one saved while Git already deletes a worktree, a file written into a submodule in the
+      moment before its checkout, and an octopus merge inside `rebase --rebase-merges` with files marked
+      assume-unchanged.
 
 ### Packaging and release
 
@@ -178,6 +197,9 @@ Ordered by what blocks a release first.
       WebKitGTK. `node scripts/package-tauri.ts appimage` still builds one for a later try.
 - [x] A release for Linux alone may be published, but only by a manual workflow run with
       `linux_only`. A push publishes the installers of all systems or nothing.
+- [ ] Build the deb and the rpm from the present state (`npm run package`) and run `npm run test:package`.
+      The core crate takes more than 7 GB for one compiler in the release profile: build nothing beside it.
+- [ ] Repeat the measurements above with that build.
 - [ ] Set the public maintainer contact for the deb and the rpm (repository variable
       `GIT_WORKBENCH_MAINTAINER`).
 - [x] The notices contain the license texts of the Rust crates, not only their names.

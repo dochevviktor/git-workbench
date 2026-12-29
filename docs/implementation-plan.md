@@ -320,16 +320,16 @@ outside this slice; F38 Lean Branching remains separate.
 
 Tauri migration, 2026-12-29 (platform change, all phases): the Electron main/preload processes and
 the TypeScript backend are replaced by a Tauri 2 shell and a Rust backend that answers all
-**158 request channels**; the renderer, contract and channel names are unchanged. On Linux
-`cargo test --workspace` passes **2235 core unit tests** plus 21 integration and 67 shell tests,
-clippy and rustfmt are clean, `npm run check` passes **803 tests with 13 capability/benchmark
-skips**, the production build passes, **19 of 19 headless Tauri scenarios** pass (13 ported from
-seven existing files, six of the new driver), and the deb and rpm pass the package check. The
-smoke scenarios found an unsandboxed WebKitGTK web process, corrected before these gates. This is
-not a phase completion: only a smoke subset of the end-to-end files is ported, the Electron
-reference remains in the tree for the rest, Windows, macOS, the system credential store, live
-providers and a real desktop session are unverified, and 204 defects of the original backend were
-carried over and listed. P14 stays partial. See the
+**158 request channels**; the renderer, contract and channel names are unchanged. The Electron
+application and its TypeScript backend are removed. On Linux `cargo test --workspace` passes
+**2354 core unit tests** plus 21 integration and 68 shell tests, clippy is clean for Linux, Windows
+and macOS, `npm run check` passes **178 tests with one capability skip**, the production build
+passes, and **126 headless Tauri scenarios** pass with three opt-in benchmarks skipped: the
+Electron suite is ported. This is not a phase completion: the packages have not been built
+since Electron was removed, CI has not run, Windows and macOS have not been run, and live
+providers and a real desktop session are unverified. Of 204 defects of the original backend that were
+carried over and listed, the 18 that could lose work are corrected; the open ones stay listed. P14
+stays partial. See the
 [migration record](reviews/tauri-migration.md) for evidence and remaining work.
 
 Ollama model discovery, 2026-10-25 (F37/P13 follow-up): `npm run check` passes
