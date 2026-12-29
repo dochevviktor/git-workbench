@@ -5,6 +5,7 @@ use std::future::Future;
 
 use super::providers::Server;
 use super::*;
+use crate::testing::contract::sample;
 
 const EXPIRED: &str = "gho_expired_synthetic_token";
 const PREVIOUS: &str = "ghr_previous_synthetic_token";
@@ -613,6 +614,9 @@ async fn a_renewed_pair_that_cannot_be_saved_serves_every_reader_and_the_old_pai
     let listed = service.list().await.unwrap();
     assert_eq!(listed.accounts.len(), 1);
     assert_eq!(listed.accounts[0].storage, HostingStorage::Keyring);
+    // It says that the renewed authorization is not saved.
+    assert_eq!(listed.unsaved_account_ids, [account.id.as_str()]);
+    let listed = sample("hostingAccountsSchema", &listed);
     let listed = serde_json::to_string(&listed).unwrap();
     assert!(!listed.contains("gho_") && !listed.contains("ghr_"));
 
@@ -641,13 +645,17 @@ async fn a_pair_that_could_not_be_saved_is_written_with_the_next_write_of_the_st
     let service = r.service();
     let account = r.connect_expired(&service, true).await;
     let before = r.world.credentials_text();
+    let unsaved = async || service.list().await.unwrap().unsaved_account_ids;
+    assert!(unsaved().await.is_empty());
     r.block_store();
     assert_eq!(r.read(&service).await.unwrap().unwrap(), credential("example", RENEWED));
     r.unblock_store();
+    assert_eq!(unsaved().await, [account.id.as_str()]);
     // Nothing wrote the store since: it still holds the pair GitHub has spent.
     assert_eq!(r.world.credentials_text(), before);
     // A write of the store for any reason takes the waiting pair along, sealed.
     service.use_for_git(&account.id).await.unwrap();
+    assert!(unsaved().await.is_empty());
     let after = r.world.credentials_text();
     assert_ne!(after, before);
     for secret in [RENEWED, RENEWED_REFRESH, EXPIRED, PREVIOUS] {

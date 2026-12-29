@@ -1137,6 +1137,12 @@ impl Inner {
             git_account_id: state.entries.first().map(|entry| entry.account.id.clone()),
             github_oauth_available: Some(self.oauth.available()),
             preferences_error: Some(state.preferences_error.clone()),
+            unsaved_account_ids: state
+                .entries
+                .iter()
+                .filter(|entry| entry.is_unsaved())
+                .map(|entry| entry.account.id.clone())
+                .collect(),
         })
     }
 

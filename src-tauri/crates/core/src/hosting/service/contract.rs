@@ -38,6 +38,9 @@ pub struct HostingAccounts {
         skip_serializing_if = "Option::is_none"
     )]
     pub preferences_error: Option<String>,
+    /// The saved accounts whose renewed authorization is not in the account store yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsaved_account_ids: Vec<String>,
 }
 
 impl Validate for HostingAccounts {
@@ -47,6 +50,11 @@ impl Validate for HostingAccounts {
         check(
             self.git_account_id.as_deref().is_none_or(is_hosting_identifier),
             "Git account id",
+        )?;
+        max_items(&self.unsaved_account_ids, 20, "unsaved hosting accounts")?;
+        check(
+            self.unsaved_account_ids.iter().all(|id| is_hosting_identifier(id)),
+            "unsaved hosting account id",
         )?;
         check(
             self.preferences_error

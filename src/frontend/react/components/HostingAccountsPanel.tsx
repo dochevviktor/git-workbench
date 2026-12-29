@@ -46,6 +46,7 @@ export function HostingAccountsPanel({
     accounts.accounts.find(
       (item) => (item.serverUrl ?? 'https://github.com') === (account.serverUrl ?? 'https://github.com'),
     )?.id === account.id;
+  const unsaved = account !== undefined && Boolean(accounts.unsavedAccountIds?.includes(account.id));
   const working = busy || Boolean(oauth);
   const api = () => window.desktop!.hosting;
 
@@ -309,9 +310,11 @@ export function HostingAccountsPanel({
                       <dd>{account.login}</dd>
                       <dt>Storage:</dt>
                       <dd>
-                        {account.storage === 'keyring'
-                          ? 'Saved with OS keyring encryption'
-                          : 'This application session only'}
+                        {unsaved
+                          ? 'Renewed authorization not saved yet'
+                          : account.storage === 'keyring'
+                            ? 'Saved with OS keyring encryption'
+                            : 'This application session only'}
                       </dd>
                       <dt>HTTPS Git:</dt>
                       <dd>
@@ -320,6 +323,14 @@ export function HostingAccountsPanel({
                     </>
                   )}
                 </dl>
+              )}
+              {unsaved && !updating && (
+                <p role="status" className="muted" data-testid="hosting-unsaved">
+                  GitHub renewed the authorization of this account, but it could not be saved. It works until
+                  Git Workbench closes, which tries to save it once more, as does every change of an account.
+                  Make sure that the OS keyring is unlocked and the disk is not full. Otherwise this account
+                  has to be reauthorized after the next start.
+                </p>
               )}
               {((!account && adding) || updating) && (
                 <HostingAccountForm

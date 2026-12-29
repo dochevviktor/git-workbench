@@ -52,6 +52,8 @@ export const hostingAccountsSchema = z.strictObject({
   gitAccountId: identifier.nullable().default(null),
   githubOAuthAvailable: z.boolean().optional(),
   preferencesError: z.string().max(500).optional(),
+  /** The saved accounts whose renewed authorization is not in the account store yet. */
+  unsavedAccountIds: z.array(identifier).max(20).optional(),
 });
 export const hostingAccountRequestSchema = z.strictObject({ accountId: identifier });
 export const hostingConnectRequestSchema = z
