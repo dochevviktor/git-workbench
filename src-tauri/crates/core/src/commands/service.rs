@@ -39,7 +39,7 @@ use crate::error::{Error, Result};
 use crate::git::{RunOptions, SharedRunner};
 use crate::git_args;
 use crate::ipc::strict::optional;
-use crate::ipc::validate::{check, is_repository_id, max_items, max_len, Validate, Validation};
+use crate::ipc::validate::{check, is_repository_id, is_uuid, max_items, max_len, Validate, Validation};
 use crate::operations::{OperationHandle, OperationOutcome, OwnerId};
 use crate::process::{
     find_bash, find_program_in, isolate, program_invocation, selected_environment, supervise, ChunkCallback,
@@ -48,7 +48,7 @@ use crate::process::{
 use crate::stores::custom_commands::{
     CustomAction, CustomCommandStore, CustomField, CustomFieldKind, CustomSelection, CustomShowOutput, CustomTarget,
 };
-use crate::stores::support::{basename, is_text, is_uuid, resolve_path, trim};
+use crate::stores::support::{basename, is_text, resolve_path, trim};
 use crate::text::truncate_utf16;
 
 #[cfg(test)]

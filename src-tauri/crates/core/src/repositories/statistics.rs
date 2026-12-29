@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
-use crate::ipc::validate::{check, is_ecmascript_whitespace, is_repository_id, Validate, Validation};
+use crate::ipc::validate::{check, is_ecmascript_whitespace, is_repository_id, is_uuid, Validate, Validation};
 use crate::text::{truncate_utf16, utf16_len};
 
 #[cfg(test)]
@@ -155,7 +155,7 @@ pub struct StatisticsRequest {
 impl Validate for StatisticsRequest {
     fn validate(&self) -> Validation {
         check(is_repository_id(&self.id), "repository id")?;
-        check(is_read_id(&self.read_id), "read id")?;
+        check(is_uuid(&self.read_id), "read id")?;
         check(self.from.as_deref().is_none_or(is_day), "from")?;
         check(self.to.as_deref().is_none_or(is_day), "to")?;
         match (&self.from, &self.to) {
@@ -176,7 +176,7 @@ pub struct StatisticsCancel {
 impl Validate for StatisticsCancel {
     fn validate(&self) -> Validation {
         check(is_repository_id(&self.id), "repository id")?;
-        check(is_read_id(&self.read_id), "read id")
+        check(is_uuid(&self.read_id), "read id")
     }
 }
 
@@ -286,22 +286,6 @@ fn is_month(value: &str) -> bool {
         && bytes[..4].iter().all(u8::is_ascii_digit)
         && bytes[4] == b'-'
         && matches!((bytes[5], bytes[6]), (b'0', b'1'..=b'9') | (b'1', b'0'..=b'2'))
-}
-
-/// A UUID as the contract's `z.string().uuid()` accepts it: versions 1 to 8 of the RFC 9562
-/// variant, the nil UUID and the max UUID.
-fn is_read_id(value: &str) -> bool {
-    if value == "00000000-0000-0000-0000-000000000000" || value == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
-        return true;
-    }
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            14 => (b'1'..=b'8').contains(byte),
-            19 => matches!(byte, b'8' | b'9' | b'a' | b'b' | b'A' | b'B'),
-            _ => byte.is_ascii_hexdigit(),
-        })
 }
 
 /// A full object ID as Git prints it: 40 to 64 lower-case hexadecimal digits.

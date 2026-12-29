@@ -190,17 +190,6 @@ fn is_local_branch_name(value: &str) -> bool {
     value.starts_with(LOCAL_BRANCH_PREFIX) && utf16_len(value) <= 32_768
 }
 
-/// `z.string().uuid()`: an RFC 9562 UUID of version 1 to 8, or the nil or the max UUID.
-fn is_rfc_uuid(value: &str) -> bool {
-    if !is_uuid(value) {
-        return false;
-    }
-    let bytes = value.as_bytes();
-    (matches!(bytes[14], b'1'..=b'8') && matches!(bytes[19], b'8' | b'9' | b'a' | b'b' | b'A' | b'B'))
-        || value == "00000000-0000-0000-0000-000000000000"
-        || value == "ffffffff-ffff-ffff-ffff-ffffffffffff"
-}
-
 impl Validate for NetworkFetchRequest {
     fn validate(&self) -> Validation {
         check(self.remote.as_deref().is_none_or(is_remote_name), "remote name")
@@ -239,10 +228,7 @@ impl Validate for NetworkPushRequest {
         check(is_remote_name(&self.remote), "remote name")?;
         items_between(&self.targets, 1, 50, "push targets")?;
         self.targets.validate()?;
-        check(
-            self.preview_token.as_deref().is_none_or(is_rfc_uuid),
-            "push preview token",
-        )
+        check(self.preview_token.as_deref().is_none_or(is_uuid), "push preview token")
     }
 }
 

@@ -13,10 +13,10 @@ use tokio::sync::Mutex;
 
 use super::custom_commands::{read_command_file, MAX_COMMAND_FILE_BYTES};
 use super::support::{
-    integral_numbers, is_absolute_path, is_text, is_uuid, optional, replace_through_new_file, trim, trimmed_name,
+    integral_numbers, is_absolute_path, is_text, optional, replace_through_new_file, trim, trimmed_name,
 };
 use crate::error::{Error, Result};
-use crate::ipc::validate::{check, max_items, Validate, Validation};
+use crate::ipc::validate::{check, is_uuid, max_items, Validate, Validation};
 
 /// The most external tools a profile holds.
 const MAX_TOOLS: usize = 32;

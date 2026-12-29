@@ -11,9 +11,9 @@ use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::support::{integral_numbers, is_uuid, trim, trimmed, MAX_SAFE_INTEGER};
+use super::support::{integral_numbers, trim, trimmed, MAX_SAFE_INTEGER};
 use crate::error::{Error, Result};
-use crate::ipc::validate::{check, is_repository_id, items_between, len_between, Validate, Validation};
+use crate::ipc::validate::{check, is_repository_id, is_uuid, items_between, len_between, Validate, Validation};
 use crate::storage::JsonFile;
 use crate::text::utf16_len;
 

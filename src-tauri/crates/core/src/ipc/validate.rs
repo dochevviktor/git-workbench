@@ -196,14 +196,6 @@ mod tests {
         assert!(is_object_id(&"b".repeat(40)) && is_object_id(&hex64));
         assert!(!is_object_id(&"b".repeat(41)) && !is_object_id("HEAD"));
         assert!(is_snapshot(&hex64) && !is_snapshot(&"b".repeat(40)));
-        assert!(is_uuid("123e4567-e89b-12d3-a456-426614174000"));
-        assert!(!is_uuid("123e4567e89b12d3a456426614174000"));
-        assert!(is_uuid("00000000-0000-0000-0000-000000000000"));
-        assert!(is_uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"));
-        assert!(!is_uuid("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"));
-        assert!(!is_uuid("123e4567-e89b-02d3-a456-426614174000"), "version 0");
-        assert!(!is_uuid("123e4567-e89b-12d3-c456-426614174000"), "variant c");
-        assert!(is_uuid(&uuid::Uuid::new_v4().to_string()));
     }
 
     #[test]
@@ -244,5 +236,23 @@ mod tests {
         assert!(serde_json::from_value::<RepositorySession>(serde_json::json!({ "id": id, "force": true })).is_err());
         let wrong: RepositorySession = serde_json::from_value(serde_json::json!({ "id": "HEAD" })).unwrap();
         assert!(wrong.validate().is_err());
+    }
+
+    #[test]
+    fn uuids_follow_the_contract_and_not_just_the_grouping() {
+        assert!(is_uuid("123e4567-e89b-12d3-a456-426614174000"));
+        assert!(is_uuid("123E4567-E89B-12D3-A456-426614174000"));
+        assert!(is_uuid(&uuid::Uuid::new_v4().to_string()));
+        assert!(is_uuid("00000000-0000-0000-0000-000000000000"));
+        assert!(is_uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"));
+        // Version 0 and 9, a variant outside 8 to b, and the upper-case max UUID are refused.
+        assert!(!is_uuid("00000000-0000-0000-0000-000000000001"));
+        assert!(!is_uuid("123e4567-e89b-92d3-a456-426614174000"));
+        assert!(!is_uuid("123e4567-e89b-12d3-c456-426614174000"));
+        assert!(!is_uuid("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"));
+        assert!(!is_uuid("123e4567e89b12d3a456426614174000"));
+        assert!(!is_uuid("123e4567-e89b-12d3-a456-42661417400g"));
+        assert!(!is_uuid("123e4567-e89b-12d3-a456-426614174000\n"));
+        assert!(!is_uuid("default"));
     }
 }

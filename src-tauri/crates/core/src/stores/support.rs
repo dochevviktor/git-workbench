@@ -22,22 +22,6 @@ pub fn trim(value: &str) -> &str {
     value.trim_matches(is_ecmascript_whitespace)
 }
 
-/// `z.uuid()` and `z.string().uuid()`: an RFC 9562 UUID of version 1 to 8 in either case, the nil
-/// UUID, or the lower-case max UUID. Any other 8-4-4-4-12 group of hexadecimal digits is refused.
-pub fn is_uuid(value: &str) -> bool {
-    if value == "00000000-0000-0000-0000-000000000000" || value == "ffffffff-ffff-ffff-ffff-ffffffffffff" {
-        return true;
-    }
-    let bytes = value.as_bytes();
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(index, byte)| match index {
-            8 | 13 | 18 | 23 => *byte == b'-',
-            14 => matches!(byte, b'1'..=b'8'),
-            19 => matches!(byte, b'8' | b'9' | b'a' | b'b' | b'A' | b'B'),
-            _ => byte.is_ascii_hexdigit(),
-        })
-}
-
 /// The `text(max)` of the custom-command and external-tool schemas: at most `max` code points (zod's
 /// measure) and no NUL.
 pub fn is_text(value: &str, max: usize) -> bool {
@@ -597,24 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn uuids_follow_the_contract_and_not_just_the_grouping() {
-        assert!(is_uuid("123e4567-e89b-12d3-a456-426614174000"));
-        assert!(is_uuid("123E4567-E89B-12D3-A456-426614174000"));
-        assert!(is_uuid(&uuid::Uuid::new_v4().to_string()));
-        assert!(is_uuid("00000000-0000-0000-0000-000000000000"));
-        assert!(is_uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"));
-        // Version 0 and 9, a variant outside 8 to b, and the upper-case max UUID are refused.
-        assert!(!is_uuid("00000000-0000-0000-0000-000000000001"));
-        assert!(!is_uuid("123e4567-e89b-92d3-a456-426614174000"));
-        assert!(!is_uuid("123e4567-e89b-12d3-c456-426614174000"));
-        assert!(!is_uuid("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"));
-        assert!(!is_uuid("123e4567e89b12d3a456426614174000"));
-        assert!(!is_uuid("123e4567-e89b-12d3-a456-42661417400g"));
-        assert!(!is_uuid("123e4567-e89b-12d3-a456-426614174000\n"));
-        assert!(!is_uuid("default"));
-    }
-
-    #[test]
     fn integral_numbers_become_integers_and_nothing_else_changes() {
         let value = integral_numbers(json!({
             "version": 1.0,
@@ -848,7 +814,7 @@ mod tests {
             .and_then(|suffix| suffix.split_once('-'))
             .unwrap();
         assert!(
-            time.bytes().all(|byte| byte.is_ascii_digit()) && is_uuid(id),
+            time.bytes().all(|byte| byte.is_ascii_digit()) && crate::ipc::validate::is_uuid(id),
             "{names:?}"
         );
     }

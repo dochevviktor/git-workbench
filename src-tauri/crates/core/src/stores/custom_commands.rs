@@ -10,9 +10,9 @@ use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
-use super::support::{integral_numbers, is_text, is_uuid, optional, replace_through_new_file, trim, trimmed_name};
+use super::support::{integral_numbers, is_text, optional, replace_through_new_file, trim, trimmed_name};
 use crate::error::{Error, Result};
-use crate::ipc::validate::{check, items_between, max_items, Validate, Validation};
+use crate::ipc::validate::{check, is_uuid, items_between, max_items, Validate, Validation};
 
 /// The largest command or tool document that is read or written, in bytes.
 pub const MAX_COMMAND_FILE_BYTES: usize = 2 * 1024 * 1024;

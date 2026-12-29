@@ -9,11 +9,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::support::{integral_numbers, is_absolute_path, is_uuid, nullable, path_key, trim, trimmed};
+use super::support::{integral_numbers, is_absolute_path, nullable, path_key, trim, trimmed};
 use crate::error::{Error, Result};
 use crate::ipc::validate::{
-    check, is_manager_repository_id, is_repository_id, is_repository_path, is_source_directory_id, max_items, max_len,
-    Validate, Validation,
+    check, is_manager_repository_id, is_repository_id, is_repository_path, is_source_directory_id, is_uuid, max_items,
+    max_len, Validate, Validation,
 };
 use crate::storage::JsonFile;
 use crate::text::utf16_len;
