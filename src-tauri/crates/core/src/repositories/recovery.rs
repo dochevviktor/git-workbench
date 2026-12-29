@@ -20,7 +20,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::history_operation::read_hidden_edits;
+use super::history_operation::{
+    keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits, HIDDEN_LISTING_LIMIT,
+};
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, dismiss_rebase_backup, is_utc_datetime, read_rebase_backups,
     RepositoryRebaseBackup,
@@ -30,7 +32,6 @@ use super::pending_operation::{
     detect_pending_operation, read_operation_info, read_rebase_edit_state, read_single_no_commit_operation,
     RebaseEditState, RepositoryCommitPendingOperation,
 };
-use super::staging::shown_path;
 use super::stash_application::journal_file::{
     remove_if_present, temporary_sibling, write_new_private_file, LiteralOne,
 };
@@ -64,9 +65,6 @@ pub const RECOVERY_TITLE_LIMIT: usize = 512;
 const PREVIEW_PATH_LIMIT: usize = 10_000;
 
 const MIB: u64 = 1024 * 1024;
-
-/// The listing in which the marked files are found has a line for every tracked file.
-const HIDDEN_LISTING_LIMIT: usize = 64 * 1024 * 1024;
 
 const DOCUMENT_SIZE_LIMIT: u64 = MIB;
 const ANCHOR_SIZE_LIMIT: u64 = 8 * MIB;
@@ -654,19 +652,10 @@ async fn refuse_unsaved_hidden_edits(runner: &dyn GitRun, cwd: &Path) -> Result<
     if edits.is_empty() {
         return Ok(());
     }
-    let mut named = edits
-        .iter()
-        .take(3)
-        .map(|edit| shown_path(&edit.path))
-        .collect::<Vec<_>>()
-        .join(", ");
-    if edits.len() > 3 {
-        named.push_str(&format!(" and {} more", edits.len() - 3));
-    }
     Err(Error::operation_failed(format!(
-        "Git is set to ignore changes to {named}, so saving the local changes could overwrite them without a \
-         Recovery copy. Clear that setting with git update-index --no-assume-unchanged, then commit, stash, or \
-         restore them."
+        "Git is set to ignore changes to {}, so saving the local changes could overwrite them without a Recovery \
+         copy. Clear that setting with git update-index --no-assume-unchanged, then commit, stash, or restore them.",
+        shown_hidden_edits(&edits)
     )))
 }
 
@@ -1181,8 +1170,14 @@ async fn leave_operation(
     } else {
         git_args![pending_operation.as_str(), format!("--{}", action.as_str())]
     };
+    // Leaving a rebase resets hard, which also replaces edits the user was never shown.
+    let kept = if pending_operation == Pending::Rebase && action != Action::Continue {
+        keep_hidden_edits(runner, context.cwd, context.git_dir).await?
+    } else {
+        KeptEdits::default()
+    };
     // These commands reuse the message Git prepared. An editor would wait for input nobody can give.
-    runner
+    let result = runner
         .run(
             &args,
             options(context.cwd)
@@ -1190,18 +1185,28 @@ async fn leave_operation(
                 .env("GIT_EDITOR", ":")
                 .env("GIT_SEQUENCE_EDITOR", ":"),
         )
-        .await?;
-    if pending_operation == Pending::Squash && action == Action::Abort {
-        remove_if_present(&context.git_dir.join("SQUASH_MSG")).await?;
-    }
-    if detect_pending_operation(context.git_dir).await?.is_none() {
-        let pending = state.copies.iter().find(|copy| copy.pending);
-        if let Some(pending) = pending.filter(|_| !no_commit_resolved) {
-            reapply(runner, context, pending, false).await?;
+        .await;
+    let put_back = kept.put_back(runner).await;
+    put_back.explain(result)?;
+    let settled = async {
+        if pending_operation == Pending::Squash && action == Action::Abort {
+            remove_if_present(&context.git_dir.join("SQUASH_MSG")).await?;
         }
-        cleanup_interactive_rebase_artifacts(context.git_dir).await?;
+        if detect_pending_operation(context.git_dir).await?.is_none() {
+            let pending = state.copies.iter().find(|copy| copy.pending);
+            if let Some(pending) = pending.filter(|_| !no_commit_resolved) {
+                reapply(runner, context, pending, false).await?;
+            }
+            cleanup_interactive_rebase_artifacts(context.git_dir).await?;
+        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    // The operation is left either way; nothing else would tell where the edits are.
+    match put_back.left {
+        Some(left) => Err(Error::operation_failed(left)),
+        None => settled,
+    }
 }
 
 /// Refuses to go on with a rebase that would move a dependent branch (`--update-refs`) which has

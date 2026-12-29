@@ -41,7 +41,9 @@ use super::working_tree::{read_working_changes, ReadWorkingChangesInput, Reposit
 
 mod hidden_edits;
 
-pub(super) use hidden_edits::{read_hidden_edits, HiddenEdit};
+pub(super) use hidden_edits::{
+    keep_hidden_edits, read_hidden_edits, shown_hidden_edits, HiddenEdit, KeptEdits, HIDDEN_LISTING_LIMIT,
+};
 
 const HISTORY_OPERATION_TIMEOUT_MS: u64 = 10 * 60 * 1000;
 const HISTORY_OPERATION_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
@@ -1102,22 +1104,11 @@ async fn staged_paths(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<u8>> {
 async fn hidden_edits_refusal(runner: &dyn GitRun, cwd: &Path, target: &str) -> Option<String> {
     match hidden_edits_in_the_way(runner, cwd, target).await {
         Ok(edits) if edits.is_empty() => None,
-        Ok(edits) => {
-            let mut named = edits
-                .iter()
-                .take(3)
-                .map(|edit| format!("'{}'", edit.path))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if edits.len() > 3 {
-                named.push_str(&format!(" and {} more", edits.len() - 3));
-            }
-            Some(with_note(
-                &format!("Git is set to ignore changes to {named}"),
-                ", so a hard reset could overwrite them without a Recovery copy. Clear that setting with \
+        Ok(edits) => Some(with_note(
+            &format!("Git is set to ignore changes to {}", shown_hidden_edits(&edits)),
+            ", so a hard reset could overwrite them without a Recovery copy. Clear that setting with \
                  git update-index (--no-assume-unchanged or --no-skip-worktree), then commit, stash, or restore them.",
-            ))
-        }
+        )),
         Err(_) => Some(
             "The files Git is set to ignore changes to could not be checked for edits, \
              so a hard reset could overwrite them without a Recovery copy."

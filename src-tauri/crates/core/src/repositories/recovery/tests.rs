@@ -2745,3 +2745,108 @@ async fn an_edit_git_leaves_alone_does_not_stop_the_saving() {
         assert_eq!(repository.read("base.txt"), expected);
     }
 }
+
+// Edits Git was told to ignore, in the ways out of an operation
+
+#[tokio::test]
+async fn leaving_a_rebase_keeps_an_assume_unchanged_edit() {
+    for action in [Action::Abort, Action::Skip] {
+        let repository = diverged().await;
+        stops(&repository, &["rebase", "feature"]).await;
+        hide(&repository, "--assume-unchanged", "unrelated.txt").await;
+        let bench = Bench::new(&repository);
+
+        let mut observed = Observed::new(&repository);
+        observed.fail_before = Some("ls-files -v");
+        assert_failure(
+            Bench::with_runner(&repository, &observed).act(action, None).await,
+            ErrorCode::OperationFailed,
+            "The files Git is set to ignore changes to could not be checked for edits, so nothing was done.",
+        );
+        assert_eq!(bench.state().await.pending_operation, Some(Pending::Rebase));
+
+        bench.act(action, None).await.unwrap();
+        assert_eq!(bench.state().await.pending_operation, None);
+        assert_eq!(repository.read("unrelated.txt"), "hidden\n", "{action:?}");
+        assert!(repository.git(&["ls-files", "-v"]).await.contains("h unrelated.txt"));
+        assert_eq!(status(&repository).await, "");
+    }
+}
+
+/// The rest of a skipped rebase can change the very file. The edit then stays the working content.
+#[tokio::test]
+async fn skipping_keeps_an_edit_of_a_file_that_a_later_commit_changes() {
+    let repository = diverged().await;
+    repository.commit_file("unrelated.txt", "later\n", "later").await;
+    stops(&repository, &["rebase", "feature"]).await;
+    hide(&repository, "--assume-unchanged", "unrelated.txt").await;
+    let bench = Bench::new(&repository);
+    bench.act(Action::Skip, None).await.unwrap();
+    assert_eq!(bench.state().await.pending_operation, None);
+    assert_eq!(repository.git(&["show", "HEAD:unrelated.txt"]).await, "later");
+    assert_eq!(repository.read("unrelated.txt"), "hidden\n");
+}
+
+/// The rest of a skipped rebase can also stop in the very file, which then holds the conflict.
+#[tokio::test]
+async fn an_edit_that_cannot_be_put_back_is_kept_and_named() {
+    let repository = base().await;
+    repository.git(&["checkout", "--quiet", "-b", "feature"]).await;
+    repository.write("unrelated.txt", "feature\n");
+    repository.git(&["add", "unrelated.txt"]).await;
+    repository.commit_file("base.txt", "feature\n", "feature").await;
+    repository.git(&["checkout", "--quiet", "main"]).await;
+    repository.commit_file("base.txt", "main\n", "main").await;
+    repository.commit_file("unrelated.txt", "later\n", "later").await;
+    stops(&repository, &["rebase", "feature"]).await;
+    hide(&repository, "--assume-unchanged", "unrelated.txt").await;
+
+    let error = Bench::new(&repository).act(Action::Skip, None).await.unwrap_err();
+    let shown = error.git_command().unwrap().stderr.clone();
+    let folder = std::fs::read_dir(repository.git_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("git-workbench-kept-edits-"))
+        .unwrap();
+    let left = format!(
+        "The edits in 'unrelated.txt', which Git is set to ignore, could not be put back. They are kept in '{}'.",
+        folder.display()
+    );
+    assert!(shown.ends_with(&left), "{shown}");
+    assert_eq!(
+        std::fs::read_to_string(folder.join("unrelated.txt")).unwrap(),
+        "hidden\n"
+    );
+    assert!(repository.read("unrelated.txt").contains("<<<<<<<"));
+}
+
+/// The ways out that need no check of their own.
+#[tokio::test]
+async fn the_other_ways_out_leave_ignored_edits_alone() {
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        for (command, action) in [
+            ("merge", Action::Abort),
+            ("cherry-pick", Action::Abort),
+            ("cherry-pick", Action::Skip),
+            ("merge", Action::Continue),
+            ("cherry-pick", Action::Continue),
+            ("rebase", Action::Continue),
+        ] {
+            let repository = diverged().await;
+            stops(&repository, &[command, "feature"]).await;
+            hide(&repository, mark, "unrelated.txt").await;
+            if action == Action::Continue {
+                repository.write("base.txt", "resolved\n");
+                repository.git(&["add", "base.txt"]).await;
+            }
+            let bench = Bench::new(&repository);
+            bench.act(action, None).await.unwrap();
+            assert_eq!(bench.state().await.pending_operation, None);
+            assert_eq!(
+                repository.read("unrelated.txt"),
+                "hidden\n",
+                "{mark} {command} {action:?}"
+            );
+        }
+    }
+}

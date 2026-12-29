@@ -11,6 +11,14 @@ use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::validate::is_object_id;
+use crate::repositories::staging::shown_path;
+
+mod kept;
+
+pub(in crate::repositories) use kept::{keep_hidden_edits, KeptEdits};
+
+/// The listing in which the marked files are found has a line for every tracked file.
+pub(in crate::repositories) const HIDDEN_LISTING_LIMIT: usize = 64 * 1024 * 1024;
 
 /// A tracked file Git is told to ignore, whose working content is not that of the index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,10 +32,30 @@ pub(in crate::repositories) struct HiddenEdit {
     pub skip_worktree: bool,
 }
 
+/// `'a', 'b', 'c' and 2 more`.
+pub(in crate::repositories) fn shown_hidden_edits(edits: &[HiddenEdit]) -> String {
+    shown_names(edits.iter().map(|edit| edit.path.as_str()))
+}
+
+fn shown_names<'a>(names: impl ExactSizeIterator<Item = &'a str>) -> String {
+    let count = names.len();
+    let mut named = names.take(3).map(shown_path).collect::<Vec<_>>().join(", ");
+    if count > 3 {
+        named.push_str(&format!(" and {} more", count - 3));
+    }
+    named
+}
+
 struct Marked {
     path: Vec<u8>,
     skip_worktree: bool,
     kind: Kind,
+}
+
+impl Marked {
+    fn name(&self) -> String {
+        String::from_utf8_lossy(&self.path).into_owned()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -37,6 +65,18 @@ enum Kind {
     Link(Vec<u8>),
     /// A directory or a special file.
     Other,
+}
+
+impl Kind {
+    fn of(path: &Path, details: &std::fs::Metadata) -> std::io::Result<Self> {
+        Ok(if details.is_file() {
+            Self::File
+        } else if details.is_symlink() {
+            Self::Link(link_bytes(&std::fs::read_link(path)?))
+        } else {
+            Self::Other
+        })
+    }
 }
 
 /// Finds the edited files among those marked assume-unchanged or skip-worktree.
@@ -53,6 +93,17 @@ pub(in crate::repositories) async fn read_hidden_edits(
     cwd: &Path,
     options: RunOptions,
 ) -> Result<Vec<HiddenEdit>> {
+    Ok(edited_files(runner, cwd, options)
+        .await?
+        .into_iter()
+        .map(|file| HiddenEdit {
+            path: file.name(),
+            skip_worktree: file.skip_worktree,
+        })
+        .collect())
+}
+
+async fn edited_files(runner: &dyn GitRun, cwd: &Path, options: RunOptions) -> Result<Vec<Marked>> {
     let listing = runner.run(&git_args!["ls-files", "-v", "-z"], options.clone()).await?;
     let mut marked: Vec<(Vec<u8>, bool)> = Vec::new();
     for record in listing.stdout.split(|byte| *byte == 0) {
@@ -71,12 +122,23 @@ pub(in crate::repositories) async fn read_hidden_edits(
     let present = tokio::task::spawn_blocking(move || present_files(&root, marked))
         .await
         .map_err(|_| Error::internal("The marked files could not be inspected."))??;
+    let differs = differ_from_index(runner, &present, options).await?;
+    Ok(present
+        .into_iter()
+        .zip(differs)
+        .filter(|(_, differs)| *differs == Some(true))
+        .map(|(file, _)| file)
+        .collect())
+}
+
+/// Whether the content of each file is another one than that of its index entry. `None` when the
+/// index has no such entry: the file is not tracked, is in conflict, or is a submodule.
+async fn differ_from_index(runner: &dyn GitRun, present: &[Marked], options: RunOptions) -> Result<Vec<Option<bool>>> {
     if present.is_empty() {
         return Ok(Vec::new());
     }
-
     let mut names = Vec::new();
-    for file in &present {
+    for file in present {
         names.push(b':');
         names.extend_from_slice(&file.path);
         names.push(0);
@@ -89,13 +151,14 @@ pub(in crate::repositories) async fn read_hidden_edits(
     )
     .await?;
 
-    let mut edited = vec![false; present.len()];
+    let mut differs = vec![None; present.len()];
     let mut files = Vec::new();
     for (index, (file, entry)) in present.iter().zip(&indexed).enumerate() {
         // The index entry of a submodule is a commit, usually one this repository does not have.
         let Some(blob) = entry.strip_suffix(" blob").filter(|id| is_object_id(id)) else {
             continue;
         };
+        differs[index] = Some(false);
         match &file.kind {
             Kind::File => files.push((index, blob)),
             Kind::Link(target) => {
@@ -105,9 +168,9 @@ pub(in crate::repositories) async fn read_hidden_edits(
                         options.clone().stdin(target.clone()),
                     )
                     .await?;
-                edited[index] = hashed.line() != blob;
+                differs[index] = Some(hashed.line() != blob);
             }
-            Kind::Other => edited[index] = true,
+            Kind::Other => differs[index] = Some(true),
         }
     }
     // Git's own view of the content first, with line endings and filters applied. A file that
@@ -133,17 +196,9 @@ pub(in crate::repositories) async fn read_hidden_edits(
             .collect();
     }
     for (index, _) in files {
-        edited[index] = true;
+        differs[index] = Some(true);
     }
-    Ok(present
-        .into_iter()
-        .zip(edited)
-        .filter(|(_, edited)| *edited)
-        .map(|(file, _)| HiddenEdit {
-            path: String::from_utf8_lossy(&file.path).into_owned(),
-            skip_worktree: file.skip_worktree,
-        })
-        .collect())
+    Ok(differs)
 }
 
 /// Runs a command that prints one line for each of `count` inputs.
@@ -173,17 +228,10 @@ fn present_files(root: &Path, marked: Vec<(Vec<u8>, bool)>) -> Result<Vec<Marked
             }
             Err(error) => return Err(error.into()),
         };
-        let kind = if details.is_file() {
-            Kind::File
-        } else if details.is_symlink() {
-            Kind::Link(link_bytes(&std::fs::read_link(&full)?))
-        } else {
-            Kind::Other
-        };
         present.push(Marked {
             path,
             skip_worktree,
-            kind,
+            kind: Kind::of(&full, &details)?,
         });
     }
     Ok(present)
