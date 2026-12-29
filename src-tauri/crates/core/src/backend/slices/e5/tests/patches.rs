@@ -278,6 +278,40 @@ async fn preserves_non_utf8_file_export_bytes_and_refuses_lossy_clipboard_conver
     assert_eq!(applied, [0xff, 0x0a]);
 }
 
+/// A patch is often the only other copy of the work in it.
+#[cfg(unix)]
+#[tokio::test]
+async fn saving_a_patch_replaces_a_file_whole_and_never_what_a_link_leads_to() {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    let p = fixture().await;
+    p.f.repository.write("change.txt", "changed\n");
+    let target = json!({ "kind": "working", "paths": ["change.txt"], "includeUntracked": false });
+    let destination = p.f.repository.sibling("work.patch");
+    std::fs::write(&destination, "an earlier patch").unwrap();
+    std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut earlier = std::fs::File::open(&destination).unwrap();
+    p.save(target.clone(), &destination).await.expect("a saved patch");
+    assert!(std::fs::read_to_string(&destination).unwrap().contains("+changed"));
+    let details = std::fs::metadata(&destination).unwrap();
+    assert_eq!(details.permissions().mode() & 0o777, 0o644);
+    // The earlier file was never written to: it was whole until the new one took its name.
+    let mut content = String::new();
+    earlier.read_to_string(&mut content).unwrap();
+    assert_eq!(content, "an earlier patch");
+
+    let (kept, link) = (p.f.repository.sibling("kept"), p.f.repository.sibling("link.patch"));
+    std::fs::write(&kept, "kept").unwrap();
+    std::os::unix::fs::symlink(&kept, &link).unwrap();
+    refused(
+        p.save(target, &link).await,
+        ErrorCode::InvalidRequest,
+        "Choose a regular destination file without links.",
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept");
+    assert!(link.is_symlink());
+}
+
 #[tokio::test]
 async fn exports_the_exact_root_and_selected_merge_parent_refusing_an_ambiguous_or_invalid_parent() {
     let p = fixture().await;

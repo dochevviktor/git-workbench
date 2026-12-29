@@ -1,13 +1,13 @@
 //! The patch channels: a patch of a commit, a stash or the working changes on the clipboard or in
 //! a file, and a patch from the clipboard or a file that is reviewed and then applied.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::operations::local_changes;
 use super::{closed_meanwhile, patches};
 use crate::backend::{map_git_failure, Backend, MutationTrust};
+use crate::chosen_file::write_chosen_file;
 use crate::dto::{OperationKind, OperationSource, RepositoryOperation};
 use crate::error::{Error, Result};
 use crate::git::RunOptions;
@@ -234,21 +234,6 @@ fn suggested_name(target: &RepositoryPatchTarget) -> String {
     }
 }
 
-/// Creates the file, or replaces its content, as the user's own. Off the runtime: the size of the
-/// patch and the speed of the destination are not known.
-async fn write_file(destination: PathBuf, content: Vec<u8>) -> Result<()> {
-    let written = tokio::task::spawn_blocking(move || {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&destination)?.write_all(&content)
-    });
-    Ok(written
-        .await
-        .map_err(|_| Error::internal("The patch could not be written."))??)
-}
-
 async fn is_directory(path: &Path) -> bool {
     tokio::fs::metadata(path).await.is_ok_and(|details| details.is_dir())
 }
@@ -329,7 +314,7 @@ pub(super) async fn save_patch(
         };
         let content = read_patch(runner.as_ref(), input).await?;
         let byte_length = content.len();
-        write_file(destination.clone(), content).await?;
+        write_chosen_file(destination.clone(), content).await?;
         Ok(byte_length)
     };
     let byte_length = saved.await.map_err(save_failure)?;
