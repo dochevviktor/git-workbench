@@ -31,7 +31,7 @@ use crate::repositories::stash::{
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, read_stash_application,
 };
-use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput};
+use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeStatus};
 use crate::text::truncate_utf16;
 
 const STASH_TIMEOUT_MS: u64 = 120_000;
@@ -286,10 +286,11 @@ async fn save_changes(
         };
         save_complete_stash(runner, input).await
     } else {
-        // A renamed or copied file is saved together with the name it came from.
+        // A renamed file is saved together with its old name. The file a copy came from is another
+        // file, whose changes were not selected.
         let stash_paths: Vec<String> = unique(selected.iter().flat_map(|path| {
             let previous = tracked()
-                .find(|change| change.path == *path)
+                .find(|change| change.path == *path && change.status == RepositoryWorkingChangeStatus::Renamed)
                 .and_then(|change| change.previous_path.as_deref())
                 .filter(|previous| !previous.is_empty());
             previous.into_iter().chain(std::iter::once(*path))

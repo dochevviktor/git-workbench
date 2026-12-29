@@ -260,6 +260,34 @@ async fn saves_only_selected_files_and_restores_staged_state_with_apply_index() 
     assert!(listed.iter().any(|entry| entry.commit_id == selected.commit_id));
 }
 
+/// Only what was chosen is saved: the file a copy came from has changes of its own.
+#[tokio::test]
+async fn saves_a_selected_copy_without_the_file_it_was_copied_from() {
+    let f = Fixture::stash().await;
+    let repository = &f.repository;
+    repository.git(&["config", "status.renames", "copies"]).await;
+    repository.write("copy.txt", "a base\n");
+    repository.write("a.txt", "a base\nmore\n");
+    repository.git(&["add", "copy.txt", "a.txt"]).await;
+    assert!(repository
+        .git(&["status", "--porcelain"])
+        .await
+        .contains("C  a.txt -> copy.txt"));
+    let saved = f
+        .stash_action(json!({
+            "kind": "save", "message": "copy", "includeUntracked": false, "paths": ["copy.txt"]
+        }))
+        .await;
+    succeeded(&saved);
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, "M  a.txt");
+    assert_eq!(repository.read("a.txt"), "a base\nmore\n");
+    let stash = &f.stashes().await[0].commit_id;
+    let changed = repository
+        .git(&["diff", "--name-status", "--no-renames", &format!("{stash}^1"), stash])
+        .await;
+    assert_eq!(changed, "A\tcopy.txt");
+}
+
 #[tokio::test]
 async fn does_not_delete_a_stash_when_pop_cannot_apply_to_a_dirty_worktree() {
     let f = Fixture::stash().await;
