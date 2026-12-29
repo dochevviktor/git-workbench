@@ -738,18 +738,19 @@ async fn a_pick_or_revert_that_deletes_a_file_keeps_a_hidden_edit_in_it() {
             };
             let before = repository.commit_file("value.txt", "main\n", "Changes it").await;
             repository.git(&["update-index", mark, "value.txt"]).await;
-            repository.write("value.txt", "mine\n");
+            // Of another length: Git may not see an edit of the same length in the same instant.
+            repository.write("value.txt", "my own\n");
             let bench = Bench::new(repository);
             let outcome = bench.perform(&of_kind(kind, &target), choice).await;
             assert_eq!(outcome.failure_reason, Some(FailureReason::Conflict), "{outcome:?}");
             let repository = &bench.repository;
-            assert_eq!(repository.read("value.txt"), "mine\n", "{kind:?} {mark}");
+            assert_eq!(repository.read("value.txt"), "my own\n", "{kind:?} {mark}");
             assert_eq!(repository.git(&["status", "--porcelain"]).await, "UD value.txt");
             let explained = outcome.output.contains("The edits there were put back.");
             assert_eq!(explained, mark == "--skip-worktree", "{}", outcome.output);
 
             bench.recover(RepositoryRecoveryAction::Abort, None).await;
-            assert_eq!(repository.read("value.txt"), "mine\n", "{kind:?} {mark}");
+            assert_eq!(repository.read("value.txt"), "my own\n", "{kind:?} {mark}");
             assert_eq!(repository.head().await, before);
         }
     }
