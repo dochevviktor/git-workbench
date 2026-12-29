@@ -9,8 +9,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### Opening and sessions
 
-- **Data loss:** If saving migrated tab settings fails because a file is missing, the workspace is reset to empty (a2, by reading).
-- **Data loss:** Two damaged settings files set aside in the same millisecond get the same name, and the second replaces the first (a2, by reading).
 - Two repositories opened at the same moment can together pass the tab limit (b10, by reading).
 - When saving tab or fetch settings fails, the error is shown but the change stays and is written by the next save that works (a2, by reading).
 - The repository manager's "first commit" date is the smallest text, not the earliest moment, when time zones differ (b10, by reading).
@@ -38,21 +36,16 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### Staging, commit and stash
 
-- **Data loss:** Dropping a stash uses its position in a list read earlier; if another program adds a stash in between, a different stash is deleted (e2, by reading).
-- **Data loss:** Aborting a stash application overwrites an edit in a file marked assume-unchanged that the stash contains, even after Git refused the stash (c3 and e5, seen with real Git).
-- **Data loss:** Aborting a stash application can remove an index entry that was there before, if its file was not on disk (a3, by reading).
 - "Save all" as a stash fails with "pathspec did not match" when a rename or a deletion is staged (d1 and e2, by reading; the Git command was run).
 - "Save all" with a copied file also stashes the changes of the file it was copied from (e2, by reading).
 - "Save all" with thousands of files fails, because every path is a command-line argument and the system's limit is exceeded (e2, by reading).
 - When a stash was made but a later step failed, "Save all" can still say "Git could not save those changes as a stash." (e2, by reading).
 - When Git had nothing to stash, the message says "Saved stash" with the name of an older stash, or a generic failure if there is none (c3 and e2, by reading).
 - A stash beyond the newest 100 "no longer exists" for the application (e2, by reading).
-- With 100 or more stashes, a rename always ends with "The stash was renamed, but the list changed …" and leaves a duplicate (e2, by reading).
 - If Git refuses to apply a stash without changing anything, the worktree stays in a pending "stash" state until Recovery's Abort (e2, by reading).
-- Pop: when the drop fails or the list changed, the operation is shown as failed although the stash was applied (e2, by reading).
+- Pop: when the drop fails, the operation is shown as failed although the stash was applied (e2, by reading).
 - A stash failure is called a conflict when the word "conflict" or "unmerged" appears anywhere in Git's output, a file name included (e2, by reading).
 - A stash action that is cancelled or times out is reported so without checking whether the stash was already made or applied (e2, by reading).
-- Nothing checks for edits hidden by assume-unchanged or skip-worktree before "Save all" or before a stash is applied (e2, by reading).
 - When files were staged, unstaged or discarded but the status read afterwards fails, the change is reported as an error (e2, by reading).
 - Problems in the steps after a commit are not shown and, in the port, not logged either (e2 and c1, by reading).
 - A cancellation or the output limit that arrives after Git made the commit shows a cancelled or failed commit, with no hint that it may exist (c1 and e2).
@@ -68,11 +61,11 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - If the commit at `HEAD` has a date Git cannot interpret, the commit composer does not open (b3, seen).
 - If the commit at `HEAD` is dated before 1970, amending is blocked with "The current commit could not be read." (b3, seen).
 - If recording a stash application fails at the last step, a temporary file stays in the Git folder (a3, by reading).
+- Two stash entries with the same commit cannot be told apart (found with the data-loss fixes).
+- In a repository whose list of tracked files exceeds 4 MiB, applying a stash may be refused (found with the data-loss fixes, by reading).
 
 ### Branches, tags, worktrees and submodules
 
-- **Data loss:** Updating a submodule overwrites an ignored file in it that the new commit tracks, without a warning (b4, confirmed with Git alone).
-- **Data loss:** An edit to a file marked assume-unchanged or skip-worktree, made between the check and a worktree's removal, is lost (b5).
 - Cancelling during the submodule update after a finished checkout reports the checkout as cancelled; stashed changes stay in Recovery (e3, by reading).
 - If Git refuses a checkout with "stash" or "discard", the saved changes stay in Recovery although nothing was checked out (e3, by reading).
 - Cancelling after the saving step leaves the changes in Recovery without a checkout; the operation only reads "cancelled" (e3, by reading).
@@ -89,6 +82,8 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - A later edit to a file whose name is not UTF-8 does not make the review before a removal expire (a3 and b5, by reading).
 - Adding a submodule that fails after cloning leaves the clone in place; the port says so (b4).
 - A failed update of a submodule with an `ext::` URL leaves that URL in `.git/config` (b4).
+- **Data loss:** Deleting a branch together with its upstream does not check for commits pushed there since the last fetch (found with the data-loss fixes, by reading).
+- A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes).
 
 ### Fetch, pull, push and clone
 
@@ -118,8 +113,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### Merge, rebase, cherry-pick, recovery and patches
 
-- **Data loss:** Aborting or skipping a rebase overwrites any edit in a file marked assume-unchanged (c3 and e5, seen with real Git).
-- **Data loss:** A real merge that Git refuses overwrites edits in files marked assume-unchanged while it restores its state (c3 and e5, seen with real Git).
 - The patch save does not keep the destination out of the working tree or `.git` (e5, by reading).
 - The merge or rebase preview shows the generic internal error when the source no longer exists or Git fails (e5, by reading).
 - Copying a patch shows the generic internal error for a missing commit or stash, a merge without a chosen parent or a too large patch (e5, by reading).
@@ -142,6 +135,9 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - The path check of a patch's header does not decode all of Git's escapes; Git's own names are still checked (a5, by reading).
 - An empty line that lost its leading space makes later file headers of a patch skip the header check (a5, by reading).
 - A mailbox patch series that repeats an identical edit previews as clean; not clearly a defect (a5).
+- **Data loss:** Aborting a merge that stopped in a modify/delete conflict overwrites an edit in that file if it is marked assume-unchanged (found with the data-loss fixes, seen with Git alone).
+- If the application is killed while Git resets the working tree, edits it kept safe stay in `.git/git-workbench-kept-edits-<id>/`, and nothing announces them (found with the data-loss fixes).
+- An octopus merge inside `rebase --rebase-merges` could still reset edits in files marked assume-unchanged (found with the data-loss fixes, by reading).
 
 ### Conflicts
 
@@ -200,7 +196,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 
 ### Settings, signing, statistics, bisect, lean branching and Git-flow
 
-- **Data loss:** A commit that another program adds to a Git-flow topic just before the finish deletes it would lose its branch (d5).
 - With four statistics reads running, a repeated request for one of them is refused instead of replacing it (e8, by reading).
 - A statistics read stopped by its time limit says "The Git operation was cancelled." (e8, by reading).
 - Statistics, repository settings and signature checks are refused while an operation runs, although they only read (e8, by reading).
@@ -258,6 +253,23 @@ Defects taken over from the original and corrected since, with the commit that e
 ### Files saved where the user chose
 
 - An old version, a patch and an exported custom command are written beside the destination and moved into place. An existing file keeps its permissions; a link, a file with a second name and a read-only file are refused (008d20e, d293148, b9b7de6).
+
+### Edits, stashes and branches that could be lost
+
+- Edits in files Git was told to ignore (assume-unchanged) survive aborting or skipping a rebase and a merge that Git refuses (3033276, 64a4f41).
+- A stash that touches such an edit is refused before anything changes, and an abort refuses instead of overwriting (47ba38a).
+- Applying a stash over a file that is staged but missing on disk is refused (34b221a).
+- A stash is deleted by its commit, not by its place in a list read earlier (e1e2c98).
+- Renaming a stash works in a list of any length, and for the newest stash (d6d7131).
+- "Save all" refuses a file with staged changes and a hidden edit instead of saving half of it (c94fa25).
+- Updating a submodule refuses to overwrite an ignored file (c316513).
+- A worktree is compared with the review once more directly before it is removed (b1dc492).
+- A Git-flow topic and a branch deleted by force are deleted only at the commit that was reviewed (c9e7f51, 707f694).
+
+### Settings that could be lost
+
+- The tabs of an older settings file are used even when the file cannot be rewritten (3edd7a6).
+- Damaged settings files that are set aside never share a name (dbef668).
 
 ## Defects of the original that the port no longer has
 

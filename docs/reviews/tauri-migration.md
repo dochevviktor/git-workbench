@@ -95,10 +95,11 @@ took a median of 16 ms, so splitting it would not be noticed at start-up.
 
 ## Known defects and differences
 
-[The defect list](tauri-migration-defects.md) has 204 defects taken over from the original backend
-(18 of them can lose or overwrite a user's work), 136 the port no longer has, 100 deliberate
-differences, 88 items that were not ported, tested or verified, and 34 requests for later. The
-later packages ported the original as it was and only listed what they found.
+[The defect list](tauri-migration-defects.md) started with 204 defects taken over from the original
+backend (18 of them could lose or overwrite a user's work), 136 the port no longer has, 100 deliberate
+differences, 88 items that were not ported, tested or verified, and 34 requests for later. What was
+corrected since is in its section "Fixed after the port", with the commit of each. The later packages
+ported the original as it was and only listed what they found.
 
 ## Remaining work
 
@@ -157,13 +158,11 @@ Ordered by what blocks a release first.
 
 ### Defects to decide on
 
-- [ ] Go through the 18 data-loss items of the [defect list](tauri-migration-defects.md). The ones
-      seen with real Git: an edit in a file marked assume-unchanged is overwritten by aborting or
-      skipping a rebase, by aborting a stash application, and by a merge Git refuses. A wider fix
-      was written during the port and set aside.
-- [ ] External tools: a tool open longer than 300 s is stopped and its merge lost, more than
-      64 KiB of output stops it, and only the exit status decides whether a merge result is used.
-- [ ] Dropping or renaming a stash uses its position in a list read earlier.
+- [x] The 18 data-loss items of the [defect list](tauri-migration-defects.md) are corrected, one commit
+      each. The list names three more that were found on the way.
+- [x] External tools: a tool runs until the user closes it, blocks nothing meanwhile, and what it saved
+      decides whether a merge result is used.
+- [x] A stash is dropped, popped and renamed by its commit, not by its position in a list read earlier.
 - [ ] The 34 requests for later in that list: contract additions, a log for the backend slices,
       one `for-each-ref` for the reference listing, and the schema checks in the core crate that
       still count UTF-16 units where the contract counts code points.
