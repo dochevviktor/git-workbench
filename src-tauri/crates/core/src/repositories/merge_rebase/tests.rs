@@ -239,6 +239,34 @@ async fn a_refused_merge_leaves_edits_in_assume_unchanged_files_alone() {
     }
 }
 
+/// Git checks a skip-worktree file out again when it stops there because the other side deleted it.
+#[tokio::test]
+async fn a_merge_that_stops_at_a_deleted_file_keeps_a_hidden_edit_in_it() {
+    for mode in ["default", "no-ff", "squash", "no-commit"] {
+        let mut bench = Bench::linear().await;
+        let repository = &bench.repository;
+        repository.git(&["checkout", "--quiet", "feature"]).await;
+        repository.git(&["rm", "--quiet", "base.txt"]).await;
+        repository.git(&["commit", "--quiet", "-m", "delete"]).await;
+        bench.source = repository.head().await;
+        repository.git(&["checkout", "--quiet", "main"]).await;
+        bench.before = repository.commit_file("base.txt", "main\n", "main").await;
+        repository.git(&["update-index", "--skip-worktree", "base.txt"]).await;
+        repository.write("base.txt", "mine\n");
+        let outcome = bench.run(merge(mode)).await.unwrap();
+        assert_eq!(outcome.failure_reason, Some(FailureReason::Conflict), "{outcome:?}");
+        assert!(
+            outcome
+                .output
+                .ends_with("Git is set to ignore changes to 'base.txt'. The edits there were put back."),
+            "{outcome:?}"
+        );
+        assert_eq!(repository.read("base.txt"), "mine\n", "{mode}");
+        let status = repository.git(&["status", "--porcelain"]).await;
+        assert!(status.starts_with("UD base.txt"), "{status}");
+    }
+}
+
 #[tokio::test]
 async fn an_edit_git_was_told_to_ignore_does_not_stop_a_merge_or_rebase() {
     for action in [merge("no-ff"), rebase()] {

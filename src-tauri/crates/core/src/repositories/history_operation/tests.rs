@@ -714,6 +714,47 @@ async fn an_empty_revert_commits_nothing_and_leaves_no_operation() {
     );
 }
 
+/// Git checks a skip-worktree file out again when it stops there because the commit deletes it.
+#[tokio::test]
+async fn a_pick_or_revert_that_deletes_a_file_keeps_a_hidden_edit_in_it() {
+    for kind in [Kind::CherryPick, Kind::Revert] {
+        for (mark, choice) in [
+            ("--skip-worktree", COMMIT),
+            ("--skip-worktree", NO_COMMIT),
+            ("--assume-unchanged", COMMIT),
+        ] {
+            let repository = TempRepo::init().await;
+            let target = if kind == Kind::Revert {
+                repository.commit_file("other.txt", "other\n", "Base").await;
+                repository.commit_file("value.txt", "added\n", "Adds it").await
+            } else {
+                repository.commit_file("value.txt", "base\n", "Base").await;
+                repository.git(&["checkout", "--quiet", "-b", "feature"]).await;
+                repository.git(&["rm", "--quiet", "value.txt"]).await;
+                repository.git(&["commit", "--quiet", "-m", "Deletes it"]).await;
+                let target = repository.head().await;
+                repository.git(&["checkout", "--quiet", "main"]).await;
+                target
+            };
+            let before = repository.commit_file("value.txt", "main\n", "Changes it").await;
+            repository.git(&["update-index", mark, "value.txt"]).await;
+            repository.write("value.txt", "mine\n");
+            let bench = Bench::new(repository);
+            let outcome = bench.perform(&of_kind(kind, &target), choice).await;
+            assert_eq!(outcome.failure_reason, Some(FailureReason::Conflict), "{outcome:?}");
+            let repository = &bench.repository;
+            assert_eq!(repository.read("value.txt"), "mine\n", "{kind:?} {mark}");
+            assert_eq!(repository.git(&["status", "--porcelain"]).await, "UD value.txt");
+            let explained = outcome.output.contains("The edits there were put back.");
+            assert_eq!(explained, mark == "--skip-worktree", "{}", outcome.output);
+
+            bench.recover(RepositoryRecoveryAction::Abort, None).await;
+            assert_eq!(repository.read("value.txt"), "mine\n", "{kind:?} {mark}");
+            assert_eq!(repository.head().await, before);
+        }
+    }
+}
+
 #[tokio::test]
 async fn reverts_a_merge_against_either_parent_and_cherry_picks_it_back_with_its_origin() {
     for mainline in [1_u32, 2] {

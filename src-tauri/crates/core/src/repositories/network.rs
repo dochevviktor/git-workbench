@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use super::history_operation::{keep_hidden_edits, KeptEdits};
+use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
 use super::remote::strict;
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
 use crate::error::ErrorCode;
@@ -579,7 +579,7 @@ pub async fn run_pull(
         .iter()
         .any(|argument| argument == "--rebase" || argument == "--ff-only");
     let kept = if merges {
-        keep_hidden_edits(runner, cwd, git_dir).await?
+        keep_hidden_edits(runner, cwd, git_dir, Threat::Merge).await?
     } else {
         KeptEdits::default()
     };
@@ -589,12 +589,7 @@ pub async fn run_pull(
         Ok(outcome) => outcome,
         Err(error) => return Err(put_back.left.map_or(error, Error::operation_failed)),
     };
-    if let Some(explanation) = put_back.explanation().filter(|_| !outcome.succeeded) {
-        outcome.output = format!("{}\n{explanation}", outcome.output).trim_start().to_owned();
-    }
-    if let Some(left) = put_back.left {
-        outcome.message = format!("{} {left}", outcome.message);
-    }
+    put_back.report(&mut outcome);
     Ok(outcome)
 }
 

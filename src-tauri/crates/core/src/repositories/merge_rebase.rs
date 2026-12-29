@@ -24,7 +24,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, len_between, Validate, Validation};
 use crate::operations::{OperationHandle, OperationOutcome};
-use crate::repositories::history_operation::{keep_hidden_edits, KeptEdits};
+use crate::repositories::history_operation::{keep_hidden_edits, KeptEdits, Threat};
 use crate::repositories::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, IntegrationPreviewState,
     RepositoryIntegrationPreview,
@@ -496,7 +496,7 @@ async fn run_plan(
     // A merge that Git refuses is taken back with a hard reset, which also replaces edits in files
     // the merge has nothing to do with. A rebase that is refused touches nothing.
     let kept = match action.kind() {
-        MergeRebaseKind::Merge => keep_hidden_edits(runner, &input.cwd, &input.git_dir).await?,
+        MergeRebaseKind::Merge => keep_hidden_edits(runner, &input.cwd, &input.git_dir, Threat::Merge).await?,
         MergeRebaseKind::Rebase => KeptEdits::default(),
     };
     let result = runner.run(&plan.args, options).await;

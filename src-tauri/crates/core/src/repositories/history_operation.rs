@@ -43,7 +43,7 @@ mod hidden_edits;
 
 pub(super) use hidden_edits::{
     abandoned_edits, keep_edits_from_before, keep_hidden_edits, native, read_hidden_edits, shown_hidden_edits,
-    HiddenEdit, KeptEdits, HIDDEN_LISTING_LIMIT,
+    HiddenEdit, KeptEdits, Threat, HIDDEN_LISTING_LIMIT,
 };
 
 const HISTORY_OPERATION_TIMEOUT_MS: u64 = 10 * 60 * 1000;
@@ -856,7 +856,8 @@ async fn run_cherry_or_revert(
         .env("GIT_EDITOR", ":")
         .env("GIT_SEQUENCE_EDITOR", ":");
     let name = pick.command.name();
-    match runner.run(&args, options).await {
+    let kept = keep_hidden_edits(runner, &context.cwd, &context.git_dir, Threat::Merge).await?;
+    let outcome = match runner.run(&args, options).await {
         Ok(result) => {
             let ending = Ending::read(runner, context).await.ok();
             let message = if ending.as_ref().is_some_and(|ending| !ending.moved && ending.is_clean()) {
@@ -874,6 +875,14 @@ async fn run_cherry_or_revert(
             ))
         }
         Err(error) => pick_failure(runner, context, pick, target, error).await,
+    };
+    let put_back = kept.put_back(runner).await;
+    match outcome {
+        Ok(mut outcome) => {
+            put_back.report(&mut outcome);
+            Ok(outcome)
+        }
+        Err(error) => Err(put_back.left.map_or(error, Error::operation_failed)),
     }
 }
 

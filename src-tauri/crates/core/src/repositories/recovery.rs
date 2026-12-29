@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 use super::complete_stash::{unsaved_obstacles, NewFiles};
 use super::history_operation::{
     abandoned_edits, keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits,
-    HIDDEN_LISTING_LIMIT,
+    Threat, HIDDEN_LISTING_LIMIT,
 };
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, dismiss_rebase_backup, is_utc_datetime, read_rebase_backups,
@@ -1142,7 +1142,7 @@ async fn leave_operation(
     let kept = match pending_operation {
         _ if action == Action::Continue => KeptEdits::default(),
         // Leaving a rebase resets hard, which also replaces edits the user was never shown.
-        Pending::Rebase => keep_hidden_edits(runner, context.cwd, context.git_dir).await?,
+        Pending::Rebase => keep_hidden_edits(runner, context.cwd, context.git_dir, Threat::Reset).await?,
         // Leaving the others resets every conflicted file, also one that Git had left alone with an
         // edit from before because the other side only deleted it.
         _ => {

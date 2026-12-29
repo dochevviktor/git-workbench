@@ -14,7 +14,7 @@ use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 use super::file_history::js_trim;
-use super::history_operation::keep_hidden_edits;
+use super::history_operation::{keep_hidden_edits, Threat};
 use super::partial_stash::{added_stash, check_cancelled, refused, saved_but_not_removed, short_id, stash_commits};
 use super::staging::{nul_terminated, shown_paths, stage_arguments};
 use super::stash::refuse_saving_hidden_edits;
@@ -78,7 +78,7 @@ pub async fn save_complete_stash(runner: &dyn GitRun, input: CompleteStashInput<
     let staged = input.new_files == NewFiles::Stage && !new_paths.is_empty();
     let previous = stash_commits(runner, options.clone()).await?.len();
     check_cancelled(input.cancel)?;
-    let kept = keep_hidden_edits(runner, input.cwd, input.git_dir).await?;
+    let kept = keep_hidden_edits(runner, input.cwd, input.git_dir, Threat::Reset).await?;
     let pushed = async {
         if staged {
             let options = options.clone().stdin(nul_terminated(&new_paths));

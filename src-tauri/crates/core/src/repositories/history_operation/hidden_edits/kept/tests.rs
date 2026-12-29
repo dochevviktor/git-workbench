@@ -21,7 +21,13 @@ async fn hide(repository: &TempRepo, mark: &str, name: &str, content: &str) {
 }
 
 async fn keep(repository: &TempRepo) -> Result<KeptEdits> {
-    keep_hidden_edits(&*repository.runner, &repository.path, &repository.git_dir()).await
+    keep_hidden_edits(
+        &*repository.runner,
+        &repository.path,
+        &repository.git_dir(),
+        Threat::Reset,
+    )
+    .await
 }
 
 /// The folders of kept files in the Git directory.
@@ -92,7 +98,7 @@ async fn puts_back_links_and_modes_also_across_file_systems() {
             (true, Some(directory)) => directory.path().to_owned(),
             (true, None) => continue,
         };
-        let kept = keep_hidden_edits(&*repository.runner, &repository.path, &git_dir)
+        let kept = keep_hidden_edits(&*repository.runner, &repository.path, &git_dir, Threat::Reset)
             .await
             .unwrap();
         repository.git(RESET).await;
@@ -172,13 +178,13 @@ async fn refuses_when_an_edit_cannot_be_kept() {
     repository.write("file.txt", "mine\n");
     let missing = repository.git_dir().join("missing");
     assert_eq!(
-        refusal(keep_hidden_edits(&*repository.runner, &repository.path, &missing).await),
+        refusal(keep_hidden_edits(&*repository.runner, &repository.path, &missing, Threat::Reset).await),
         "Git is set to ignore changes to 'file.txt' and could overwrite them. They could not be kept safe, so nothing was done."
     );
 
     let outside = repository.root.path();
     assert_eq!(
-        refusal(keep_hidden_edits(&*repository.runner, outside, &repository.git_dir()).await),
+        refusal(keep_hidden_edits(&*repository.runner, outside, &repository.git_dir(), Threat::Reset).await),
         "The files Git is set to ignore changes to could not be checked for edits, so nothing was done."
     );
     assert!(folders(&repository).is_empty());

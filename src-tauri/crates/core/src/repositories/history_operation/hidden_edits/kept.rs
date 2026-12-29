@@ -6,7 +6,8 @@
 //! rebase because of an unrelated file, so it runs: each edited file gets a second name in the Git
 //! directory first, and what Git replaced is put back afterwards.
 //!
-//! A file marked skip-worktree needs none of this: Git leaves it alone, or refuses.
+//! A hard reset leaves a file marked skip-worktree alone. A merge, pick or revert that stops because
+//! the other side deleted such a file writes the committed version over it, so it is kept then too.
 //!
 //! Aborting a merge, pick or revert has the same effect on one more kind of file. When the other
 //! side deleted a file, Git leaves it in the working tree as it is, with an edit made before, and
@@ -24,6 +25,7 @@ use super::{differ_from_index, edited_files, native, present_files, shown_names,
 use crate::error::{Error, GitError, Result};
 use crate::git::{CommandResult, GitRun, RunOptions};
 use crate::git_args;
+use crate::operations::registry::OperationOutcome;
 
 const TIMEOUT_MS: u64 = 60_000;
 
@@ -93,7 +95,17 @@ fn contains_file(folder: &Path) -> bool {
     })
 }
 
-/// Keeps the edited files that a hard reset would replace. `cwd` is the root of the working tree.
+/// What Git does to the working tree besides its real work.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::repositories) enum Threat {
+    /// It may reset hard.
+    Reset,
+    /// It may also stop at a file that the other side deleted, and check that file out again.
+    Merge,
+}
+
+/// Keeps the edited files that Git could replace without a word. `cwd` is the root of the working
+/// tree.
 ///
 /// Fails with `OPERATION_FAILED`, and nothing changed, when the files cannot be checked or kept, or
 /// when a folder stands in the place of one. The command must then not run.
@@ -101,13 +113,14 @@ pub(in crate::repositories) async fn keep_hidden_edits(
     runner: &dyn GitRun,
     cwd: &Path,
     git_dir: &Path,
+    threat: Threat,
 ) -> Result<KeptEdits> {
     let mut edits = edited_files(runner, cwd, options(cwd)).await.map_err(|_| {
         Error::operation_failed(
             "The files Git is set to ignore changes to could not be checked for edits, so nothing was done.",
         )
     })?;
-    edits.retain(|edit| !edit.skip_worktree);
+    edits.retain(|edit| threat == Threat::Merge || !edit.skip_worktree);
     let replaced: Vec<String> = edits
         .iter()
         .filter(|edit| edit.kind == Kind::Other)
@@ -285,6 +298,16 @@ impl PutBack {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
+    /// Adds what the user must know to the result of the operation the command was part of.
+    pub fn report(self, outcome: &mut OperationOutcome) {
+        if let Some(explanation) = self.explanation().filter(|_| !outcome.succeeded) {
+            outcome.output = format!("{}\n{explanation}", outcome.output).trim_start().to_owned();
+        }
+        if let Some(left) = self.left {
+            outcome.message = format!("{} {left}", outcome.message);
+        }
+    }
+
     /// Adds what the user must know to the output of the command.
     pub fn explain(&self, result: Result<CommandResult>) -> Result<CommandResult> {
         match result {
@@ -422,7 +445,8 @@ fn add_line(text: &mut String, line: &str) {
     text.push_str(line);
 }
 
-/// Which of the files hold exactly what the index has for them. Nothing, when that cannot be read.
+/// Which of the files hold exactly what the index has for them, on this side when they are in
+/// conflict. Nothing, when that cannot be read.
 async fn is_stored_content(runner: &dyn GitRun, root: &Path, changed: Vec<(Vec<u8>, bool)>) -> Vec<Vec<u8>> {
     if changed.is_empty() {
         return Vec::new();
@@ -434,12 +458,23 @@ async fn is_stored_content(runner: &dyn GitRun, root: &Path, changed: Vec<(Vec<u
     let differs = differ_from_index(runner, &present, 0, options(root))
         .await
         .unwrap_or_default();
-    present
-        .into_iter()
-        .zip(differs)
-        .filter(|(_, differs)| *differs == Some(false))
-        .map(|(file, _)| file.path)
-        .collect()
+    let (mut stored, mut in_conflict) = (Vec::new(), Vec::new());
+    for (file, differs) in present.into_iter().zip(differs) {
+        match differs {
+            Some(false) => stored.push(file.path),
+            Some(true) => {}
+            None => in_conflict.push(file),
+        }
+    }
+    let differs = differ_from_index(runner, &in_conflict, 2, options(root))
+        .await
+        .unwrap_or_default();
+    let ours = in_conflict.into_iter().zip(differs);
+    stored.extend(
+        ours.filter(|(_, differs)| *differs == Some(false))
+            .map(|(file, _)| file.path),
+    );
+    stored
 }
 
 #[derive(Clone, Copy, PartialEq)]
