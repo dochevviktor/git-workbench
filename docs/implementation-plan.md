@@ -326,8 +326,11 @@ application and its TypeScript backend are removed. On Linux `cargo test --works
 and macOS, `npm run check` passes **189 tests with one capability skip**, the production build
 passes, and **126 headless Tauri scenarios** pass with three opt-in benchmarks skipped: the
 Electron suite is ported. The Rust, end-to-end and package checks also pass on Ubuntu 24.04 with the
-oldest supported Git (2.43). This is not a phase completion: CI has not run, Windows and macOS have not
-been run, and live providers and a real desktop session are unverified. The 204 defects of the original backend that
+oldest supported Git (2.43). In CI at `ce1ba4d` all Linux jobs pass (**2518 core tests**, **132
+end-to-end tests**), and on Windows **2255 core tests** pass and the installer is built; on macOS one of
+2509 core tests failed at `85b9722` and is corrected, but not run again yet. This is not a phase
+completion: the application has not been used on Windows or macOS, and live providers and a real desktop
+session are unverified. The 204 defects of the original backend that
 were carried over are corrected or, in a few cases, kept as limits with the reason. P14 stays partial. See the
 [migration record](reviews/tauri-migration.md) for evidence and remaining work.
 

@@ -5,8 +5,9 @@ shell and a Rust backend, keeping the React renderer, the IPC contract and every
 is a platform change. It claims no new Fork feature-family parity, and P14 remains partial.
 
 State: the Rust backend answers all 158 request channels and emits the 7 event channels. Linux is
-built, tested and packaged. **Windows and macOS compile and lint cleanly, tests included, and have
-not been run.** The Electron application and the TypeScript backend are removed; commit `6e0d99f` is the
+built, tested and packaged. On Windows the Rust tests pass and the installer is built, both in CI. On
+macOS one of the tests failed in the last run that got a machine, and is corrected since. **Nobody has used
+the application on Windows or macOS yet.** The Electron application and the TypeScript backend are removed; commit `6e0d99f` is the
 last one that ran on them alone.
 
 ## What changed
@@ -54,6 +55,19 @@ Decisions and their reasons are in [architecture](../architecture.md#tauri-shell
 
 The six ignored core tests need something a routine run must not touch (the system credential
 store, for one). Git LFS tests ran against a local Git LFS (`GW_TEST_GIT_LFS_DIR`).
+
+CI (GitHub's runners, `ce1ba4d`, run 52754311578):
+
+| System       | Result                                                                                                                                       |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux        | 2518 core, 21 integration and 69 shell tests passed; 132 end-to-end tests passed, 3 benchmarks skipped; 20 of 20 start-up checks per package |
+| Windows      | 2255 core, 16 integration and 57 shell tests passed; the installer is built                                                                  |
+| macOS        | types, lint and unit tests of the renderer passed; the job for Rust and the installer got no machine                                         |
+| macOS before | `85b9722`: 2508 core and 69 shell tests passed, 1 failed; the disk image is built                                                            |
+
+The first run on Windows failed 61 core tests and showed seven faults of the application, and macOS showed
+one; the [defect list](tauri-migration-defects.md) has them. The other failures came from tests that used
+names, paths or dates Windows does not have.
 
 56 of the 57 end-to-end files of the Electron build were ported, and their assertions compared with the
 originals before those were removed; the 57th, about the package, became `npm run test:package`. Some of
@@ -135,11 +149,9 @@ Ordered by what blocks a release first.
 - [x] Pass the Rust tests with Git 2.43, the oldest version the application supports and the one of CI's
       Ubuntu 24.04. Three failed: two expected the wording of a newer Git, and one showed that the preview
       of a merge, cherry-pick or rebase called a commit Git cannot find a conflict.
-- [ ] Run the CI workflow, which needs a push. The jobs `backend`, `desktop` and `package` pass in an Ubuntu
-      24.04 container, except for installing the deb with Ubuntu's restriction of user namespaces in force,
-      which was tried in a virtual machine. `release-assets` and the jobs for Windows and macOS have not run.
-      GitHub's runners for private repositories have 8 GB of memory and 2 processors (macOS: 7 GB); the
-      largest compiler of a release build takes 3.1 GB.
+- [ ] Pass the CI workflow. Every job for Linux and Windows does. The one for macOS has to pass once more
+      after the last correction; GitHub cancels it when no machine is free within 15 minutes. `release-assets`
+      runs after it and has not run yet.
 - [ ] Use real services once: a GitHub, GitLab and Bitbucket account (OAuth device flow, token
       renewal, notifications) and an AI provider. Tests run real clones, fetches, pulls and pushes
       over HTTPS with the credential helper, over SSH with an agent and an encrypted key, and Git
@@ -161,13 +173,13 @@ Ordered by what blocks a release first.
 
 - [x] Compile the workspace for both. It compiles and lints with `-D warnings`, tests included, for
       `x86_64-pc-windows-gnu` and `aarch64-apple-darwin` (cross-checked in containers).
-- [ ] Run the Rust tests and the application on both. Not tried on a real system: file modes, process
-      groups and job objects, path and argument quoting for the credential helper and the sequence
-      editor, WebView2 and WKWebView behaviour, the window frame. There is no WebDriver for
-      WKWebView, so the end-to-end harness cannot run on macOS.
+- [x] Run the Rust tests on both. They cover file modes, process groups and job objects, and the quoting of
+      paths and arguments for the credential helper and the sequence editor.
+- [ ] Run the application on both. Not tried: WebView2 and WKWebView behaviour, the window frame, the
+      installers. There is no WebDriver for WKWebView, so the end-to-end harness cannot run on macOS.
 - [x] Windows Git: the installer brings MinGit 2.56.1.2, pinned by checksum (`scripts/mingit.ts`),
       as the last fallback after `PATH` and Git for Windows' standard locations. It has `sh` and
-      `ssh`; GnuPG and Git LFS are not in it. The installer has not been built on Windows.
+      `ssh`; GnuPG and Git LFS are not in it. CI builds the installer on Windows.
 - [x] macOS: the stylesheet uses `light-dark()`, which needs the web view of macOS 14.5. That is now
       the minimum system version.
 
