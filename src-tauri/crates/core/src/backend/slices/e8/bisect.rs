@@ -66,7 +66,8 @@ pub(super) fn start_bisect_operation(
                 &request,
                 Some(handle.cancel.clone()),
             )
-            .await?;
+            .await
+            .map_err(|error| map_git_failure(error, "Git could not complete the bisect step."))?;
             Ok(OperationOutcome::succeeded(message(&value), "").result(OperationResult::new("bisect", &value)?))
         })
         .await

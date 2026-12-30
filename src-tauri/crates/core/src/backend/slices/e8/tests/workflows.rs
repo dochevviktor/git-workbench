@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::dto::{OperationKind, OperationSource};
-use crate::error::{Error, GitError};
+use crate::error::{Error, GitCommandError};
 use crate::operations::OperationDescriptor;
 
 #[tokio::test]
@@ -34,6 +34,35 @@ async fn starts_and_stops_a_bisect_as_operations() {
         );
         assert_eq!(context().await["active"], active);
     }
+}
+
+#[tokio::test]
+async fn says_why_a_bisect_step_failed() {
+    let repository = TempRepo::with_commit().await;
+    let git = FailingGit::new();
+    let app = TestBackend::builder().runner(git.clone()).build();
+    let id = app.open_trusted(1, &repository).await.id;
+    let context = call(&app, REPOSITORY_GET_BISECT, json!({ "id": id })).await;
+    let request = json!({ "id": id, "action": "start", "snapshot": context.expect("the state")["snapshot"] });
+    // Not the step itself, whose explanation is Git's own, but what is read before it.
+    git.fail("for-each-ref", || {
+        GitError::Command(Box::new(GitCommandError {
+            args: Vec::new(),
+            exit_code: Some(128),
+            signal: None,
+            stdout: Vec::new(),
+            stderr: "fatal: unable to read /secret/path: Permission denied\n".to_owned(),
+        }))
+    });
+    let failed = operation(&app, REPOSITORY_START_BISECT_OPERATION, request).await;
+    assert_eq!(
+        (failed.status, failed.message.as_str()),
+        (
+            OperationStatus::Failed,
+            "Git could not complete the bisect step. Git may not read or write a file it needs. \
+             Check the permissions of the repository."
+        )
+    );
 }
 
 #[tokio::test]
