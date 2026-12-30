@@ -716,6 +716,31 @@ async fn each_inspector_starts_from_the_context_of_its_kind_or_does_not_open() {
 }
 
 #[tokio::test]
+async fn the_read_before_a_blame_inspector_opens_is_cancelled_by_its_name() {
+    let f = Fixture::new().await;
+    let read_id = uuid();
+    let request = InspectionRequest::Blame {
+        id: f.id.clone(),
+        commit_id: f.repository.head().await,
+        path: "file.txt".to_owned(),
+        read_id: Some(read_id.clone()),
+        theme: InspectorTheme::System,
+    };
+    f.hold(Some("blame"));
+    let cancel = async {
+        f.arrived(1).await;
+        f.call(
+            REPOSITORY_CANCEL_INVESTIGATION,
+            json!({ "id": f.id, "readId": read_id }),
+        )
+        .await
+        .unwrap();
+    };
+    let (opened, ()) = tokio::join!(f.context(request), cancel);
+    refused(opened, ErrorCode::OperationFailed, CANCELLED);
+}
+
+#[tokio::test]
 async fn an_inspector_reads_committed_content_of_its_repository_and_nothing_else() {
     let f = Fixture::new().await;
     let commit = f.repository.head().await;

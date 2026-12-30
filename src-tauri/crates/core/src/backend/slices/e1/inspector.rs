@@ -107,20 +107,18 @@ impl InspectorReads for SliceInspectorReads {
                     scope,
                 })
             }
-            // The window that asks for a blame inspector does not name the read: `read_id` is
-            // accepted by the contract and has no effect.
             InspectionRequest::Blame {
                 id,
                 commit_id,
                 path,
-                read_id: _,
+                read_id,
                 theme,
             } => {
                 let blame = RepositoryBlameRequest {
                     id: id.clone(),
                     commit_id: commit_id.clone(),
                     path: path.clone(),
-                    read_id: None,
+                    read_id,
                 };
                 read_blame_of(backend, source_owner_id, blame).await?;
                 serde_json::to_value(RepositoryBlameContext {
