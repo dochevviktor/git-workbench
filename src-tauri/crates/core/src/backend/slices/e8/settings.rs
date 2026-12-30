@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::backend::{Backend, Extension, MutationTrust, Session};
+use crate::backend::{map_git_failure, Backend, Extension, MutationTrust, Session};
 use crate::error::{Error, Result};
 use crate::git::Environment;
 use crate::ipc::OwnerId;
@@ -45,6 +45,12 @@ fn repository_config(session: &Session) -> PathBuf {
 
 /// `getGitSettings`: the settings of an open repository, or the user's when `id` is `None`.
 pub(super) async fn git_settings(backend: &Arc<Backend>, owner_id: OwnerId, id: Option<&str>) -> Result<GitSettings> {
+    read(backend, owner_id, id)
+        .await
+        .map_err(|error| map_git_failure(error, "Git could not read the settings."))
+}
+
+async fn read(backend: &Arc<Backend>, owner_id: OwnerId, id: Option<&str>) -> Result<GitSettings> {
     let runner = backend.runner();
     let Some(repository_id) = id else {
         let path = backend.extension::<GlobalConfiguration>().path().await?;
@@ -65,6 +71,12 @@ pub(super) async fn git_settings(backend: &Arc<Backend>, owner_id: OwnerId, id: 
 /// `saveGitSettings`. The user's configuration belongs to no repository: its save has a queue of
 /// its own and needs no repository to be trusted.
 pub(super) async fn save(backend: &Arc<Backend>, owner_id: OwnerId, request: &SaveGitSettings) -> Result<GitSettings> {
+    write(backend, owner_id, request)
+        .await
+        .map_err(|error| map_git_failure(error, "Git could not save the settings."))
+}
+
+async fn write(backend: &Arc<Backend>, owner_id: OwnerId, request: &SaveGitSettings) -> Result<GitSettings> {
     let runner = backend.runner();
     let Some(repository_id) = request.id.as_deref() else {
         let path = backend.extension::<GlobalConfiguration>().path().await?;

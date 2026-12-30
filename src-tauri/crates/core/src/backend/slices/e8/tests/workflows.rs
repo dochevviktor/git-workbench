@@ -90,10 +90,7 @@ async fn reads_statistics_settings_and_signatures_while_an_operation_runs() {
         .expect("a running operation");
 
     let statistics = call(&app, REPOSITORY_GET_STATISTICS, statistics_request(&id)).await;
-    assert_eq!(
-        statistics.expect("the statistics")["commits"][0]["subject"],
-        "first"
-    );
+    assert_eq!(statistics.expect("the statistics")["commits"][0]["subject"], "first");
     let settings = call(&app, SETTINGS_GET_GIT, json!({ "id": id })).await;
     let settings = settings.expect("the settings");
     assert_eq!(settings["name"], "Test Author");

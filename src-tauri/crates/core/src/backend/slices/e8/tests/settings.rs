@@ -91,3 +91,62 @@ async fn saves_the_users_own_settings_without_a_repository() {
     );
     assert_eq!(app.events(1, EVENT_SETTINGS_CHANGED).len(), 1);
 }
+
+#[tokio::test]
+async fn says_why_settings_could_not_be_read_or_saved() {
+    let repository = TempRepo::with_commit().await;
+    let git = FailingGit::new();
+    let app = TestBackend::builder().runner(git.clone()).build();
+    let id = app.open_trusted(1, &repository).await.id;
+    let settings = read(&app, json!(id)).await;
+    let signing = call(&app, REPOSITORY_GET_SIGNING_SETTINGS, json!({ "id": id })).await;
+    let signing = signing.expect("the signing settings");
+    let save = json!({
+        "id": id,
+        "snapshot": settings["snapshot"],
+        "name": "Someone Else",
+        "email": settings["email"],
+        "issueRule": null,
+    });
+    let key = json!({ "id": id, "snapshot": signing["snapshot"], "key": "A".repeat(40) });
+
+    let lock = repository.git_dir().join("config.lock");
+    std::fs::write(&lock, "").expect("a lock");
+    for (channel, request) in [
+        (SETTINGS_SAVE_GIT, save.clone()),
+        (REPOSITORY_SET_SIGNING_KEY, key.clone()),
+    ] {
+        refused(
+            call(&app, channel, request).await,
+            ErrorCode::OperationFailed,
+            "Cannot lock configuration. Check permissions or another Git settings writer.",
+        );
+    }
+    std::fs::remove_file(&lock).expect("the lock");
+
+    for (error, code, message) in [
+        (
+            (|| GitError::Timeout) as fn() -> GitError,
+            ErrorCode::OperationFailed,
+            "Git took too long to respond.",
+        ),
+        (
+            || GitError::Spawn,
+            ErrorCode::GitUnavailable,
+            "Git could not be started.",
+        ),
+    ] {
+        git.fail("config", error);
+        for (channel, request) in [
+            (SETTINGS_GET_GIT, json!({ "id": id })),
+            (SETTINGS_SAVE_GIT, save.clone()),
+            (REPOSITORY_GET_SIGNING_SETTINGS, json!({ "id": id })),
+            (REPOSITORY_SET_SIGNING_KEY, key.clone()),
+        ] {
+            refused(call(&app, channel, request).await, code, message);
+        }
+        git.fail("cat-file", error);
+        let request = json!({ "id": id, "objectId": repository.head().await, "kind": "commit" });
+        refused(call(&app, REPOSITORY_VERIFY_SIGNATURE, request).await, code, message);
+    }
+}

@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::signing::{lexically_normal, lock_path_of, resolve, write_private_copy, ConfigLock, FilePermissions};
+use super::signing::{
+    lexically_normal, lock_path_of, resolve, write_private_copy, ConfigLock, FilePermissions, LOCKED,
+};
 use crate::error::{Error, Result};
 use crate::git::{Environment, GitRun, RunOptions};
 use crate::git_args;
@@ -644,9 +646,7 @@ async fn save(
     }
     let mut lock = ConfigLock::acquire(lock_path_of(&before.path), FilePermissions::private())
         .await
-        .map_err(|_| {
-            Error::operation_failed("Cannot lock configuration. Check permissions or another Git settings writer.")
-        })?;
+        .map_err(|_| Error::operation_failed(LOCKED))?;
     let outcome = async {
         if read(runner, id, cwd, destination).await?.settings.snapshot != request.snapshot {
             return Err(stale());

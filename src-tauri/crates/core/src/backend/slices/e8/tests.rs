@@ -7,14 +7,18 @@ mod signing;
 mod statistics;
 mod workflows;
 
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::backend::testing::TestBackend;
 use crate::dto::{OperationStatus, RepositoryOperation};
-use crate::error::{BackendError, ErrorCode};
+use crate::error::{BackendError, ErrorCode, GitError, Result};
+use crate::git::{git_command_index, CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
 use crate::ipc::{Caller, Envelope, InspectorKind, WindowKind};
-use crate::testing::TempRepo;
+use crate::testing::{test_runner, TempRepo};
 
 type Answer = std::result::Result<Value, BackendError>;
 
@@ -24,6 +28,49 @@ const INSPECTORS: [InspectorKind; 3] = [
     InspectorKind::FileHistory,
     InspectorKind::Blame,
 ];
+
+/// The name of a Git command, and what it fails with.
+type Failure = (&'static str, fn() -> GitError);
+
+/// The installed Git, whose commands of one name can be made to fail.
+struct FailingGit {
+    inner: Arc<dyn GitRun>,
+    failing: Mutex<Option<Failure>>,
+}
+
+impl FailingGit {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: test_runner(),
+            failing: Mutex::new(None),
+        })
+    }
+
+    fn fail(&self, command: &'static str, error: fn() -> GitError) {
+        *self.failing.lock().unwrap() = Some((command, error));
+    }
+}
+
+#[async_trait]
+impl GitRun for FailingGit {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        let failing = *self.failing.lock().unwrap();
+        match failing {
+            Some((command, error)) if args.get(git_command_index(args)).is_some_and(|arg| arg == command) => {
+                Err(error().into())
+            }
+            _ => self.inner.run(args, options).await,
+        }
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+}
 
 #[track_caller]
 fn refused(answer: Answer, code: ErrorCode, message: &str) {

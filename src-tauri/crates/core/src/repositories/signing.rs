@@ -30,6 +30,8 @@ mod tests;
 const TIMEOUT_MS: u64 = 10_000;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+/// A configuration file that another program is writing, or whose folder may not be written to.
+pub(super) const LOCKED: &str = "Cannot lock configuration. Check permissions or another Git settings writer.";
 
 /// `repositorySigningModeSchema`: how one commit or tag is signed, whatever the configuration says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -487,7 +489,9 @@ pub async fn set_signing_key(
         return Ok(before);
     }
     let config = signing_config(runner, cwd).await?;
-    let mut lock = ConfigLock::acquire(lock_path_of(&config.path), config.permissions).await?;
+    let mut lock = ConfigLock::acquire(lock_path_of(&config.path), config.permissions)
+        .await
+        .map_err(|_| Error::operation_failed(LOCKED))?;
     let outcome = publish_signing_changes(runner, cwd, request, &config, &changes, &mut lock).await;
     drop(lock);
     outcome?;
