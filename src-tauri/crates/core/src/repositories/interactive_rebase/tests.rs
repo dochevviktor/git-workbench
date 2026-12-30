@@ -2542,6 +2542,33 @@ async fn an_ignored_file_in_the_way_stops_the_rebase_only_when_its_commit_is_app
     assert_eq!(f.repository.read("alpha.txt"), "mine\n");
 }
 
+/// Git writes no ISO date for such a commit, or none that is a date.
+#[tokio::test]
+async fn plans_commits_with_dates_outside_the_usual_range() {
+    let f = Fixture::new().await;
+    let parent = f.git(&["rev-parse", "HEAD"]).await;
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]).await;
+    for seconds in ["-300000000", "99999999999999"] {
+        let person = format!("Old <old@example.test> {seconds} +0000");
+        let file = f.repository.sibling("commit");
+        let content = format!("tree {tree}\nparent {parent}\nauthor {person}\ncommitter {person}\n\nOld\n");
+        std::fs::write(&file, content).unwrap();
+        let old = f
+            .git(&[
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                "--literally",
+                file.to_str().unwrap(),
+            ])
+            .await;
+        f.git(&["update-ref", "refs/heads/main", &old]).await;
+        let plan = f.plan(Some(&f.base)).await;
+        assert_eq!((plan.commits.len(), plan.commits[0].subject.as_str()), (7, "Old"));
+    }
+}
+
 /// Git rewrites the checked-out branch first. When it cannot move the other one, it stops with a
 /// rebase that has nothing left to do and that it refuses to continue.
 #[tokio::test]

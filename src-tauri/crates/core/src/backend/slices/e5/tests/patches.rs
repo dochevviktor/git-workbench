@@ -548,7 +548,8 @@ impl GitRun for Stopping {
 
 #[tokio::test]
 async fn a_patch_that_was_stopped_says_whether_files_were_changed() {
-    let errors: [(fn() -> GitError, FailureReason, &str); 2] = [
+    type Failure = fn() -> GitError;
+    let errors: [(Failure, FailureReason, &str); 2] = [
         (
             || GitError::Cancelled,
             FailureReason::Cancelled,

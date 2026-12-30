@@ -2712,7 +2712,8 @@ async fn an_ignored_file_in_the_way_stops_a_pick_and_a_revert_before_they_start(
 /// Nothing is said to be changed when the reset did not get that far, and it is not repeated.
 #[tokio::test]
 async fn a_reset_that_was_stopped_before_it_changed_anything_says_so() {
-    let errors: [(fn() -> GitError, FailureReason, &str); 2] = [
+    type Failure = fn() -> GitError;
+    let errors: [(Failure, FailureReason, &str); 2] = [
         (
             || GitError::Cancelled,
             FailureReason::Cancelled,
