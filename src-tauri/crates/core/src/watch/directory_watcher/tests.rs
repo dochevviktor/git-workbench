@@ -135,7 +135,12 @@ impl Fake {
     }
 
     fn watcher(&self, roots: Vec<WatchRoot>, events: &Events, limit: usize) -> DirectoryWatcher {
-        DirectoryWatcher::start(roots, Box::new(events.callback()), limit, self.open())
+        DirectoryWatcher::start(
+            roots,
+            Box::new(events.callback()),
+            Box::new(move |_| limit),
+            self.open(),
+        )
     }
 
     fn emit(&self, kind: EventKind, path: &Path) {
@@ -398,7 +403,7 @@ async fn does_not_follow_directory_symlinks_and_reports_fallback_when_a_watcher_
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, source.join("link")).unwrap();
     let events = Events::default();
-    let watcher = DirectoryWatcher::with_limit(hub(), worktree(&source), events.callback(), 2);
+    let watcher = DirectoryWatcher::with_limit(hub(), worktree(&source), events.callback(), Box::new(|_| 2));
     watcher.ready().await;
     // Reaching the limit is already known after enumeration; it must not need a native event.
     eventually("the bound is reported", || events.includes(WatchMode::Fallback)).await;
@@ -513,13 +518,11 @@ async fn shutdown_waits_for_a_walk_in_progress_and_leaves_no_directory_open() {
     });
     let events = Events::default();
     let watcher = fake.watcher(worktree(&repository), &events, 10);
-    // The walk is now listing `repository` and has stopped inside it.
+    // The walk has listed `repository` and has stopped before it lists `nested`.
     eventually("the walk reaches the nested directory", || {
         has_entered.try_recv().is_ok()
     })
     .await;
-    #[cfg(target_os = "linux")]
-    assert_eq!(open_handles_below(root.path()), std::slice::from_ref(&repository));
 
     watcher.dispose();
     let mut settled = Box::pin(watcher.settled());
@@ -812,7 +815,7 @@ async fn a_callback_can_drop_its_own_watcher() {
             drop(lock(&owned).take());
         }
     };
-    let watcher = DirectoryWatcher::start(worktree(&source), Box::new(changed), 10, fake.open());
+    let watcher = DirectoryWatcher::start(worktree(&source), Box::new(changed), Box::new(|_| 10), fake.open());
     watcher.ready().await;
     let settled = watcher.settled();
     *lock(&owned) = Some(watcher);
@@ -961,7 +964,7 @@ async fn ignores_reads_lock_files_and_the_object_store_of_a_git_directory() {
             WatchRoot::new(&repository, WatchRootKind::Worktree),
         ],
         &events,
-        DEFAULT_WATCH_LIMIT,
+        1_000,
     );
     watcher.ready().await;
     // Neither the object store nor, from the working tree, the Git directory is entered.
@@ -1035,11 +1038,7 @@ async fn a_source_directory_watches_a_repository_for_its_marker_only() {
     fs::write(mirror.join("HEAD"), "ref: refs/heads/main\n").unwrap();
     let events = Events::default();
     let fake = Fake::default();
-    let watcher = fake.watcher(
-        vec![WatchRoot::new(&source, WatchRootKind::Source)],
-        &events,
-        DEFAULT_WATCH_LIMIT,
-    );
+    let watcher = fake.watcher(vec![WatchRoot::new(&source, WatchRootKind::Source)], &events, 1_000);
     watcher.ready().await;
     assert_eq!(
         fake.watch_calls(),
@@ -1177,6 +1176,51 @@ async fn the_poll_reports_fallback_and_finds_what_no_event_announced() {
     settle(&watcher).await;
 }
 
+#[tokio::test]
+async fn nothing_is_reported_as_active_before_a_walk_has_shown_it() {
+    let root = temporary_directory("workbench-watcher-walking-");
+    let source = root.path().join("source");
+    let deep = source.join("deep");
+    fs::create_dir_all(&deep).unwrap();
+    let hold = |fake: &Fake| {
+        let (entered, has_entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        lock(&fake.0).gate = Some(Gate {
+            path: source.clone(),
+            entered,
+            release: released,
+        });
+        (has_entered, release)
+    };
+    let change = EventKind::Modify(ModifyKind::Data(DataChange::Content));
+    let events = Events::default();
+    let fake = Fake::default();
+    lock(&fake.0).refused.insert(deep.clone());
+    let (has_entered, release) = hold(&fake);
+    let watcher = fake.watcher(worktree(&source), &events, 10);
+    eventually("the first walk begins", || has_entered.try_recv().is_ok()).await;
+    fake.emit(change, &source.join("file"));
+    eventually("the change is reported", || events.count() > 0).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    release.send(()).unwrap();
+    watcher.ready().await;
+    quiet(&events).await;
+    events.take();
+
+    // Not every directory is watched after the first walk, and the second has not got that far.
+    let (has_entered, release) = hold(&fake);
+    lock(&fake.0).sink.as_ref().unwrap().lose(&source);
+    eventually("the second walk begins", || has_entered.try_recv().is_ok()).await;
+    events.take();
+    fake.emit(change, &source.join("file"));
+    eventually("the change is reported", || events.count() > 0).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    lock(&fake.0).refused.clear();
+    release.send(()).unwrap();
+    eventually("everything is watched", || events.includes(WatchMode::Active)).await;
+    settle(&watcher).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_backend_that_installs_its_watches_late_gets_one_more_walk() {
     let root = temporary_directory("workbench-watcher-batched-");
@@ -1210,6 +1254,91 @@ async fn a_backend_that_installs_its_watches_late_gets_one_more_walk() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_directories_nearest_to_the_root_are_watched_first() {
+    let root = temporary_directory("workbench-watcher-nearest-");
+    let source = root.path().join("source");
+    let names = ["a", "b", "c"].map(|name| source.join(name));
+    for near in &names {
+        fs::create_dir_all(near.join("deep").join("deeper")).unwrap();
+        fs::write(near.join("file"), "content\n").unwrap();
+    }
+    let events = Events::default();
+    let fake = Fake::default();
+    let watcher = fake.watcher(worktree(&source), &events, 5);
+    watcher.ready().await;
+    let nearest = || {
+        let [a, b, c] = names.clone();
+        sorted(vec![root.path().to_owned(), source.clone(), a, b, c])
+    };
+    assert_eq!(fake.watch_calls(), nearest());
+    pass(&watcher, 200).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    settle(&watcher).await;
+
+    // A tree that just fits is watched completely, whatever files there are besides.
+    for near in &names {
+        fs::remove_dir_all(near.join("deep")).unwrap();
+    }
+    let events = Events::default();
+    let fake = Fake::default();
+    let watcher = fake.watcher(worktree(&source), &events, 5);
+    watcher.ready().await;
+    assert_eq!(fake.watch_calls(), nearest());
+    pass(&watcher, 200).await;
+    assert_eq!(events.all(), []);
+    settle(&watcher).await;
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn takes_no_more_than_half_of_the_watches_that_are_left() {
+    assert_eq!(inotify::share_of(8_192, 0), 4_096);
+    assert_eq!(inotify::share_of(8_192, 8_000), 96);
+    assert_eq!(inotify::share_of(8_192, 9_000), 0);
+    assert_eq!(inotify::share_of(1_048_576, 100_000), 32_768);
+    // Others in the same hub count, a watcher's own watches do not.
+    let hub = Hub::default();
+    inotify::measure();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !inotify::measured() {
+        assert!(std::time::Instant::now() < deadline, "the system was not measured");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let share = inotify::share();
+    assert_eq!(hub.allowance(0), share / 2);
+    for index in 0..10 {
+        let path = PathBuf::from(format!("/{index}"));
+        lock(&hub.routes).paths.insert(path, Route::default());
+    }
+    assert_eq!(hub.allowance(10), share / 2);
+    assert_eq!(hub.allowance(4), share.saturating_sub(6) / 2);
+}
+
+/// More directories than were watched before the limit of the system was asked for.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_repository_with_many_directories_is_watched_completely() {
+    let root = temporary_directory("workbench-watcher-many-");
+    let repository = root.path().join("repository");
+    for first in 0..40 {
+        for second in 0..30 {
+            fs::create_dir_all(repository.join(format!("a{first}")).join(format!("b{second}"))).unwrap();
+        }
+    }
+    let events = Events::default();
+    let hub = hub();
+    eventually("the system is measured", inotify::measured).await;
+    let watcher = DirectoryWatcher::new(hub, worktree(&repository), events.callback());
+    watcher.ready().await;
+    quiet(&events).await;
+    assert!(!events.includes(WatchMode::Fallback));
+    fs::write(repository.join("a39").join("b29").join("file"), "content\n").unwrap();
+    eventually("the change is reported", || events.count() > 0).await;
+    assert_eq!(events.all()[0], WatchMode::Active);
+    settle(&watcher).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_tree_deeper_than_the_bound_is_watched_down_to_it() {
     let root = temporary_directory("workbench-watcher-depth-");
     let source = root.path().join("source");
@@ -1220,7 +1349,7 @@ async fn a_tree_deeper_than_the_bound_is_watched_down_to_it() {
     fs::create_dir_all(&deepest).unwrap();
     let events = Events::default();
     let fake = Fake::default();
-    let watcher = fake.watcher(worktree(&source), &events, DEFAULT_WATCH_LIMIT);
+    let watcher = fake.watcher(worktree(&source), &events, 1_000);
     watcher.ready().await;
     // The parent, the root at depth 0, and the directories at depths 1 to 24.
     assert_eq!(fake.watch_calls().len(), MAXIMUM_DEPTH + 2);

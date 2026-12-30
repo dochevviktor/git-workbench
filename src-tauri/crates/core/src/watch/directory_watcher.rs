@@ -8,9 +8,11 @@
 //! installs them is bounded, so that a very large tree costs a fixed amount instead of exhausting
 //! the operating system's watch limit:
 //!
-//! - at most [`DEFAULT_WATCH_LIMIT`] watched directories for all roots together, visited depth
-//!   first in the order the directories list their entries;
-//! - at most 50,000 directory entries read per walk, and no directory nested deeper than 24;
+//! - on Linux, the watchers of one [`WatchHub`] together take no more than half of the user's
+//!   inotify watches that other programs have left, and each of them no more than half of what
+//!   the others leave ([`Hub::allowance`]); elsewhere at most 1,024 directories each;
+//! - the directories nearest to each root come first;
+//! - at most 200,000 directory entries read per walk, and no directory nested deeper than 24;
 //! - symbolic links are never followed, `.git` is never entered from a working tree, and the
 //!   object store of a Git directory is never watched.
 //!
@@ -25,7 +27,7 @@
 //! default, shared with every other program). A directory that several watchers want is watched
 //! once and reported to each of them.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::future::Future;
@@ -46,10 +48,15 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 mod tests;
 
-/// How many directories one watcher watches unless its owner chooses another bound.
-pub const DEFAULT_WATCH_LIMIT: usize = 1024;
+/// How many directories one watcher watches where every watch costs a handle and a buffer.
+#[cfg(not(target_os = "linux"))]
+const WATCH_LIMIT: usize = 1024;
+/// How many directories the watchers of one hub watch together on Linux, however many inotify
+/// watches the user may have. Each one keeps about a kilobyte of kernel memory.
+#[cfg(target_os = "linux")]
+const MAXIMUM_WATCHES: usize = 32_768;
 /// Directory entries one walk reads before it gives up on the rest of the tree.
-const MAXIMUM_ENTRIES: usize = 50_000;
+const MAXIMUM_ENTRIES: usize = 200_000;
 const MAXIMUM_DEPTH: usize = 24;
 /// Events closer together than this are one change.
 const QUIET_PERIOD: Duration = Duration::from_millis(180);
@@ -129,6 +136,8 @@ pub struct WatchHub {
 
 impl WatchHub {
     pub fn new() -> Self {
+        #[cfg(target_os = "linux")]
+        inotify::measure();
         Self::default()
     }
 }
@@ -155,33 +164,31 @@ impl std::fmt::Debug for DirectoryWatcher {
         formatter
             .debug_struct("DirectoryWatcher")
             .field("roots", &self.shared.roots)
-            .field("limit", &self.shared.limit)
             .field("closed", &self.shared.is_closed())
             .finish_non_exhaustive()
     }
 }
 
 impl DirectoryWatcher {
-    /// Watches `roots` with the default bound. `changed` is called after each debounced burst of
-    /// native events, when the watch coverage changes, and at every poll.
+    /// Watches `roots`. `changed` is called after each debounced burst of native events, when the
+    /// watch coverage changes, and at every poll.
     pub fn new(hub: &WatchHub, roots: Vec<WatchRoot>, changed: impl Fn(WatchMode) + Send + Sync + 'static) -> Self {
-        Self::with_limit(hub, roots, changed, DEFAULT_WATCH_LIMIT)
+        let shared = Arc::clone(&hub.hub);
+        Self::with_limit(hub, roots, changed, Box::new(move |own| shared.allowance(own)))
     }
 
-    /// Like [`new`](Self::new), watching at most `limit` directories. The parent of each root
-    /// counts: it is watched for the root itself appearing, disappearing or being replaced.
-    pub fn with_limit(
+    fn with_limit(
         hub: &WatchHub,
         roots: Vec<WatchRoot>,
         changed: impl Fn(WatchMode) + Send + Sync + 'static,
-        limit: usize,
+        limit: Limit,
     ) -> Self {
         let hub = Arc::clone(&hub.hub);
         let open = move |sink| Some(Box::new(Hub::join(&hub, sink)) as Box<dyn Backend>);
         Self::start(roots, Box::new(changed), limit, Box::new(open))
     }
 
-    fn start(roots: Vec<WatchRoot>, changed: Changed, limit: usize, open_backend: OpenBackend) -> Self {
+    fn start(roots: Vec<WatchRoot>, changed: Changed, limit: Limit, open_backend: OpenBackend) -> Self {
         let shared = Arc::new(Shared {
             roots,
             limit,
@@ -190,6 +197,7 @@ impl DirectoryWatcher {
             runtime: tokio::runtime::Handle::current(),
             closed: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
+            failing: AtomicBool::new(false),
             reconcile_again: AtomicBool::new(false),
             filters: Mutex::new(HashMap::new()),
             lost: Mutex::new(HashSet::new()),
@@ -260,6 +268,10 @@ impl Drop for DirectoryWatcher {
 
 type Changed = Box<dyn Fn(WatchMode) + Send + Sync>;
 
+/// How many directories a watcher may watch that watches the given number now. The parent of each
+/// root counts: it is watched for the root itself appearing, disappearing or being replaced.
+type Limit = Box<dyn Fn(usize) -> usize + Send + Sync>;
+
 /// What `settled` and `ready` wait for.
 #[derive(Debug, Clone, Copy)]
 struct Progress {
@@ -298,15 +310,18 @@ impl Burst {
 
 struct Shared {
     roots: Vec<WatchRoot>,
-    limit: usize,
+    limit: Limit,
     changed: Changed,
     open_backend: OpenBackend,
     /// Native events arrive on the backend's own thread; the clock is read through the runtime
     /// so that every timestamp comes from the clock the timers use.
     runtime: tokio::runtime::Handle,
     closed: AtomicBool,
-    /// Part of the tree is not watched.
+    /// Part of the tree is not watched, as far as the last complete walk and the failures since
+    /// then tell.
     degraded: AtomicBool,
+    /// A watch has failed since the last walk began.
+    failing: AtomicBool,
     /// The directory topology may have changed since the last walk began.
     reconcile_again: AtomicBool,
     /// The filters of the watched directories. Never held across a call into the backend, whose
@@ -382,8 +397,9 @@ impl Shared {
         (self.changed)(mode);
     }
 
+    /// Until the first walk has finished nobody knows what is watched.
     fn mode(&self) -> WatchMode {
-        if self.degraded.load(Ordering::SeqCst) {
+        if self.degraded.load(Ordering::SeqCst) || !self.progress.borrow().ready {
             WatchMode::Fallback
         } else {
             WatchMode::Active
@@ -548,6 +564,8 @@ impl EventSink {
             return;
         }
         lock(&shared.lost).extend(paths.iter().cloned());
+        // In this order: a walk that ends now reads them the other way round.
+        shared.failing.store(true, Ordering::SeqCst);
         shared.degraded.store(true, Ordering::SeqCst);
         shared.notify(true);
     }
@@ -650,6 +668,75 @@ struct Hub {
     /// Taken by the native watcher's thread for every event, so never held across a call into
     /// the native watcher.
     routes: Arc<Mutex<Routes>>,
+}
+
+/// The inotify watches of the user, which all of the user's programs share. A program that takes
+/// the last one leaves the others, such as an editor, without a way to notice changes.
+#[cfg(target_os = "linux")]
+mod inotify {
+    use std::sync::{Once, OnceLock};
+
+    /// What Linux allowed before it took the size of the memory into account.
+    const FORMER_DEFAULT: usize = 8_192;
+    /// What this process takes until it knows better.
+    const PROVISIONAL_SHARE: usize = 2_048;
+
+    static SHARE: OnceLock<usize> = OnceLock::new();
+
+    /// How many watches this process may take: half of those that nobody used when it started, up
+    /// to [`MAXIMUM_WATCHES`](super::MAXIMUM_WATCHES). Does not wait for [`measure`]; a watcher
+    /// that wants more looks again at its next walk.
+    pub(super) fn share() -> usize {
+        SHARE.get().copied().unwrap_or(PROVISIONAL_SHARE)
+    }
+
+    /// Finds out, once and on a thread of its own, what the system allows and what is in use: that
+    /// takes a tenth of a second or more, and nobody should wait for it to open a repository.
+    pub(super) fn measure() {
+        static STARTED: Once = Once::new();
+        STARTED.call_once(|| {
+            std::thread::spawn(|| {
+                let allowed = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
+                    .ok()
+                    .and_then(|text| text.trim().parse().ok())
+                    .unwrap_or(FORMER_DEFAULT);
+                SHARE.get_or_init(|| share_of(allowed, used_by_others()));
+            });
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn measured() -> bool {
+        SHARE.get().is_some()
+    }
+
+    pub(super) fn share_of(allowed: usize, used: usize) -> usize {
+        (allowed.saturating_sub(used) / 2).min(super::MAXIMUM_WATCHES)
+    }
+
+    /// The watches of the other processes this one may look into, which are those of the same
+    /// user.
+    fn used_by_others() -> usize {
+        let own = std::process::id().to_string();
+        let mut used = 0;
+        for process in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let name = process.file_name();
+            let is_process = name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
+            if !is_process || name == own.as_str() {
+                continue;
+            }
+            let descriptors = std::fs::read_dir(process.path().join("fd"));
+            for descriptor in descriptors.into_iter().flatten().flatten() {
+                if std::fs::read_link(descriptor.path()).is_ok_and(|target| target.as_os_str() == "anon_inode:inotify")
+                {
+                    let details = process.path().join("fdinfo").join(descriptor.file_name());
+                    let text = std::fs::read_to_string(details).unwrap_or_default();
+                    used += text.lines().filter(|line| line.starts_with("inotify ")).count();
+                }
+            }
+        }
+        used
+    }
 }
 
 /// Who is told about which directory.
@@ -760,6 +847,20 @@ impl Hub {
             queued: Vec::new(),
             may_open: true,
         }
+    }
+
+    /// How many directories a watcher may watch that watches `own` of them now: half of what the
+    /// others leave of the application's share, so that there is always something left for the
+    /// next repository. Watchers that all want more end up with equal parts.
+    #[cfg(target_os = "linux")]
+    fn allowance(&self, own: usize) -> usize {
+        let others = lock(&self.routes).paths.len().saturating_sub(own);
+        inotify::share().saturating_sub(others) / 2
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn allowance(&self, _own: usize) -> usize {
+        WATCH_LIMIT
     }
 
     /// Fails when the operating system has no watch instance left to give.
@@ -1049,6 +1150,10 @@ impl Topology {
 struct Walk<'a> {
     shared: &'a Arc<Shared>,
     topology: &'a mut Topology,
+    /// How many directories may be wanted.
+    limit: usize,
+    /// Part of the tree is not watched.
+    degraded: bool,
     wanted: HashSet<PathBuf>,
     filters: HashMap<PathBuf, Filter>,
     /// Directories whose watch this pass removed because it no longer served them.
@@ -1060,10 +1165,6 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn degrade(&self) {
-        self.shared.degraded.store(true, Ordering::SeqCst);
-    }
-
     fn install(&mut self, path: &Path) -> bool {
         if self.topology.backend.is_none() {
             if self.backend_unavailable {
@@ -1106,8 +1207,8 @@ impl Walk<'_> {
         if self.wanted.contains(path) {
             return;
         }
-        if self.wanted.len() >= shared.limit {
-            self.degrade();
+        if self.wanted.len() >= self.limit {
+            self.degraded = true;
             return;
         }
         self.wanted.insert(path.to_owned());
@@ -1117,26 +1218,37 @@ impl Walk<'_> {
         if self.install(path) {
             self.topology.watchers.insert(path.to_owned());
         } else {
-            self.degrade();
+            self.degraded = true;
         }
     }
 
-    fn visit(&mut self, path: &Path, kind: WatchRootKind, depth: usize) {
-        if self.shared.is_closed()
-            || self.wanted.len() >= self.shared.limit
-            || self.entries >= MAXIMUM_ENTRIES
-            || depth > MAXIMUM_DEPTH
-        {
-            self.degrade();
-            return;
-        }
-        // A directory that has vanished or cannot be read is a gap in the coverage.
-        if self.visit_directory(path, kind, depth).is_err() {
-            self.degrade();
+    /// Watches the directories of a root, the nearest ones first.
+    fn visit(&mut self, root: &Path, kind: WatchRootKind) {
+        let mut pending = VecDeque::from([(root.to_owned(), 0)]);
+        while let Some((path, depth)) = pending.pop_front() {
+            if self.shared.is_closed()
+                || self.wanted.len() >= self.limit
+                || self.entries >= MAXIMUM_ENTRIES
+                || depth > MAXIMUM_DEPTH
+            {
+                self.degraded = true;
+                return;
+            }
+            // A directory that has vanished or cannot be read is a gap in the coverage.
+            if self.visit_directory(&path, kind, depth, &mut pending).is_err() {
+                self.degraded = true;
+            }
         }
     }
 
-    fn visit_directory(&mut self, path: &Path, kind: WatchRootKind, depth: usize) -> std::io::Result<()> {
+    /// Watches one directory and adds those in it to the ones still to visit.
+    fn visit_directory(
+        &mut self,
+        path: &Path,
+        kind: WatchRootKind,
+        depth: usize,
+        pending: &mut VecDeque<(PathBuf, usize)>,
+    ) -> std::io::Result<()> {
         // Not followed: a symbolic link is not a directory here, whatever it points at.
         let info = std::fs::symlink_metadata(path)?;
         if !info.is_dir() || self.shared.is_closed() {
@@ -1169,8 +1281,8 @@ impl Walk<'_> {
         for entry in std::fs::read_dir(path)? {
             let entry = entry?;
             self.entries += 1;
-            if self.shared.is_closed() || self.entries >= MAXIMUM_ENTRIES || self.wanted.len() >= self.shared.limit {
-                self.degrade();
+            if self.shared.is_closed() || self.entries >= MAXIMUM_ENTRIES {
+                self.degraded = true;
                 break;
             }
             let file_type = entry.file_type()?;
@@ -1178,7 +1290,11 @@ impl Walk<'_> {
             if !file_type.is_dir() || name == ".git" || (kind == WatchRootKind::Git && name == "objects") {
                 continue;
             }
-            self.visit(&entry.path(), kind, depth + 1);
+            if self.wanted.len() + pending.len() >= self.limit {
+                self.degraded = true;
+                break;
+            }
+            pending.push_back((entry.path(), depth + 1));
         }
         Ok(())
     }
@@ -1192,13 +1308,14 @@ fn reconcile(shared: &Arc<Shared>) {
     let Some(mut topology) = lock(&shared.topology).take() else {
         return;
     };
-    let previous_degraded = shared.degraded.swap(false, Ordering::SeqCst);
+    let previous_degraded = shared.degraded.load(Ordering::SeqCst);
+    shared.failing.store(false, Ordering::SeqCst);
     let previous_count = topology.watchers.len();
 
     let lost = std::mem::take(&mut *lock(&shared.lost));
     let mut dropped = Vec::new();
     if !lost.is_empty() {
-        let below = |watched: &&PathBuf| lost.iter().any(|path| watched.starts_with(path));
+        let below = |watched: &&PathBuf| watched.ancestors().any(|path| lost.contains(path));
         dropped = topology.watchers.iter().filter(below).cloned().collect();
         for path in &dropped {
             topology.unwatch(path, false);
@@ -1207,6 +1324,8 @@ fn reconcile(shared: &Arc<Shared>) {
 
     let mut walk = Walk {
         shared,
+        limit: (shared.limit)(previous_count),
+        degraded: false,
         topology: &mut topology,
         wanted: HashSet::new(),
         filters: HashMap::new(),
@@ -1225,12 +1344,13 @@ fn reconcile(shared: &Arc<Shared>) {
             };
             walk.add(parent, Some(name));
         }
-        walk.visit(&root.path, root.kind, 0);
+        walk.visit(&root.path, root.kind);
     }
     let Walk {
         wanted,
         filters,
         dropped,
+        mut degraded,
         ..
     } = walk;
 
@@ -1252,11 +1372,11 @@ fn reconcile(shared: &Arc<Shared>) {
         if commit.broken {
             topology.backend = None;
             topology.watchers.clear();
-            shared.degraded.store(true, Ordering::SeqCst);
+            degraded = true;
         } else {
             for path in &commit.failed {
                 topology.watchers.remove(path);
-                shared.degraded.store(true, Ordering::SeqCst);
+                degraded = true;
             }
             if commit.installed {
                 // Entries created between a directory's listing and its watch were seen by
@@ -1264,6 +1384,12 @@ fn reconcile(shared: &Arc<Shared>) {
                 shared.reconcile_again.store(true, Ordering::SeqCst);
             }
         }
+    }
+
+    // Only now: until the walk is complete, what the last one found holds.
+    shared.degraded.store(degraded, Ordering::SeqCst);
+    if shared.failing.load(Ordering::SeqCst) {
+        shared.degraded.store(true, Ordering::SeqCst);
     }
 
     // Publish known coverage changes even if the operating system delivers no native event.
