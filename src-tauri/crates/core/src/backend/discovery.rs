@@ -12,7 +12,7 @@ use crate::error::{Error, ErrorCode, GitError, Result};
 use crate::git::{CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::process::{canonicalize, canonicalize_blocking};
-use crate::repositories::remote::is_allowed_remote_url;
+use crate::repositories::remote::{remote_url_problem, RemoteUrlProblem};
 use crate::stores::support::{basename, is_absolute_path, trim};
 
 /// How long a read that a window waits for may take.
@@ -384,12 +384,16 @@ impl Backend {
             .map_err(|error| Error::internal(format!("The repository topology could not be read: {error}")))?
     }
 
-    /// Whether the configured URL of `remote` uses a transport the application talks to. A remote
-    /// Git cannot name is not allowed.
-    pub async fn remote_transport_allowed(&self, cwd: impl AsRef<Path>, remote: &str) -> Result<bool> {
+    /// Why the application does not contact `remote` at its configured URL, if there is a reason.
+    /// A remote Git cannot name has no address it could use.
+    pub async fn configured_url_problem(
+        &self,
+        cwd: impl AsRef<Path>,
+        remote: &str,
+    ) -> Result<Option<RemoteUrlProblem>> {
         match self.run_read(&git_args!["remote", "get-url", "--", remote], cwd).await {
-            Ok(result) => Ok(is_allowed_remote_url(trim(&result.text()))),
-            Err(error) if error.is_git_command() => Ok(false),
+            Ok(result) => Ok(remote_url_problem(trim(&result.text()))),
+            Err(error) if error.is_git_command() => Ok(Some(RemoteUrlProblem::Invalid)),
             Err(error) => Err(error),
         }
     }

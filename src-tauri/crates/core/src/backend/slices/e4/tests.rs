@@ -216,6 +216,26 @@ async fn refuses_an_existing_local_command_transport_before_running_network_work
     assert_eq!(refused.status, OperationStatus::Failed);
     assert_eq!(refused.failure_reason, Some(FailureReason::Other));
     assert!(refused.message.contains("will not run"), "{}", refused.message);
+
+    // A password or an address that is none is not a transport, and has another remedy.
+    for (url, expected) in [
+        (
+            "https://user:secret@example.invalid/repo.git",
+            "The URL of 'danger' contains a password, a token or other sign-in details. Remove them from the URL in Remotes; a Git credential helper or an SSH agent can supply them.",
+        ),
+        (
+            "https://exa mple.invalid/repo.git",
+            "The URL of 'danger' is not an address Git can use. Correct it in Remotes first.",
+        ),
+    ] {
+        site.git(&["config", "remote.danger.url", url]).await;
+        let refused = site
+            .network(json!({ "kind": "fetch", "remote": "danger", "prune": false, "tags": false }))
+            .await;
+        assert_eq!(refused.status, OperationStatus::Failed);
+        assert_eq!(refused.message, expected);
+        assert_eq!(refused.output, "");
+    }
 }
 
 #[tokio::test]

@@ -32,7 +32,7 @@ use crate::repositories::reference::{
     apply_reference_action, read_reference_context, ReferenceActionInput, ReferenceContextInput, ReferencePurpose,
     RepositoryReferenceAction, RepositoryReferenceContext,
 };
-use crate::repositories::remote::read_remotes;
+use crate::repositories::remote::{read_remotes, RemoteUrlProblem};
 use crate::watch::background_fetch_scheduler::BackgroundFetchTarget;
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
@@ -50,12 +50,23 @@ fn quoted_command(args: &[String]) -> String {
         .join(" ")
 }
 
-fn refused_transport(remote: &str) -> OperationOutcome {
-    OperationOutcome::failed(
-        format!("Git Workbench will not run the configured transport for '{remote}'. Replace its URL first."),
-        "",
-    )
-    .reason(FailureReason::Other)
+/// Why the configured URL of `remote` is not used, and what to do about it.
+fn url_refusal(remote: &str, problem: RemoteUrlProblem) -> String {
+    match problem {
+        RemoteUrlProblem::Transport => {
+            format!("Git Workbench will not run the configured transport for '{remote}'. Replace its URL first.")
+        }
+        RemoteUrlProblem::Credentials => format!(
+            "The URL of '{remote}' contains a password, a token or other sign-in details. Remove them from the URL in Remotes; a Git credential helper or an SSH agent can supply them."
+        ),
+        RemoteUrlProblem::Invalid => {
+            format!("The URL of '{remote}' is not an address Git can use. Correct it in Remotes first.")
+        }
+    }
+}
+
+fn refused_url(remote: &str, problem: RemoteUrlProblem) -> OperationOutcome {
+    OperationOutcome::failed(url_refusal(remote, problem), "").reason(FailureReason::Other)
 }
 
 /// What the reference service needs to read the worktree of `session`.
@@ -194,8 +205,8 @@ impl Job {
             named.into_iter().collect()
         };
         for remote in contacted {
-            if !backend.remote_transport_allowed(&cwd, remote).await? {
-                return Ok(refused_transport(remote));
+            if let Some(problem) = backend.configured_url_problem(&cwd, remote).await? {
+                return Ok(refused_url(remote, problem));
             }
         }
         let mut reviewed = None;
@@ -377,8 +388,8 @@ impl Job {
             .as_deref()
             .filter(|remote| !named && !remote.is_empty());
         if let Some(remote) = upstream {
-            if !backend.remote_transport_allowed(cwd, remote).await? {
-                return Ok(refused_transport(remote));
+            if let Some(problem) = backend.configured_url_problem(cwd, remote).await? {
+                return Ok(refused_url(remote, problem));
             }
         }
         let recovery = read_recovery(
@@ -503,8 +514,8 @@ async fn fast_forward(
     if context.pending_operation.is_some() {
         return Err(Error::operation_failed("Finish the pending Git operation first."));
     }
-    if !backend.remote_transport_allowed(cwd, upstream_remote).await? {
-        return Ok(refused_transport(upstream_remote));
+    if let Some(problem) = backend.configured_url_problem(cwd, upstream_remote).await? {
+        return Ok(refused_url(upstream_remote, problem));
     }
     let runner = backend.runner();
     let fetch = run_network_operation(
