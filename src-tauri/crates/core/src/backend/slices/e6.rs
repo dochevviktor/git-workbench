@@ -142,7 +142,7 @@ pub(crate) fn register(router: &mut Router, backend: &Arc<Backend>) {
         |backend, caller, request| async move { ai::configure(&backend, caller.owner_id, request).await },
     );
     route(router, backend, channels::AI_DISABLE, |backend, _, (): ()| async move {
-        Ok(backend.extension::<Services>().ai.disable())
+        Ok(ai::disable(&backend))
     });
     route(
         router,

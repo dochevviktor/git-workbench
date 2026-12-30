@@ -10,6 +10,7 @@ import {
 } from '../../../common/ipc/ai';
 import { unwrapResult } from '../../../common/ipc/result';
 import { useRequestPreference } from '../hooks/use-request-preference';
+import { followAiSettings } from '../lib/ai-settings';
 import './ai.css';
 
 function errorText(reason: unknown) {
@@ -58,29 +59,41 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
   const [tab, setTab] = useState<'provider' | 'prompts'>('provider');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const request = { model, provider, commitPrompt, reviewPrompt, remember };
+  const form = useRef(request);
+  useEffect(() => {
+    form.current = request;
+  });
+  const shown = useRef<AiSettings>(undefined);
   useEffect(() => {
     let current = true;
-    void window.desktop?.ai
-      .getSettings()
-      .then(unwrapResult)
-      .then((value) => {
-        if (current) {
+    const load = () => {
+      void window.desktop?.ai
+        .getSettings()
+        .then(unwrapResult)
+        .then((value) => {
+          if (!current) return;
+          const next = followAiSettings(form.current, shown.current, value);
+          if (value.enabled || !shown.current) shown.current = value;
           setSettings(value);
-          setModel(value.model ?? '');
-          setProvider(value.provider);
-          setCommitPrompt(value.commitPrompt);
-          setReviewPrompt(value.reviewPrompt);
-          setRemember(value.remember);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (current) setError(errorText(reason));
-      });
+          setModel(next.model);
+          setProvider(next.provider);
+          setCommitPrompt(next.commitPrompt);
+          setReviewPrompt(next.reviewPrompt);
+          setRemember(next.remember);
+        })
+        .catch((reason: unknown) => {
+          if (current) setError(errorText(reason));
+        });
+    };
+    load();
+    // Another window can configure or disable AI while this dialog is open.
+    const release = window.desktop?.settings.onChanged(load);
     return () => {
       current = false;
+      release?.();
     };
   }, []);
-  const request = { model, provider, commitPrompt, reviewPrompt, remember };
   const agent = provider !== 'openai' && provider !== 'ollama';
   const usesKey = provider === 'openai' || provider === 'cursor';
   const sameProvider = provider === settings?.provider;
@@ -404,17 +417,23 @@ export function AiRequestDialog({
   const [sent, setSent] = useState(false);
   useEffect(() => {
     let current = true;
-    void window.desktop?.ai
-      .getSettings()
-      .then(unwrapResult)
-      .then((value) => {
-        if (current) setSettings(value);
-      })
-      .catch((reason: unknown) => {
-        if (current) setError(errorText(reason));
-      });
+    const load = () => {
+      void window.desktop?.ai
+        .getSettings()
+        .then(unwrapResult)
+        .then((value) => {
+          if (current) setSettings(value);
+        })
+        .catch((reason: unknown) => {
+          if (current) setError(errorText(reason));
+        });
+    };
+    load();
+    // Another window can configure or disable AI while this dialog is open.
+    const release = window.desktop?.settings.onChanged(load);
     return () => {
       current = false;
+      release?.();
     };
   }, [configuring]);
   useEffect(() => {

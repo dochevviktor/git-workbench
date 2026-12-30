@@ -57,6 +57,22 @@ async fn repository_ownership_tab_close_reload_and_window_disposal_invalidate_pr
     assert_eq!(f.app.http.request_count(), 0);
 }
 
+/// The configuration is the application's, so every window has to hear of a change.
+#[tokio::test]
+async fn tells_every_window_when_ai_is_configured_or_disabled() {
+    let f = Fixture::new().await;
+    let events = || f.app.events(2, EVENT_SETTINGS_CHANGED).len();
+    assert_eq!(events(), 0);
+    let request = json!({ "provider": "ollama", "model": "local" });
+    f.ask(AI_CONFIGURE, request).await;
+    assert_eq!(events(), 1);
+    // The dialog for the key file is dismissed.
+    f.ask(AI_CONFIGURE, json!({ "model": "test-model" })).await;
+    assert_eq!(events(), 1);
+    f.ask(AI_DISABLE, Value::Null).await;
+    assert_eq!(events(), 2);
+}
+
 #[tokio::test]
 async fn sends_a_reviewed_preview_once_and_never_answers_with_the_credential() {
     let f = Fixture::with_ai().await;

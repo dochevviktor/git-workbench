@@ -6,7 +6,9 @@ import type {
   RepositoryHistoryReference,
   RepositoryOperation,
 } from '../../src/common/ipc/contracts';
+import type { AiSettings } from '../../src/common/ipc/ai';
 import { compactMenu, menuSeparator, planned } from '../../src/frontend/react/components/menu/menu-model';
+import { followAiSettings } from '../../src/frontend/react/lib/ai-settings';
 import { changeDetail, statusBadge } from '../../src/frontend/react/lib/change-status';
 import {
   keptMerge,
@@ -500,6 +502,47 @@ describe('merges saved in an external tool', () => {
     expect(mergeNotice(draft, { snapshot: 'new' } as RepositoryConflictState)).toMatch(/changed/u);
     expect(keptMerge(draft)).toContain('/tmp/merge');
     expect(keptMerge({ path: 'a.txt', snapshot: 'old', content: '' })).toBe('');
+  });
+});
+
+describe('the AI settings form while another window changes the settings', () => {
+  const before: AiSettings = {
+    enabled: true,
+    provider: 'ollama',
+    model: 'small',
+    storage: 'session',
+    remember: false,
+    commitPrompt: 'Commit.',
+    reviewPrompt: 'Review.',
+    executable: null,
+  };
+  const after: AiSettings = { ...before, provider: 'openai', model: 'large', commitPrompt: 'Short commit.' };
+  const { model, provider, commitPrompt, reviewPrompt, remember } = before;
+  const form = { model: model ?? '', provider, commitPrompt, reviewPrompt, remember };
+
+  it('shows the settings at first and follows them where nothing was edited', () => {
+    const next = {
+      model: 'large',
+      provider: 'openai',
+      commitPrompt: 'Short commit.',
+      reviewPrompt,
+      remember,
+    };
+    expect(followAiSettings(form, undefined, after)).toEqual(next);
+    expect(followAiSettings(form, before, after)).toEqual(next);
+  });
+
+  it('keeps the form when AI is turned off, so that it can be turned on again', () => {
+    const off: AiSettings = { ...before, enabled: false, provider: 'openai', model: null };
+    expect(followAiSettings(form, before, off)).toEqual(form);
+    expect(followAiSettings(form, undefined, off)).toMatchObject({ provider: 'openai', model: '' });
+  });
+
+  it('keeps what was edited, and a model with its provider', () => {
+    const edited = { ...form, model: 'other', reviewPrompt: 'Mine.' };
+    expect(followAiSettings(edited, before, after)).toEqual({ ...edited, commitPrompt: 'Short commit.' });
+    const switched = { ...form, provider: 'claude' as const, model: '' };
+    expect(followAiSettings(switched, before, after)).toMatchObject({ provider: 'claude', model: '' });
   });
 });
 

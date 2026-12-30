@@ -16,7 +16,8 @@ use crate::shell::OpenDialog;
 /// Sets up a provider. The user selects the key file or the agent program in a dialog.
 pub(super) async fn configure(backend: &Arc<Backend>, owner_id: OwnerId, request: AiConfigure) -> Result<AiSettings> {
     let services = backend.extension::<Services>();
-    services
+    let before = services.ai.get_settings().await?;
+    let settings = services
         .ai
         .configure(owner_id, request, |kind| {
             let title = match kind {
@@ -29,7 +30,19 @@ pub(super) async fn configure(backend: &Arc<Backend>, owner_id: OwnerId, request
             };
             async move { pick_file(backend, owner_id, dialog).await }
         })
-        .await
+        .await?;
+    // A dismissed dialog changed nothing.
+    if settings != before {
+        backend.settings_changed();
+    }
+    Ok(settings)
+}
+
+/// Turns AI off in every window.
+pub(super) fn disable(backend: &Arc<Backend>) -> AiSettings {
+    let settings = backend.extension::<Services>().ai.disable();
+    backend.settings_changed();
+    settings
 }
 
 /// Collects what would be sent, for review. Nothing is transmitted.
