@@ -133,8 +133,8 @@ pub(super) async fn apply_action(
 /// `repository:preview-push`: reviews a force push and keeps the review for the confirmation.
 ///
 /// The review is made for the tab as it was when the request arrived. When the tab or the window
-/// was closed while Git was being asked, the reviews of that window and repository are dropped
-/// and the request fails, so a review never outlives the tab it was shown in.
+/// was closed while Git was being asked, the review is dropped and the request fails, so a review
+/// never outlives the tab it was shown in. One made for a tab opened since is left alone.
 pub(super) async fn preview_push(
     backend: &Arc<Backend>,
     owner_id: OwnerId,
@@ -160,7 +160,7 @@ pub(super) async fn preview_push(
         Ok(())
     });
     if let Err(error) = still_open {
-        reviews.store().release(Some(owner_id), Some(&request.id));
+        reviews.store().forget(&preview.token);
         return Err(error);
     }
     Ok(preview)

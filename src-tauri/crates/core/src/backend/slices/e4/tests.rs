@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -859,6 +860,56 @@ async fn forgets_a_push_review_when_its_tab_closes() {
         .await;
     assert_eq!(pushed.status, OperationStatus::Failed);
     assert_eq!(pushed.message, "Review the force push before confirming it.");
+}
+
+/// Whether this is the first time a review asks where a push would go.
+fn is_first_destination(args: &[String]) -> bool {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    args.iter().any(|argument| argument == "--push") && !ASKED.swap(true, Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_push_review_of_a_closed_tab_does_not_take_that_of_the_reopened_one_along() {
+    let slow = DelayedRunner {
+        inner: test_runner(),
+        matches: is_first_destination,
+        delay: Duration::from_millis(1_500),
+    };
+    let app = TestBackend::builder().runner(Arc::new(slow)).build();
+    let site = Site::with(app, Fixture::published().await).await;
+    site.fixture.local.commit_file("file.txt", "two\n", "local").await;
+    let request = json!({
+        "id": site.id,
+        "remote": "origin",
+        "tags": false,
+        "targets": [{ "fullName": "refs/heads/main", "remoteBranch": "main" }],
+    });
+    let review = || {
+        site.app
+            .call::<RepositoryPushPreview>(1, channels::REPOSITORY_PREVIEW_PUSH, request.clone())
+    };
+    let (late, current) = tokio::join!(review(), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        site.app
+            .call::<Value>(1, channels::REPOSITORY_CLOSE, json!({ "id": site.id }))
+            .await
+            .unwrap();
+        site.app.open(1, &site.fixture.local).await;
+        review().await.unwrap()
+    });
+    assert_eq!(late.unwrap_err().code, ErrorCode::RepositoryNotOpen);
+    let pushed = site
+        .network(json!({
+            "kind": "push",
+            "remote": "origin",
+            "targets": [{ "fullName": "refs/heads/main", "remoteBranch": "main" }],
+            "setUpstream": false,
+            "force": "with-lease",
+            "tags": false,
+            "previewToken": current.token,
+        }))
+        .await;
+    assert_eq!(pushed.status, OperationStatus::Succeeded, "{pushed:?}");
 }
 
 // ----- tests/unit/review-regressions.test.ts -----

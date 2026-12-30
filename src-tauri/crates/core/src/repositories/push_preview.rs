@@ -329,6 +329,11 @@ impl PushPreviewStore {
         Ok(args)
     }
 
+    /// Forgets one review.
+    pub fn forget(&self, token: &str) {
+        lock(&self.entries).retain(|entry| entry.preview.token != token);
+    }
+
     /// Forgets the reviews of one window, of one repository, of both, or all of them.
     pub fn release(&self, owner_id: Option<OwnerId>, repository_id: Option<&str>) {
         lock(&self.entries).retain(|entry| {
