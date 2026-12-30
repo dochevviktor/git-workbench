@@ -22,7 +22,7 @@ use crate::ipc::validate::{is_object_id, is_repository_id};
 use crate::process::canonicalize;
 use crate::repositories::history_operation::read_hidden_edits;
 use crate::repositories::topology_paths::topology_path_fingerprint;
-use crate::repositories::working_tree::{parse_working_tree_status, RawWorkingChangeKind};
+use crate::repositories::working_tree::{is_revision_path, parse_working_tree_status, RawWorkingChangeKind};
 
 const SUBMODULE_LIMIT: usize = 1_000;
 const DEPTH_LIMIT: usize = 16;
@@ -374,8 +374,13 @@ async fn read_parent_statuses(
     cwd: &Path,
     paths: &[String],
 ) -> Result<Vec<(String, ParentStatus)>> {
-    let mut statuses = Vec::new();
-    let mut rest = paths;
+    // A path too long to be listed can also be too long for a command line.
+    let (paths, too_long): (Vec<String>, Vec<String>) = paths.iter().cloned().partition(|path| is_revision_path(path));
+    let mut statuses: Vec<_> = too_long
+        .into_iter()
+        .map(|path| (path, ParentStatus::UNREADABLE))
+        .collect();
+    let mut rest = &paths[..];
     while !rest.is_empty() {
         // Windows limits a command line to 32,767 characters.
         let mut length = 0;
