@@ -251,8 +251,9 @@ impl RepositoryTabStore {
         .await
     }
 
-    /// Closes a tab and remembers it as the most recently closed one.
-    pub async fn remove_tab(&self, id: &str) -> Result<()> {
+    /// Closes a tab and remembers it as the most recently closed one. When it was active, `next`
+    /// becomes active, saved together with the rest.
+    pub async fn remove_tab(&self, id: &str, next: Option<&str>) -> Result<()> {
         self.change(|state| {
             let closed = state.tabs.iter().find(|tab| tab.id == id).cloned();
             let was_open = closed.is_some();
@@ -267,7 +268,7 @@ impl RepositoryTabStore {
             }
             state.tabs.retain(|tab| tab.id != id);
             if active_changed {
-                state.active_repository_id = None;
+                state.active_repository_id = next.map(str::to_owned);
             }
             Ok(true)
         })
@@ -514,7 +515,7 @@ mod tests {
         assert_eq!(document["version"], json!(2));
         assert_eq!(document["repositoryListVisible"], json!(true));
         store_one.reorder(&[second.id.clone(), first.id.clone()]).await.unwrap();
-        store_one.remove_tab(&first.id).await.unwrap();
+        store_one.remove_tab(&first.id, None).await.unwrap();
         let restarted = store(&path);
         assert_eq!(restarted.list_tabs().await.unwrap(), std::slice::from_ref(&second));
         assert_eq!(
@@ -579,7 +580,7 @@ mod tests {
             .set_tab_orientation(RepositoryTabOrientation::Vertical)
             .await
             .is_err());
-        assert!(tabs.remove_tab(&first.id).await.is_err());
+        assert!(tabs.remove_tab(&first.id, Some(&second.id)).await.is_err());
         assert!(tabs.forget(&first.id).await.is_err());
         assert_eq!(tabs.list_tabs().await.unwrap(), std::slice::from_ref(&first));
         assert_eq!(tabs.get_preferences().await.unwrap(), before);
@@ -610,7 +611,7 @@ mod tests {
         assert!(!path.exists());
         tabs.add_tab(tab('a', "/a/b")).await.unwrap();
         tabs.add_tab(tab('b', "/a/c")).await.unwrap();
-        tabs.remove_tab(&tab('a', "").id).await.unwrap();
+        tabs.remove_tab(&tab('a', "").id, None).await.unwrap();
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             format!(
@@ -702,10 +703,10 @@ mod tests {
         }
         tabs.set_active_repository_id(Some(&two.id)).await.unwrap();
         // Closing the active tab leaves no selection; the caller chooses the next one.
-        tabs.remove_tab(&two.id).await.unwrap();
+        tabs.remove_tab(&two.id, None).await.unwrap();
         assert_eq!(tabs.get_preferences().await.unwrap().active_repository_id, None);
-        tabs.remove_tab(&three.id).await.unwrap();
-        tabs.remove_tab(&three.id).await.unwrap();
+        tabs.remove_tab(&three.id, None).await.unwrap();
+        tabs.remove_tab(&three.id, None).await.unwrap();
         let closed = tabs.get_preferences().await.unwrap().recently_closed;
         assert_eq!(
             closed
@@ -722,7 +723,7 @@ mod tests {
         // An unknown repository that is nevertheless selected is deselected and saved.
         let ghost = tab('9', "/ghost");
         tabs.set_active_repository_id(Some(&ghost.id)).await.unwrap();
-        tabs.remove_tab(&ghost.id).await.unwrap();
+        tabs.remove_tab(&ghost.id, None).await.unwrap();
         assert_eq!(saved(&path)["activeRepositoryId"], Value::Null);
 
         tabs.add_tab(two.clone()).await.unwrap();
@@ -738,8 +739,13 @@ mod tests {
         for record in [&one, &two, &three] {
             tabs.add_tab(record.clone()).await.unwrap();
         }
-        tabs.remove_tab(&three.id).await.unwrap();
+        // The next tab is chosen in the same save, and only for the tab that was active.
+        tabs.set_active_repository_id(Some(&three.id)).await.unwrap();
+        tabs.remove_tab(&three.id, Some(&two.id)).await.unwrap();
+        assert_eq!(saved(&path)["activeRepositoryId"], two.id.as_str());
         tabs.set_active_repository_id(Some(&one.id)).await.unwrap();
+        tabs.remove_tab(&three.id, Some(&two.id)).await.unwrap();
+        assert_eq!(saved(&path)["activeRepositoryId"], one.id.as_str());
         // The moved repository takes the old tab's place and selection, under its new identity.
         let moved = tab('3', "/r/moved");
         tabs.replace(&one.id, moved.clone()).await.unwrap();
@@ -792,10 +798,10 @@ mod tests {
         }
         assert!(wide.add_tab(record(20)).await.unwrap_err().is_expected());
         for index in 0..20 {
-            wide.remove_tab(&record(index).id).await.unwrap();
+            wide.remove_tab(&record(index).id, None).await.unwrap();
         }
         wide.add_tab(record(20)).await.unwrap();
-        wide.remove_tab(&record(20).id).await.unwrap();
+        wide.remove_tab(&record(20).id, None).await.unwrap();
         let closed = wide.get_preferences().await.unwrap().recently_closed;
         assert_eq!(closed.len(), 20);
         assert_eq!(

@@ -699,21 +699,16 @@ impl Backend {
                 _ => return Err(Error::not_open(NOT_OPEN_IN_WINDOW)),
             }
         };
-        let preferences = self.tab_store_for(owner_id)?.get_preferences().await?;
-        self.tab_store_for(owner_id)?.remove_tab(id).await?;
-        if preferences.active_repository_id.as_deref() == Some(id) {
-            // The tab before the closed one becomes active, or the one after it.
-            let index = ids.iter().position(|entry| entry == id);
-            let next = index.and_then(|index| {
-                index
-                    .checked_sub(1)
-                    .and_then(|before| ids.get(before))
-                    .or(ids.get(index + 1))
-            });
-            self.tab_store_for(owner_id)?
-                .set_active_repository_id(next.map(String::as_str))
-                .await?;
-        }
+        // If it was active, the tab before the closed one becomes active, or the one after it.
+        let next = ids.iter().position(|entry| entry == id).and_then(|index| {
+            index
+                .checked_sub(1)
+                .and_then(|before| ids.get(before))
+                .or(ids.get(index + 1))
+        });
+        self.tab_store_for(owner_id)?
+            .remove_tab(id, next.map(String::as_str))
+            .await?;
         self.forget_session(owner_id, id);
         Ok(())
     }
