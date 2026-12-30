@@ -1465,7 +1465,7 @@ mod hooks {
             FailureReason::Other,
             &format!("{failed} {ROLLED_BACK}"),
         );
-        assert!(outcome.output.contains("reference-transaction"), "{}", outcome.output);
+        assert!(outcome.output.contains("hook says no"), "{}", outcome.output);
         assert_eq!(bench.state().await, before);
 
         // Another program stages a file after the changes were checked.

@@ -307,8 +307,16 @@ async fn the_snapshot_is_the_token_the_electron_backend_computed() {
         f.read().await.snapshot,
         "de66afd92e71006dce8ea2257b64e418efde9ec5b57caafa4c059b619e9066ad"
     );
+    f.begin().await;
+    // The token covers Git's log, and Git 2.43 writes its comments without these quotation marks.
+    let log = f.repository.git_dir().join("BISECT_LOG");
+    let text = std::fs::read_to_string(&log)
+        .unwrap()
+        .replace("both good and bad commits", "both 'good' and 'bad' commits")
+        .replace("for good commit(s), bad commit", "for 'good' commit(s), 'bad' commit");
+    std::fs::write(&log, text).unwrap();
     assert_eq!(
-        f.begin().await.snapshot,
+        f.read().await.snapshot,
         "30711ffd35332226ffa0208ede9b326f19144309e5ea89707fc5df58acc905f2"
     );
 }
