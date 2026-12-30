@@ -170,7 +170,12 @@ impl WindowStateStore {
     }
 
     fn read_document(&self) -> Result<SavedWindowState> {
-        if std::fs::metadata(&self.path)?.len() > MAX_WINDOW_STATE_BYTES {
+        let details = std::fs::metadata(&self.path)?;
+        if details.is_dir() {
+            // Windows only says that access is denied when it is read.
+            return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory).into());
+        }
+        if details.len() > MAX_WINDOW_STATE_BYTES {
             return Err(Error::internal("Window state exceeds its size limit."));
         }
         let text = String::from_utf8_lossy(&std::fs::read(&self.path)?).into_owned();
