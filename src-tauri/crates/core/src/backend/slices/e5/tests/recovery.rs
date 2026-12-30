@@ -6,9 +6,9 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
-use super::{succeeded, Fixture};
+use super::{failed, succeeded, Fixture};
 use crate::backend::testing::TestBackend;
-use crate::dto::{OperationStatus, RepositoryOperation};
+use crate::dto::{FailureReason, OperationStatus, RepositoryOperation};
 use crate::error::Result;
 use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
@@ -156,4 +156,30 @@ async fn does_not_turn_a_cancelled_merge_into_a_successful_resolution_state() {
     let finished = f.app.finished(1, &accepted.id).await;
     assert_eq!(finished.status, OperationStatus::Cancelled);
     assert_eq!(f.git(&["rev-parse", "HEAD"]).await, before);
+}
+
+/// Each of the two commits conflicts with the branch, one after the other.
+#[tokio::test]
+async fn a_continue_that_stops_at_the_next_conflict_says_so() {
+    let f = Fixture::with_files(&[("one.txt", "base\n"), ("two.txt", "base\n")]).await;
+    f.git(&["checkout", "--quiet", "-b", "topic"]).await;
+    f.commit_all("one.txt", "topic\n", "one").await;
+    f.commit_all("two.txt", "topic\n", "two").await;
+    f.git(&["checkout", "--quiet", "main"]).await;
+    f.repository.write("one.txt", "main\n");
+    f.commit_all("two.txt", "main\n", "main").await;
+    f.git(&["checkout", "--quiet", "topic"]).await;
+    assert!(f.repository.try_git(&["rebase", "main"]).await.is_err());
+    f.repository.write("one.txt", "both\n");
+    f.git(&["add", "one.txt"]).await;
+    let next = f.recover("continue").await;
+    failed(&next, FailureReason::Conflict);
+    assert_eq!(
+        next.message,
+        "The next commit stopped with conflicts. Resolve and stage the files, then continue, skip, or abort from \
+         Recovery."
+    );
+    assert!(next.output.contains("two.txt"), "{}", next.output);
+    succeeded(&f.recover("skip").await);
+    assert_eq!(f.recovery().await["pendingOperation"], Value::Null);
 }

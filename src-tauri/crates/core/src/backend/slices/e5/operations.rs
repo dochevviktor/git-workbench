@@ -15,9 +15,9 @@ use crate::repositories::history_operation::{
     RepositoryHistoryOperationRequest, StaleHistoryOperationError,
 };
 use crate::repositories::interactive_rebase::{
-    read_interactive_rebase_plan, run_interactive_rebase, InteractiveRebaseContext, InteractiveRebaseRequestError,
-    RepositoryInteractiveRebasePlan, RepositoryInteractiveRebasePlanRequest, RepositoryInteractiveRebaseRequest,
-    StaleInteractiveRebasePlanError,
+    has_conflicts, read_interactive_rebase_plan, run_interactive_rebase, InteractiveRebaseContext,
+    InteractiveRebaseRequestError, RepositoryInteractiveRebasePlan, RepositoryInteractiveRebasePlanRequest,
+    RepositoryInteractiveRebaseRequest, StaleInteractiveRebasePlanError,
 };
 use crate::repositories::merge_rebase::{
     read_merge_rebase_preview, run_merge_rebase, MergeRebaseKind, MergeRebaseRequestError,
@@ -25,8 +25,8 @@ use crate::repositories::merge_rebase::{
 };
 use crate::repositories::network::display_output;
 use crate::repositories::recovery::{
-    preview_local_changes, read_recovery, recover, RepositoryLocalChangesPreview, RepositoryRecoveryRequest,
-    RepositoryRecoveryState,
+    preview_local_changes, read_recovery, recover, RepositoryLocalChangesPreview, RepositoryRecoveryAction,
+    RepositoryRecoveryRequest, RepositoryRecoveryState,
 };
 use crate::repositories::reference::StaleReferenceSnapshotError;
 use crate::text::truncate_utf16;
@@ -90,6 +90,23 @@ pub(super) fn start_recovery(
                         return Err(error);
                     };
                     let output = display_output(&command.stdout, &command.stderr);
+                    // Git went on to the next commit of a rebase or a series.
+                    let goes_on = matches!(
+                        request.action,
+                        RepositoryRecoveryAction::Continue | RepositoryRecoveryAction::Skip
+                    );
+                    if goes_on
+                        && has_conflicts(work.runner().as_ref(), context.cwd)
+                            .await
+                            .unwrap_or(false)
+                    {
+                        return Ok(OperationOutcome::failed(
+                            "The next commit stopped with conflicts. Resolve and stage the files, then continue, skip, \
+                             or abort from Recovery.",
+                            output,
+                        )
+                        .reason(FailureReason::Conflict));
+                    }
                     let message = match truncate_utf16(&output, 400) {
                         "" => "Git could not finish this recovery action.",
                         shown => shown,
