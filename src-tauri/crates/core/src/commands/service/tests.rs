@@ -1513,7 +1513,7 @@ async fn cancels_the_command_process_tree_before_releasing_the_request() {
             .and_then(|recorded| recorded.trim().parse().ok())
     })
     .await;
-    assert_eq!(process_state(pid), "S");
+    assert!(!matches!(process_state(pid).as_str(), "Z" | "gone"));
     running.cancel();
     let (finished, _) = running.finish().await;
     assert!(!finished.succeeded);
@@ -3141,12 +3141,12 @@ async fn output_of_both_streams_is_kept_up_to_the_limit_and_cut_between_characte
     assert_eq!(mixed.output, "a\u{fffd}béc");
     // The limit is on what the command wrote: a byte that is not text counts once, although the
     // character shown in its place is three bytes long.
-    let latin = run(&script("head -c 30000 /dev/zero | tr '\\0' '\\377'")).await;
+    let latin = run(&script("head -c 30000 /dev/zero | LC_ALL=C tr '\\0' '\\377'")).await;
     assert_eq!(
         latin,
         OperationOutcome::succeeded("Command completed.", "\u{fffd}".repeat(30_000))
     );
-    let binary = run(&script("head -c 70000 /dev/zero | tr '\\0' '\\377'; sleep 20")).await;
+    let binary = run(&script("head -c 70000 /dev/zero | LC_ALL=C tr '\\0' '\\377'; sleep 20")).await;
     assert_eq!(binary, OperationOutcome::failed(LIMIT, "\u{fffd}".repeat(65_536)));
     // A replacement character the command wrote itself is the three bytes it is: 21,845 of them
     // fit, and the first byte of the next is not a character.

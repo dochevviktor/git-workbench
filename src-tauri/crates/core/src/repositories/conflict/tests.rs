@@ -1796,6 +1796,9 @@ mod unix {
 
     #[tokio::test]
     async fn a_name_that_is_not_utf_8_is_listed_but_nothing_is_done_under_its_replaced_form() {
+        if cfg!(target_os = "macos") {
+            return; // Its file system refuses such a name.
+        }
         const RAW: &[u8] = b"a\xff.txt";
         const SHOWN: &str = "a\u{fffd}.txt";
         let every_resolution = || {

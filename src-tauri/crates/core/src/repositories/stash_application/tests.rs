@@ -143,6 +143,17 @@ fn assert_limits(observed: &Observed, timeout_ms: u64) {
 }
 
 /// The command that lists what one part of a stash writes: its working files, or with `^2` its index.
+/// The search for ignored files at the places of `paths`, on systems whose names have no case too.
+fn ignored_at(paths: &[&str]) -> String {
+    let magic = if cfg!(any(windows, target_os = "macos")) {
+        "top,literal,icase"
+    } else {
+        "top,literal"
+    };
+    let places: String = paths.iter().map(|path| format!(" :({magic}){path}")).collect();
+    format!("ls-files --others --ignored --exclude-standard -z --{places}")
+}
+
 fn incoming(source: &str, part: &str) -> String {
     format!("diff-tree -r -z --raw --no-renames --diff-filter=AMT {source}^1 {source}{part} --")
 }
@@ -248,8 +259,7 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
             "ls-files -v -z".to_owned(),
             incoming(&source, ""),
             incoming(&source, "^2"),
-            "ls-files --others --ignored --exclude-standard -z -- :(top,literal)base.txt :(top,literal)staged.txt"
-                .to_owned(),
+            ignored_at(&["base.txt", "staged.txt"]),
             format!("show -s --format=%P {source}"),
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source} --"),
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source}^2 --"),
@@ -316,7 +326,8 @@ async fn a_record_that_cannot_be_kept_leaves_no_unfinished_copy() {
 
 /// Imports commits, trees or files without touching the working tree.
 async fn import(repository: &TempRepo, stream: String) {
-    let options = RunOptions::new(&repository.path).stdin(stream);
+    // A busy computer needs its time for tens of thousands of files.
+    let options = RunOptions::new(&repository.path).stdin(stream).timeout_ms(300_000);
     let args = git_args!["fast-import", "--quiet", "--force"];
     repository.runner.run(&args, options).await.unwrap();
 }
@@ -887,7 +898,7 @@ async fn returning_restores_the_original_branch_with_its_index_and_untracked_fil
             "ls-files -v -z".to_owned(),
             incoming(&source, ""),
             incoming(&source, "^2"),
-            "ls-files --others --ignored --exclude-standard -z -- :(top,literal)base.txt".to_owned(),
+            ignored_at(&["base.txt"]),
             format!("stash apply --index {source}"),
         ]
     );
@@ -1054,7 +1065,7 @@ async fn resumes_an_interrupted_return_without_rolling_back_twice() {
             "ls-files -v -z".to_owned(),
             incoming(&source, ""),
             incoming(&source, "^2"),
-            "ls-files --others --ignored --exclude-standard -z -- :(top,literal)base.txt".to_owned(),
+            ignored_at(&["base.txt"]),
             format!("stash apply --index {source}"),
         ]
     );

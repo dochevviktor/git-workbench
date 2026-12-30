@@ -420,6 +420,9 @@ async fn does_not_follow_directory_symlinks_and_reports_fallback_when_a_watcher_
         "repository:invalidated",
         &RepositoryInvalidation::Manager { revision: 2 },
     );
+    // macOS still reports the folders that were made just before the watcher started.
+    quiet(&events).await;
+    events.take();
     let started = std::time::Instant::now();
     fs::write(outside.join("external"), "two").unwrap();
     // Wait beyond the debounce interval: a change behind the link must not be reported.

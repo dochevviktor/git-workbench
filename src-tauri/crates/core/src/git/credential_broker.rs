@@ -1651,7 +1651,9 @@ mod tests {
             assert_eq!(error.as_expected().unwrap().code, ErrorCode::Unavailable);
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 
-            let (_, broker) = broker_in_missing_directory(root.path());
+            // Short enough to be used: a long path is replaced by `/tmp`.
+            let missing = Path::new("/gw-missing-directory");
+            let (_, broker) = self::broker(FakeSource::new(&["https://github.com"]), missing);
             assert!(broker.session().await.is_err());
 
             // A source that names no scopes of its own is asked about GitHub.
@@ -1670,10 +1672,6 @@ mod tests {
             assert_eq!(session.args().len(), 10);
             assert_eq!(session.args()[1], "credential.https://github.com.helper=");
             session.close().await;
-        }
-
-        fn broker_in_missing_directory(root: &Path) -> (Arc<FakeSource>, CredentialBroker) {
-            broker(FakeSource::new(&["https://github.com"]), &root.join("missing"))
         }
     }
 }
