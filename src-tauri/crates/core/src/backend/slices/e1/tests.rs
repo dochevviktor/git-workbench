@@ -212,6 +212,30 @@ async fn cancels_only_the_owning_search_including_immediate_cancellation_and_win
 }
 
 #[tokio::test]
+async fn slow_reads_of_one_tab_leave_the_other_tabs_their_places() {
+    let f = Fixture::new().await;
+    let other = TempRepo::with_commit().await;
+    let other_id = f.app.open_trusted(1, &other).await.id;
+    f.hold(Some("slow-investigation"));
+    let slow: Vec<_> = (0..4)
+        .map(|_| f.send(REPOSITORY_GET_HISTORY, f.search(&uuid())))
+        .collect();
+    f.arrived(4).await;
+    refused(
+        f.call(REPOSITORY_GET_HISTORY, f.history()).await,
+        ErrorCode::Unavailable,
+        "Cancel an investigation before starting another.",
+    );
+    let request = json!({ "id": other_id, "offset": 0, "limit": 50 });
+    let page = f.call(REPOSITORY_GET_HISTORY, request).await.unwrap();
+    assert_eq!(page["commits"].as_array().unwrap().len(), 1);
+    f.hold(None);
+    for read in slow {
+        read.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn an_expired_reflog_invents_no_lost_revision() {
     let f = Fixture::new().await;
     let base = f.repository.head().await;

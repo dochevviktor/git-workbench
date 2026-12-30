@@ -16,8 +16,8 @@ use crate::error::{Error, Result};
 use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::OwnerId;
 
-/// How many named diffs, and how many investigations, one window may have in flight.
-const READS_PER_WINDOW: usize = 4;
+/// How many named diffs, and how many investigations, one tab of a window may have in flight.
+const READS_PER_TAB: usize = 4;
 /// How long an investigation may take before it is cancelled.
 const INVESTIGATION_LIMIT: Duration = Duration::from_secs(20);
 
@@ -94,8 +94,8 @@ impl Reads {
         self.end(|entry| entry.is_named(kind, owner_id, repository_id, read_id));
     }
 
-    /// Enters a read, ending the one that has its name. Fails with `UNAVAILABLE` when the window
-    /// has too many of the kind in flight.
+    /// Enters a read, ending the one that has its name. Fails with `UNAVAILABLE` when the tab has
+    /// too many of the kind in flight.
     pub(super) fn begin(
         self: &Arc<Self>,
         kind: ReadKind,
@@ -115,19 +115,21 @@ impl Reads {
             });
         }
         let replaces = table.entries.len() < before;
-        let of_window = || {
+        let of_tab = || {
             let entries = table.entries.iter();
-            entries.filter(|entry| entry.kind == kind && entry.owner_id == owner_id)
+            entries.filter(|entry| {
+                entry.kind == kind && entry.owner_id == owner_id && entry.repository_id == repository_id
+            })
         };
         match kind {
             // A cancelled diff holds its place until it has ended.
-            ReadKind::Diff if !replaces && of_window().count() >= READS_PER_WINDOW => {
+            ReadKind::Diff if !replaces && of_tab().count() >= READS_PER_TAB => {
                 return Err(Error::unavailable(
                     "Too many diff reads are in progress. Cancel a read and try again.",
                 ));
             }
             ReadKind::Investigation
-                if of_window().filter(|entry| !entry.cancel.is_cancelled()).count() >= READS_PER_WINDOW =>
+                if of_tab().filter(|entry| !entry.cancel.is_cancelled()).count() >= READS_PER_TAB =>
             {
                 return Err(Error::unavailable("Cancel an investigation before starting another."));
             }
