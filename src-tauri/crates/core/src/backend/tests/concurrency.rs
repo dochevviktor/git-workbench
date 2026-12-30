@@ -125,6 +125,27 @@ async fn a_read_that_waits_for_git_holds_up_nothing_else() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_opens_do_not_pass_the_tab_limit() {
+    let repositories = join_all((0..6).map(|_| TempRepo::with_commit())).await;
+    let app = TestBackend::builder().max_open_tabs(2).build();
+    let backend = Arc::clone(&app.backend);
+    let opened = join_all(repositories.iter().map(|repository| {
+        let (backend, path) = (Arc::clone(&backend), text(&repository.path));
+        tokio::spawn(async move { backend.open(1, &path, None).await })
+    }))
+    .await;
+    let mut accepted = 0;
+    for outcome in opened {
+        match outcome.unwrap() {
+            Ok(_) => accepted += 1,
+            Err(error) => assert!(error.as_expected().unwrap().message.starts_with("Close ")),
+        }
+    }
+    assert_eq!(accepted, 2);
+    assert_eq!(backend.list_open(1).await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_opens_of_one_repository_make_one_tab_and_one_watch() {
     let repository = TempRepo::with_commit().await;
     let app = TestBackend::new();
