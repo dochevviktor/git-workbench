@@ -380,9 +380,11 @@ pub fn plan_network_operation(
             if request.prune {
                 args.push("--prune".to_owned());
             }
-            // A branch that is not checked out has no name to show. The checks above leave that to
-            // a pull of the upstream into a named branch while HEAD is detached, titled `Pull 'null'`.
-            let head_name = head.name.as_deref().unwrap_or("null");
+            // The checks above leave no pull without a branch to pull into.
+            let destination = match request.into.as_deref() {
+                Some(into) => after_utf16_units(into, LOCAL_BRANCH_PREFIX.len()),
+                None => head.name.as_deref().unwrap_or("HEAD"),
+            };
             let title = match (remote, branch) {
                 (Some(remote), Some(branch)) => {
                     args.extend([
@@ -390,13 +392,9 @@ pub fn plan_network_operation(
                         remote.to_owned(),
                         format!("{LOCAL_BRANCH_PREFIX}{branch}"),
                     ]);
-                    let destination = match request.into.as_deref() {
-                        Some(into) => after_utf16_units(into, LOCAL_BRANCH_PREFIX.len()),
-                        None => head_name,
-                    };
                     format!("Pull '{remote}/{branch}' into '{destination}'")
                 }
-                _ => format!("Pull '{head_name}'"),
+                _ => format!("Pull '{destination}'"),
             };
             Ok(NetworkPlan {
                 kind: OperationKind::Pull,

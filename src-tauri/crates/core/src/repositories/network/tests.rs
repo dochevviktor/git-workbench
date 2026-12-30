@@ -188,6 +188,14 @@ fn plans_every_pull_mode_with_its_title_and_displays_the_command_without_credent
         plan_network_operation(&detached, &pull(into)).unwrap().title,
         "Pull 'origin/topic' into 'release'"
     );
+    let upstream = NetworkPullRequest {
+        into: Some("refs/heads/release".to_owned()),
+        ..NetworkPullRequest::default()
+    };
+    assert_eq!(
+        plan_network_operation(&detached, &pull(upstream)).unwrap().title,
+        "Pull 'release'"
+    );
 
     let half = NetworkPullRequest {
         branch: None,
