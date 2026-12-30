@@ -153,13 +153,13 @@ impl WindowStateStore {
         Self { path: path.into() }
     }
 
-    /// The saved state, or `None` when there is none. A file that is too large, unreadable or not
-    /// a valid version 1 document is set aside as `<name>.invalid-<uuid>` when that is possible and
-    /// otherwise left untouched.
+    /// The saved state, or `None` when there is none. A file that is too large or not a valid
+    /// version 1 document, or a directory in its place, is set aside as `<name>.invalid-<uuid>`
+    /// when that is possible. A file that cannot be read now is not damaged, and stays.
     pub fn read(&self) -> Option<SavedWindowState> {
         match self.read_document() {
             Ok(state) => Some(state),
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(Error::Io(error)) if error.kind() != std::io::ErrorKind::IsADirectory => None,
             Err(_) => {
                 // Keep unreadable data untouched when it cannot be moved.
                 let invalid = with_suffix(&self.path, &format!(".invalid-{}", uuid::Uuid::new_v4()));
@@ -333,6 +333,25 @@ mod tests {
         let store = WindowStateStore::new(&path);
         assert!(store.write(&state(40, 50, 1100, 700, true)).is_err());
         assert_eq!(names_in(root.path()), ["window-state.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_now_is_not_set_aside() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("window-state.json");
+        let store = WindowStateStore::new(&path);
+        let saved = state(40, 50, 1100, 700, true);
+        store.write(&saved).unwrap();
+        let allow = |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        // An account that may read every file cannot make this happen.
+        let refused = std::fs::read(&path).is_err();
+        assert_eq!(store.read(), (!refused).then_some(saved));
+        assert_eq!(names_in(root.path()), ["window-state.json"]);
+        allow(0o600);
+        assert_eq!(store.read(), Some(saved));
     }
 
     #[test]
