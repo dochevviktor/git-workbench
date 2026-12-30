@@ -407,9 +407,15 @@ async fn save_journal(git_dir: &Path, journal: &StashApplication) -> Result<()> 
         return Err(Error::internal("The stash application could not be recorded."));
     }
     let temporary = temporary_sibling(git_dir, STASH_APPLICATION_FILE);
-    write_new_private_file(&temporary, &contents).await?;
-    tokio::fs::rename(&temporary, git_dir.join(STASH_APPLICATION_FILE)).await?;
-    Ok(())
+    let result = async {
+        write_new_private_file(&temporary, &contents).await?;
+        tokio::fs::rename(&temporary, git_dir.join(STASH_APPLICATION_FILE)).await
+    }
+    .await;
+    if result.is_err() {
+        let _ = remove_if_present(&temporary).await;
+    }
+    Ok(result?)
 }
 
 /// Forgets the application: it completed, or the user resolved what it left behind. A record that

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::error::ErrorCode;
 use crate::git::{CommandResult, GitRunner, GitVersion};
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::testing::{temporary_directory, TempRepo};
 
 const UNREADABLE: &str = "The saved stash-application state could not be read. Its Git stash has been retained.";
@@ -276,6 +277,28 @@ async fn keeps_the_record_private_and_leaves_no_unfinished_copy() {
         .filter(|name| !before.contains(name))
         .collect();
     assert_eq!(added, [std::ffi::OsString::from(STASH_APPLICATION_FILE)]);
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_kept_leaves_no_unfinished_copy() {
+    let (repository, _, source) = mixed_stash().await;
+    let journal = journal_path(&repository);
+    let blocked = journal.clone();
+    // A folder takes the place of the record after Git was asked for the last time.
+    let runner = InterferingRunner::after(repository.runner.clone(), move |args| {
+        if args[0] == "ls-files" && args.len() == 2 {
+            std::fs::create_dir(&blocked).unwrap();
+        }
+    });
+    begin_stash_application(&runner, &repository.path, &repository.git_dir(), &source, None)
+        .await
+        .unwrap_err();
+    let left: Vec<_> = std::fs::read_dir(repository.git_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(STASH_APPLICATION_FILE))
+        .collect();
+    assert_eq!(left, [journal]);
 }
 
 /// Imports commits, trees or files without touching the working tree.
