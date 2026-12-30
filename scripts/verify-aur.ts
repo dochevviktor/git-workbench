@@ -18,7 +18,6 @@ try {
     await copyFile(join(directory, file), join(root, file));
     await chmod(join(root, file), 0o644);
   }
-  await copyFile('LICENSE', join(root, 'LICENSE'));
   const args = [
     'run',
     '--rm',

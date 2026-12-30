@@ -38,7 +38,11 @@ The packages use the system's WebKitGTK 4.1 and need `bubblewrap` and `xdg-dbus-
 web view's sandbox; the package managers install them. The `.deb` needs Ubuntu 24.04, Debian 13 or
 newer. On Ubuntu it installs an AppArmor profile, because Ubuntu lets only programs with a profile
 create the user namespaces that the sandbox is built from. There is no AppImage: its bundled web view
-cannot start the sandbox. AUR publication is separate.
+cannot start the sandbox.
+
+The Arch recipe repackages the release's `.deb` and depends on Arch's own WebKitGTK. Every release carries a
+`PKGBUILD` with the checksum of its `.deb`, and an archive with the `.SRCINFO`, ready for an AUR
+repository named `git-workbench-bin`. Nothing is published to the AUR automatically.
 
 Downloads include `SHA256SUMS`. Updates are manual.
 

@@ -88,12 +88,13 @@ it.each([{}, { version: '1.2.3-rc.1' }])(
   },
 );
 
-it('pins AUR sources to the versioned Debian package and license and keeps the sandbox helpers', () => {
-  const { pkgbuild, srcinfo } = aurSources('1.2.3', 'owner/repo', 'a'.repeat(64), 'b'.repeat(64));
+it('takes the AUR package from the versioned Debian package alone and keeps the sandbox helpers', () => {
+  const { pkgbuild, srcinfo } = aurSources('1.2.3', 'owner/repo', 'a'.repeat(64));
   expect(pkgbuild).toContain(
     'https://github.com/owner/repo/releases/download/v1.2.3/git-workbench-1.2.3-linux-amd64.deb',
   );
-  expect(pkgbuild).toContain('https://raw.githubusercontent.com/owner/repo/v1.2.3/LICENSE');
+  expect(pkgbuild.match(/https:\S+/gu)).toHaveLength(2); // the project's page and the package
+  expect(srcinfo.match(/\tsource = /gu)).toHaveLength(1);
   expect(pkgbuild).toContain("bsdtar -xOf 'git-workbench-1.2.3-linux-amd64.deb' 'data.tar*'");
   // WebKitGTK's web-process sandbox runs these two.
   for (const helper of ['bubblewrap', 'xdg-dbus-proxy']) {
@@ -104,7 +105,7 @@ it('pins AUR sources to the versioned Debian package and license and keeps the s
   expect(srcinfo).toContain('\tarch = x86_64');
   expect(srcinfo).toContain('\tdepends = git>=2.43');
   expect(srcinfo).toContain(`\tsha256sums = ${'a'.repeat(64)}`);
-  expect(() => aurSources('1.2.3', 'owner/repo', 'SKIP', 'b'.repeat(64))).toThrow('checksums');
+  expect(() => aurSources('1.2.3', 'owner/repo', 'SKIP')).toThrow('checksum');
 });
 
 it('requires the exact release set, source revision, lockfile and checksums before publishing', async () => {
