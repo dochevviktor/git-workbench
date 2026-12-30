@@ -2127,12 +2127,15 @@ impl Inner {
 
     async fn refresh_notifications(self: &Arc<Self>, account_id: &str) -> Result<()> {
         self.load().await?;
-        let entry = self.state().require(account_id)?;
-        if !entry.account.provider.supports_activity() || !self.preferences.enabled(account_id).await? {
+        let supported = self.state().require(account_id)?.account.provider.supports_activity();
+        if !supported || !self.preferences.enabled(account_id).await? {
             return Err(Error::unavailable("Enable notifications for this account first."));
         }
-        let (inbox, controller, provider) = {
+        let (entry, inbox, controller, provider) = {
             let mut state = self.state();
+            // The credential may have been replaced since. From here on a replacement ends this check
+            // with the inbox it belongs to.
+            let entry = state.require(account_id)?;
             if !state.notifications.contains_key(account_id) {
                 self.schedule_notifications(&mut state, account_id, self.notification_interval_ms);
             }
@@ -2158,7 +2161,7 @@ impl Inner {
             }
             let controller = CancellationToken::new();
             notification.controller = Some(controller.clone());
-            (notification.id, controller, provider)
+            (entry, notification.id, controller, provider)
         };
         let read = with_deadline(&controller, REQUEST_TIMEOUT, async {
             let credential = self.credential(&entry).await?;
