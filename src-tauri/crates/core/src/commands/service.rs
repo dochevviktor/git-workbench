@@ -12,8 +12,9 @@
 //! component.
 //!
 //! What a program makes of an argument is the definition's business, with one exception. A name
-//! the repository chose (a path, a file name, a branch) that begins with `-` would be an option to
-//! a program that is not told otherwise, so no script and no program is previewed for such a name.
+//! the repository chose (its folder, a path, a file name, a branch) that begins with `-` would be an
+//! option to a program that is not told otherwise, so no script and no program is previewed for such
+//! a name. What the user typed into the form is passed as it was typed, a leading `-` included.
 //! Which program a bare name starts is not left to the repository either: it is looked up in the
 //! absolute directories of the search path only.
 
@@ -70,8 +71,12 @@ const COMMAND_GRACE: Duration = Duration::from_millis(300);
 /// What every message about a command that was stopped ends with: stopping undoes nothing.
 const NOT_ROLLED_BACK: &str = "Changes already made are not rolled back.";
 
-/// The values whose text a repository chooses: a path in it, the name of a file, a branch.
-const REPOSITORY_CHOSEN: [&str; 4] = ["file", "file:name", "submodule", "branch"];
+/// The value with the name of the repository's folder.
+const REPOSITORY_NAME: &str = "repo:name";
+
+/// The values whose text a repository chooses: the name of its folder, which a clone takes from the
+/// address and a submodule from its parent, a path in it, the name of a file, a branch.
+const REPOSITORY_CHOSEN: [&str; 5] = [REPOSITORY_NAME, "file", "file:name", "submodule", "branch"];
 
 /// The most of a refused value that a message quotes, in UTF-16 code units.
 const QUOTED_VALUE_LENGTH: usize = 80;
@@ -344,15 +349,19 @@ pub fn refuse_option_like(value: &str) -> Result<()> {
 
 /// Refuses the action when a name the repository chose, and the action receives, begins with `-`.
 ///
-/// A script receives every value, in its environment. A program receives the values its definition
-/// refers to. A URL is not a command line: its values are encoded and stay where they were put.
+/// A script receives every value, in its environment; the name of the folder, which it receives
+/// whatever it runs on, counts when the script mentions it. A program receives the values its
+/// definition refers to. A URL is not a command line: its values are encoded and stay where they
+/// were put.
 fn refuse_option_like_names(action: &CustomAction, variables: &CustomVariables) -> Result<()> {
     for name in REPOSITORY_CHOSEN {
         let Some(value) = variables.get(name) else {
             continue;
         };
         let received = match action {
-            CustomAction::Bash { .. } => true,
+            CustomAction::Bash { script } => {
+                name != REPOSITORY_NAME || script.contains(&command_environment_name(REPOSITORY_NAME))
+            }
             CustomAction::Process { executable, args } => std::iter::once(executable)
                 .chain(args)
                 .any(|template| placeholders(template).any(|used| used == name)),

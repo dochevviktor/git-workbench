@@ -2393,6 +2393,32 @@ async fn names_chosen_by_a_repository_stay_data_for_every_kind_of_command() {
     assert_eq!(f.repository.head().await, head_after);
 }
 
+/// A clone takes the name of the folder from the address, so it is not the user's either. A command
+/// that has nothing to do with the name still runs, and what the user typed is an option if they
+/// typed one.
+#[test]
+fn the_name_of_the_repository_counts_as_its_own_choice_and_what_the_user_typed_does_not() {
+    let values = variables(&[("repo:name", "-rf"), ("repo:path", "/tmp/-rf"), ("input:1", "--force")]);
+    for refused in [
+        bash("tool \"$GW_REPO_NAME\""),
+        process("/tool", &["--name", "${repo:name}"]),
+        process("${repo:name}", &[]),
+    ] {
+        assert_eq!(
+            expected(refuse_option_like_names(&refused, &values).unwrap_err()),
+            option_like("-rf"),
+            "{refused:?}"
+        );
+    }
+    for accepted in [
+        bash("tool \"$GW_REPO_PATH\" $GW_INPUT_1"),
+        process("/tool", &["${repo:path}", "${input:1}"]),
+        url("https://example.test/${repo:name}"),
+    ] {
+        assert!(refuse_option_like_names(&accepted, &values).is_ok(), "{accepted:?}");
+    }
+}
+
 #[test]
 fn only_a_leading_dash_makes_a_value_look_like_an_option() {
     for refused in ["-", "--", "-x", "--option=value", "-rf", "- x", "-\n", "-日本"] {
