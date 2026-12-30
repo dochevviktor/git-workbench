@@ -307,6 +307,7 @@ async fn stashes(backend: &Backend, owner_id: OwnerId, id: &str) -> Result<Vec<R
     let session = backend.worktree_session(owner_id, id).await?;
     read_stashes(backend.runner().as_ref(), session.require_worktree()?)
         .await
+        .map(|(stashes, _)| stashes)
         .map_err(|error| map_git_failure(error, "Git could not read the saved stashes."))
 }
 

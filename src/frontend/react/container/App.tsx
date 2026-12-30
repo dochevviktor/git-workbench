@@ -1622,42 +1622,50 @@ function Workbench({
       disabledReason: stashes.loading
         ? 'Saved stashes are still loading.'
         : 'This repository has no saved stashes.',
-      submenu: stashes.value.slice(0, 30).map((entry) => ({
-        id: `stash-${entry.commitId}`,
-        label: `${entry.selector}: ${entry.message || '(no message)'}`,
-        submenu: [
-          {
-            id: `inspect-${entry.commitId}`,
-            label: 'Inspect…',
-            run: () => setStashDialog({ kind: 'inspect', entry }),
-          },
-          {
-            id: `apply-${entry.commitId}`,
-            label: 'Apply…',
-            disabled: referenceBusy,
-            run: () => openStashAction('apply', entry),
-          },
-          {
-            id: `pop-${entry.commitId}`,
-            label: 'Pop…',
-            disabled: referenceBusy,
-            run: () => openStashAction('pop', entry),
-          },
-          {
-            id: `drop-${entry.commitId}`,
-            label: 'Delete…',
-            danger: true,
-            disabled: referenceBusy,
-            run: () => openStashAction('drop', entry),
-          },
-          menuSeparator,
-          {
-            id: `patch-${entry.commitId}`,
-            label: 'Save as Patch…',
-            run: () => savePatch({ kind: 'stash', stashId: entry.commitId }),
-          },
-        ],
-      })),
+      submenu: compactMenu([
+        ...stashes.value.slice(0, 30).map((entry) => ({
+          id: `stash-${entry.commitId}`,
+          label: `${entry.selector}: ${entry.message || '(no message)'}`,
+          submenu: [
+            {
+              id: `inspect-${entry.commitId}`,
+              label: 'Inspect…',
+              run: () => setStashDialog({ kind: 'inspect', entry }),
+            },
+            {
+              id: `apply-${entry.commitId}`,
+              label: 'Apply…',
+              disabled: referenceBusy,
+              run: () => openStashAction('apply', entry),
+            },
+            {
+              id: `pop-${entry.commitId}`,
+              label: 'Pop…',
+              disabled: referenceBusy,
+              run: () => openStashAction('pop', entry),
+            },
+            {
+              id: `drop-${entry.commitId}`,
+              label: 'Delete…',
+              danger: true,
+              disabled: referenceBusy,
+              run: () => openStashAction('drop', entry),
+            },
+            menuSeparator,
+            {
+              id: `patch-${entry.commitId}`,
+              label: 'Save as Patch…',
+              run: () => savePatch({ kind: 'stash', stashId: entry.commitId }),
+            },
+          ],
+        })),
+        menuSeparator,
+        stashes.value.length > 30 && {
+          id: 'older-stashes',
+          label: `${stashes.value.length - 30} older in the sidebar under Stashes`,
+          disabled: true,
+        },
+      ]),
     },
   ]);
   const stashDisabledReason = active?.bare

@@ -15,6 +15,7 @@ use crate::error::{ErrorCode, GitError, Result};
 use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
 use crate::repositories::merge_rebase::fixtures::InterferingRunner;
+use crate::repositories::stash::fixtures::many_stashes;
 use crate::repositories::stash_application::STASH_APPLICATION_FILE;
 use crate::testing::TempRepo;
 
@@ -756,6 +757,25 @@ async fn a_save_that_git_refuses_over_unmerged_entries_is_a_conflict() {
         saved.message
     );
     assert_eq!(f.stashes().await.len(), 1);
+}
+
+#[tokio::test]
+async fn acts_on_a_stash_beyond_the_ones_listed() {
+    let f = Fixture::stash().await;
+    f.repository.write("a.txt", "the oldest\n");
+    succeeded(&f.save_all("the oldest").await);
+    let oldest = f.stashes().await.remove(0);
+    many_stashes(&f.repository, 1_000).await;
+
+    let listed = f.stashes().await;
+    assert_eq!(listed.len(), 1_000);
+    assert!(listed.iter().all(|entry| entry.commit_id != oldest.commit_id));
+    let popped = f
+        .stash_action(json!({ "kind": "pop", "stashId": oldest.commit_id }))
+        .await;
+    succeeded(&popped);
+    assert_eq!(popped.message, "Applied and deleted stash@{1000}.");
+    assert_eq!(f.repository.read("a.txt"), "the oldest\n");
 }
 
 /// When a [`Stopping`] runner ends the command it was told to stop.

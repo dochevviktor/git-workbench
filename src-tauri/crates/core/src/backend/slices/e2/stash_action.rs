@@ -22,9 +22,7 @@ use crate::repositories::partial_stash::{
 use crate::repositories::recovery::{preview_local_changes, read_recovery, RecoveryContext};
 use crate::repositories::revision::RevisionPathError;
 use crate::repositories::staging::{shown_paths, StaleWorkingSnapshotError, WorkingChangeActionError};
-use crate::repositories::stash::{
-    drop_stash, read_stashes, rename_stash, RepositoryStashEntry, StashDrop, StashRename,
-};
+use crate::repositories::stash::{drop_stash, read_stash, rename_stash, RepositoryStashEntry, StashDrop, StashRename};
 use crate::repositories::stash_application::{
     begin_stash_application, finish_stash_application, forget_refused_stash_application, read_stash_application,
 };
@@ -360,11 +358,7 @@ async fn save_changes(
         Err(error) => return Ok(in_conflict(save_failure(&error), &working)),
     };
     // The stash is made: that its name cannot be read is no failure.
-    let created = read_stashes(runner, cwd)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .find(|stash| stash.commit_id == commit_id);
+    let created = read_stash(runner, cwd, &commit_id).await.unwrap_or_default();
     let mut message = match created {
         Some(stash) if !stash.message.is_empty() => format!("Saved stash '{}'.", stash.message),
         Some(stash) => format!("Saved stash '{}'.", stash.selector),
@@ -407,8 +401,7 @@ async fn act_on_stash(
     handle: &OperationHandle,
 ) -> Result<OperationOutcome> {
     let cwd = context.cwd;
-    let entries = read_stashes(runner, cwd).await?;
-    let Some(entry) = entries.iter().find(|candidate| candidate.commit_id == stash_id) else {
+    let Some(entry) = read_stash(runner, cwd, stash_id).await? else {
         return Ok(failed(FailureReason::NotFound, GONE));
     };
     let recovery = read_recovery(runner, context).await?;
@@ -435,7 +428,7 @@ async fn act_on_stash(
             if handle.is_cancelled() {
                 return Ok(stash_command_failure(&GitError::Cancelled.into(), ""));
             }
-            return Ok(rename(runner, cwd, entry, message).await);
+            return Ok(rename(runner, cwd, &entry, message).await);
         }
         Existing::Drop => {
             handle.set_command(&format!("git stash drop {}", quoted(&entry.selector)));

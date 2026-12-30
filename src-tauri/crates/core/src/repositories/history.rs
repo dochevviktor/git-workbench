@@ -332,6 +332,9 @@ struct HistoryQuery<'a> {
     stashes: &'a [RepositoryStashEntry],
 }
 
+/// The most commits a command line names. Windows allows 32,767 characters.
+const MAX_NAMED_COMMITS: usize = 100;
+
 struct NormalHistoryPage {
     commits: Vec<RepositoryHistoryCommit>,
     has_more: bool,
@@ -355,7 +358,7 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
             "Reflog mode is only available for the complete repository history.",
         ));
     }
-    let stashes = read_stashes(runner, &cwd).await?;
+    let (stashes, more_stashes) = read_stashes(runner, &cwd).await?;
     let query = HistoryQuery {
         runner,
         cwd: &cwd,
@@ -414,7 +417,7 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
             reference.behind = tracking.behind;
         }
     }
-    let references_incomplete = limit_references(&mut references, &commits, &raw_references);
+    let references_incomplete = limit_references(&mut references, &commits, &raw_references) || more_stashes;
     add_decorations(&mut commits, &references);
 
     let can_continue = has_more_from_git && page_end <= MAX_HISTORY_OFFSET;
@@ -492,7 +495,7 @@ impl HistoryQuery<'_> {
                 .runner
                 .run(
                     &self.arguments(offset, limit, COMMIT_PRETTY),
-                    read_options(self.cwd, HISTORY_READ_OUTPUT_LIMIT),
+                    self.options(HISTORY_READ_OUTPUT_LIMIT),
                 )
                 .await?
                 .stdout;
@@ -565,11 +568,28 @@ impl HistoryQuery<'_> {
     /// The IDs of the filtered history, one per line and one more than can be located.
     async fn read_ids(&self) -> Result<Vec<u8>> {
         let args = self.arguments(0, MAX_LOCATED_COMMITS, "--format=%H");
-        let result = self
-            .runner
-            .run(&args, read_options(self.cwd, LOCATE_OUTPUT_LIMIT))
-            .await?;
+        let result = self.runner.run(&args, self.options(LOCATE_OUTPUT_LIMIT)).await?;
         Ok(result.stdout)
+    }
+
+    /// The stashes the history starts from beside the references, and whether they are too many for
+    /// the command line. [`Self::options`] then hands them over through standard input.
+    fn stash_commits(&self) -> (impl Iterator<Item = &str>, bool) {
+        let stashes = match self.filter {
+            RepositoryHistoryFilter::All {} => self.stashes,
+            _ => &[],
+        };
+        let commits = stashes.iter().map(|stash| stash.commit_id.as_str());
+        (commits, stashes.len() > MAX_NAMED_COMMITS)
+    }
+
+    /// The options for a command with [`Self::arguments`].
+    fn options(&self, max_output_bytes: usize) -> RunOptions {
+        let options = read_options(self.cwd, max_output_bytes);
+        match self.stash_commits() {
+            (commits, true) => options.stdin(commits.collect::<Vec<_>>().join("\n")),
+            _ => options,
+        }
     }
 
     fn arguments(&self, offset: usize, limit: usize, format: &str) -> Vec<String> {
@@ -629,8 +649,9 @@ impl HistoryQuery<'_> {
         }
         args.push(format.to_owned());
         args.extend(reference_target.or(self.head_commit).map(str::to_owned));
-        if matches!(self.filter, RepositoryHistoryFilter::All {}) {
-            args.extend(self.stashes.iter().map(|stash| stash.commit_id.clone()));
+        match self.stash_commits() {
+            (_, true) => args.push("--stdin".to_owned()),
+            (commits, false) => args.extend(commits.map(str::to_owned)),
         }
         args.push("--".to_owned());
         args.extend(pathspec);
@@ -936,7 +957,7 @@ fn create_references(
 /// there were any.
 ///
 /// What the view cannot do without stays first: a detached `HEAD`, the current branch, its upstream
-/// and the listed stashes, of which there are at most 100. Then come the labels of this page's
+/// and the listed stashes, of which there are at most 1,000. Then come the labels of this page's
 /// commits, then what the sidebar lists: local branches, remote branches and tags.
 fn limit_references(
     references: &mut Vec<RepositoryHistoryReference>,

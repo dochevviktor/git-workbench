@@ -3121,7 +3121,7 @@ export const requests = {
   listRepositoryStashes: request(
     'repository:list-stashes',
     repositorySessionSchema,
-    z.array(repositoryStashEntrySchema).max(100),
+    z.array(repositoryStashEntrySchema).max(1_000),
   ),
   getRepositoryStashDetails: request(
     'repository:get-stash-details',

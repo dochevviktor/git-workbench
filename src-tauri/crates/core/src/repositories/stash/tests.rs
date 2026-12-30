@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 
+use super::fixtures::many_stashes;
 use super::*;
 use crate::error::{ErrorCode, GitCommandError};
 use crate::git::GitVersion;
@@ -57,7 +58,9 @@ async fn fixture() -> TempRepo {
 }
 
 async fn stashes(repository: &TempRepo) -> Vec<RepositoryStashEntry> {
-    read_stashes(&*repository.runner, &repository.path).await.unwrap()
+    let (stashes, more) = read_stashes(&*repository.runner, &repository.path).await.unwrap();
+    assert!(!more);
+    stashes
 }
 
 async fn details(repository: &TempRepo, stash_id: &str) -> Result<RepositoryStashDetails> {
@@ -420,7 +423,7 @@ async fn details_report_an_unknown_an_empty_and_a_too_large_stash() {
             "--include-untracked",
             "--no-color",
             "--format=",
-            "stash@{3}"
+            &id
         ]
     );
 
@@ -659,6 +662,67 @@ fn pairs(expected: &[(&String, &str)]) -> Vec<(String, String)> {
         .iter()
         .map(|(commit, message)| ((*commit).clone(), (*message).to_owned()))
         .collect()
+}
+
+#[tokio::test]
+async fn lists_a_thousand_stashes_and_finds_every_one() {
+    let repository = TempRepo::with_commit().await;
+    let commits = many_stashes(&repository, LISTED_STASHES).await;
+    let listed = stashes(&repository).await;
+    assert_eq!(listed.len(), LISTED_STASHES);
+    assert_eq!(listed[LISTED_STASHES - 1].message, "stash 0");
+
+    many_stashes(&repository, 5).await;
+    let (listed, more) = read_stashes(&*repository.runner, &repository.path).await.unwrap();
+    assert_eq!((listed.len(), more), (LISTED_STASHES, true));
+    let oldest = &commits[0];
+    assert!(listed.iter().all(|entry| entry.commit_id != *oldest));
+    let found = read_stash(&*repository.runner, &repository.path, oldest).await.unwrap();
+    let found = found.unwrap();
+    assert_eq!(
+        (found.message.as_str(), found.selector.as_str()),
+        ("stash 0", "stash@{1004}")
+    );
+    assert_eq!(details(&repository, oldest).await.unwrap().entry, found);
+    let dropped = drop_stash(&*repository.runner, &repository.path, oldest).await;
+    assert_eq!(dropped.unwrap(), Some(StashDrop::Dropped));
+    assert_eq!(
+        read_stash_list(&*repository.runner, &repository.path)
+            .await
+            .unwrap()
+            .len(),
+        1_004
+    );
+}
+
+#[tokio::test]
+async fn a_stash_with_two_names_is_one_stash() {
+    let repository = fixture().await;
+    let commits = stash_names(&repository, &["first", "second", "third"]).await;
+    repository
+        .git(&["stash", "store", "-m", "On main: again", &commits[0]])
+        .await;
+    let shown: Vec<_> = stashes(&repository)
+        .await
+        .into_iter()
+        .map(|entry| (entry.commit_id, entry.message, entry.selector))
+        .collect();
+    let entry = |commit: &String, message: &str, selector: &str| (commit.clone(), message.into(), selector.into());
+    assert_eq!(
+        shown,
+        [
+            entry(&commits[0], "again", "stash@{0}"),
+            entry(&commits[2], "third", "stash@{1}"),
+            entry(&commits[1], "second", "stash@{2}"),
+        ]
+    );
+    // Deleting it leaves no older name behind.
+    let dropped = drop_stash(&*repository.runner, &repository.path, &commits[0]).await;
+    assert_eq!(dropped.unwrap(), Some(StashDrop::Dropped));
+    assert_eq!(
+        listed(&repository).await,
+        pairs(&[(&commits[2], "third"), (&commits[1], "second")])
+    );
 }
 
 #[tokio::test]

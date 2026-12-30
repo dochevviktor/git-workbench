@@ -7,6 +7,7 @@ use super::super::person::EPOCH;
 use super::*;
 use crate::error::ErrorCode;
 use crate::git::{CommandResult, GitVersion};
+use crate::repositories::stash::fixtures::many_stashes;
 use crate::testing::contract::sample;
 use crate::testing::TempRepo;
 
@@ -1111,6 +1112,26 @@ async fn keeps_the_most_useful_ten_thousand_references() {
 }
 
 #[tokio::test]
+async fn shows_the_newest_thousand_stashes_and_says_that_there_are_more() {
+    let repository = TempRepo::with_commit().await;
+    let commits = many_stashes(&repository, 1_001).await;
+    let stashes = |page: &RepositoryHistoryPage| {
+        let is_stash =
+            |reference: &&RepositoryHistoryReference| reference.kind == RepositoryHistoryReferenceKind::Stash;
+        page.references.iter().filter(is_stash).count()
+    };
+    // The listed stashes, the commit of their index and the first commit.
+    let last = page(&repository, 950, 100).await;
+    assert_eq!((stashes(&last), last.references_incomplete), (1_000, true));
+    assert_eq!(last.commits.len(), 52);
+    assert!(last.commits.iter().all(|commit| commit.id != commits[0]));
+
+    repository.git(&["stash", "drop", "--quiet", "stash@{1000}"]).await;
+    let first = page(&repository, 0, 3).await;
+    assert_eq!((stashes(&first), first.references_incomplete), (1_000, false));
+}
+
+#[tokio::test]
 async fn a_long_stash_message_is_cut_in_its_label() {
     let repository = TempRepo::with_commit().await;
     repository.write("file.txt", "work\n");
@@ -1263,7 +1284,7 @@ async fn passes_exactly_the_expected_arguments() {
         git_args![
             "stash",
             "list",
-            "--max-count=100",
+            "--max-count=1001",
             "--format=%gd%x00%H%x00%P%x00%ct%x00%gs"
         ],
         git_args![

@@ -26,6 +26,9 @@ const STASH_READ_TIMEOUT_MS: u64 = 15_000;
 const STASH_READ_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 /// The whole list has no limit on the number of stashes.
 const STASH_LIST_OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
+/// The most stashes the window lists. Every action finds a stash of any age by its commit.
+pub(super) const LISTED_STASHES: usize = 1_000;
+const STASH_LIST_FORMAT: &str = "--format=%gd%x00%H%x00%P%x00%ct%x00%gs";
 const STASH_CHANGE_TIMEOUT_MS: u64 = 120_000;
 const PATCH_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 /// The last second of the year 9999. The contract's dates have four-digit years.
@@ -122,23 +125,43 @@ fn into_text(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
-/// Reads the newest 100 stashes, newest first.
+/// Reads the newest stashes, newest first, and whether there are more than [`LISTED_STASHES`].
 ///
 /// An unusual stash never hides the others: a text beyond the contract's limits is cut, and a date
 /// the contract cannot carry becomes the epoch, as Git shows a date it cannot interpret.
-pub async fn read_stashes(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<RepositoryStashEntry>> {
+///
+/// A commit that is in the list twice, after an interrupted rename for example, is one stash with
+/// the same contents under two names. It is listed once, under its newest name.
+pub async fn read_stashes(runner: &dyn GitRun, cwd: &Path) -> Result<(Vec<RepositoryStashEntry>, bool)> {
+    let count = format!("--max-count={}", LISTED_STASHES + 1);
     let result = runner
         .run(
-            &git_args![
-                "stash",
-                "list",
-                "--max-count=100",
-                "--format=%gd%x00%H%x00%P%x00%ct%x00%gs"
-            ],
-            read_options(cwd, STASH_READ_OUTPUT_LIMIT),
+            &git_args!["stash", "list", count, STASH_LIST_FORMAT],
+            read_options(cwd, STASH_LIST_OUTPUT_LIMIT),
         )
         .await?;
-    parse_stash_list(&result.stdout)
+    let mut entries = parse_stash_list(&result.stdout)?;
+    let more = entries.len() > LISTED_STASHES;
+    entries.truncate(LISTED_STASHES);
+    let mut seen = HashSet::new();
+    entries.retain(|entry| seen.insert(entry.commit_id.clone()));
+    Ok((entries, more))
+}
+
+/// The stash whose commit is `commit_id`, however old it is.
+pub(crate) async fn read_stash(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    commit_id: &str,
+) -> Result<Option<RepositoryStashEntry>> {
+    let result = runner
+        .run(
+            &git_args!["stash", "list", STASH_LIST_FORMAT],
+            read_options(cwd, STASH_LIST_OUTPUT_LIMIT),
+        )
+        .await?;
+    let entries = parse_stash_list(&result.stdout)?;
+    Ok(entries.into_iter().find(|entry| entry.commit_id == commit_id))
 }
 
 fn parse_stash_list(output: &[u8]) -> Result<Vec<RepositoryStashEntry>> {
@@ -305,12 +328,22 @@ pub(crate) async fn read_stash_list(runner: &dyn GitRun, cwd: &Path) -> Result<V
         .collect()
 }
 
-/// Deletes the stash `commit_id` from the list. `None` when the list does not have it.
+/// Deletes the stash `commit_id` from the list, with every name it has there. `None` when the list
+/// does not have it.
 pub(crate) async fn drop_stash(runner: &dyn GitRun, cwd: &Path, commit_id: &str) -> Result<Option<StashDrop>> {
-    let list = read_stash_list(runner, cwd).await?;
-    match list.iter().position(|line| line.commit_id == commit_id) {
-        Some(position) => drop_stash_at(runner, cwd, &list, position).await.map(Some),
-        None => Ok(None),
+    let mut dropped = None;
+    loop {
+        let list = read_stash_list(runner, cwd).await?;
+        let mut positions = (0..list.len()).filter(|position| list[*position].commit_id == commit_id);
+        let Some(position) = positions.next() else {
+            return Ok(dropped);
+        };
+        let more = positions.next().is_some();
+        let result = drop_stash_at(runner, cwd, &list, position).await?;
+        if !more || result != StashDrop::Dropped {
+            return Ok(Some(result));
+        }
+        dropped = Some(result);
     }
 }
 
@@ -492,10 +525,8 @@ async fn find_stash(runner: &dyn GitRun, cwd: &Path, stash_id: &str) -> Result<R
     if !is_object_id(stash_id) {
         return Err(Error::other(StashNotFoundError));
     }
-    read_stashes(runner, cwd)
+    read_stash(runner, cwd, stash_id)
         .await?
-        .into_iter()
-        .find(|entry| entry.commit_id == stash_id)
         .ok_or_else(|| Error::other(StashNotFoundError))
 }
 
@@ -512,7 +543,8 @@ pub async fn read_stash_details(runner: &dyn GitRun, input: ReadStashDetailsInpu
                 "--include-untracked",
                 "--no-color",
                 "--format=",
-                entry.selector.as_str(),
+                // Not its place in the list, which can be another stash's by now.
+                entry.commit_id.as_str(),
             ],
             read_options(&input.cwd, PATCH_OUTPUT_LIMIT),
         )
@@ -633,7 +665,7 @@ pub async fn read_patch(runner: &dyn GitRun, input: ReadPatchInput) -> Result<Ve
                     "--include-untracked",
                     "--no-color",
                     "--format=",
-                    entry.selector,
+                    entry.commit_id,
                 ],
             )
             .await
@@ -795,5 +827,7 @@ pub(super) fn non_blank(value: &str) -> Option<&str> {
     Some(js_trim(value)).filter(|value| !value.is_empty())
 }
 
+#[cfg(test)]
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;
