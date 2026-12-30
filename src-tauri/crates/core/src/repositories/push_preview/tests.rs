@@ -297,6 +297,40 @@ async fn reviews_tags_with_the_push_and_refuses_when_they_change() {
     );
 }
 
+/// Together they are longer than a command line of Windows.
+#[tokio::test]
+async fn pushes_as_many_tags_as_a_review_allows() {
+    let f = Fixture::published().await;
+    let store = PushPreviewStore::new();
+    let head = f.local.head().await;
+    let created: String = (0..TAG_LIMIT)
+        .map(|index| format!("create refs/tags/release-{index:04} {head}\n"))
+        .collect();
+    let options = RunOptions::new(&f.local.path).stdin(created).timeout_ms(300_000);
+    let update = git_args!["update-ref", "--stdin"];
+    f.local.runner.run(&update, options).await.unwrap();
+    let preview = store
+        .preview(&*f.local.runner, f.cwd(), OWNER, &request(true))
+        .await
+        .unwrap();
+    assert_eq!(preview.tag_count, TAG_LIMIT as u32);
+    let pushed = forced(Some(&preview.token), true);
+    let args = store
+        .consume(&*f.local.runner, f.cwd(), OWNER, &repository_id(), &pushed)
+        .await
+        .unwrap();
+    assert_eq!(
+        args[6..],
+        [format!("{head}:refs/heads/main"), "refs/tags/*:refs/tags/*".to_owned()]
+    );
+    let options = RunOptions::new(&f.local.path).timeout_ms(300_000);
+    f.local.runner.run(&args, options).await.unwrap();
+    let there = f
+        .remote_git(&["for-each-ref", "--format=%(objectname)", "refs/tags"])
+        .await;
+    assert_eq!(there.lines().filter(|id| *id == head).count(), TAG_LIMIT);
+}
+
 #[tokio::test]
 async fn refuses_selections_it_cannot_review() {
     let f = Fixture::published().await;

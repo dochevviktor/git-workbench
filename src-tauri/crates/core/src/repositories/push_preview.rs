@@ -31,6 +31,8 @@ const PREVIEW_OUTPUT_LIMIT: usize = 2 * 1024 * 1024;
 const PREVIEW_LIFETIME: time::Duration = time::Duration::minutes(5);
 const PREVIEW_LIMIT: usize = 64;
 const TAG_LIMIT: usize = 1_000;
+/// The most characters of tags that are named one by one on the command line.
+const TAG_ARGUMENTS_LIMIT: usize = 16 * 1024;
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
 
@@ -325,12 +327,17 @@ impl PushPreviewStore {
                 .iter()
                 .map(|target| format!("{}:{LOCAL_BRANCH_PREFIX}{}", target.local_id, target.remote_branch)),
         );
-        args.extend(tag_lines(&saved.tags).map(|line| {
-            let mut fields = line.split(' ');
-            let object_id = fields.next().unwrap_or_default();
-            let full_name = fields.next().unwrap_or_default();
-            format!("{object_id}:{full_name}")
-        }));
+        if saved.tags.len() > TAG_ARGUMENTS_LIMIT {
+            // Windows has no command line for so many. They were compared with the review just now.
+            args.push("refs/tags/*:refs/tags/*".to_owned());
+        } else {
+            args.extend(tag_lines(&saved.tags).map(|line| {
+                let mut fields = line.split(' ');
+                let object_id = fields.next().unwrap_or_default();
+                let full_name = fields.next().unwrap_or_default();
+                format!("{object_id}:{full_name}")
+            }));
+        }
         Ok(args)
     }
 
