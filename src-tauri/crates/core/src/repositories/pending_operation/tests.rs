@@ -570,9 +570,9 @@ async fn a_stash_application_is_pending_while_its_record_exists() {
         error.as_expected().unwrap().message,
         "The saved stash-application state could not be read. Its Git stash has been retained."
     );
-    assert!(read_operation_info(&*repository.runner, &repository.path, &git_dir)
-        .await
-        .is_err());
+    // The conflicts are shown all the same.
+    let unknown = info(&repository).await;
+    assert_eq!(unknown.operation, RepositoryConflictOperation::Unknown);
     // ...but Git's own operations are found first.
     write_git_file(&repository, "SQUASH_MSG", "squash");
     assert_eq!(pending(&repository).await, Some(Pending::Squash));
@@ -711,10 +711,17 @@ async fn only_the_commit_reader_follows_symbolic_links() {
     std::os::unix::fs::symlink("elsewhere", git_dir.join("MERGE_HEAD")).unwrap();
     assert!(read_git_dir_text(&git_dir, "MERGE_HEAD").await.is_some());
     assert_eq!(pending(&repository).await, Some(Pending::Merge));
-    let error = read_operation_info(&*repository.runner, &repository.path, &git_dir)
-        .await
-        .unwrap_err();
-    assert!(error.downcast_ref::<ConflictRequestError>().is_some());
+    assert!(git_dir_text(&git_dir, "MERGE_HEAD").await.is_err());
+    // The conflicts can be shown without the name of the other side.
+    assert_eq!(
+        info(&repository).await,
+        operation_info(
+            RepositoryConflictOperation::Merge,
+            "Merging branch 'incoming branch' into 'main'",
+            "Current 'main'",
+            "Merged 'incoming branch'",
+        )
+    );
 
     std::fs::remove_file(git_dir.join("elsewhere")).unwrap();
     assert_eq!(pending(&repository).await, None, "a dangling link leads nowhere");

@@ -1860,15 +1860,57 @@ mod unix {
     }
 
     #[tokio::test]
-    async fn operation_metadata_behind_a_link_is_refused() {
+    async fn operation_metadata_that_cannot_be_read_does_not_hide_the_conflicts() {
         let fixture = text_conflict().await;
-        symlink("HEAD", fixture.git_dir.join("REBASE_HEAD")).unwrap();
-        let error = fixture.try_read(None).await.unwrap_err();
-        assert_eq!(
-            request_error(&error),
-            "Git operation metadata could not be read safely."
-        );
+        let merge_head = fixture.git_dir.join("MERGE_HEAD");
+        std::fs::rename(&merge_head, fixture.git_dir.join("elsewhere")).unwrap();
+        symlink("elsewhere", &merge_head).unwrap();
+        let state = fixture.read(None).await;
+        assert_eq!(state.operation, RepositoryConflictOperation::Merge);
+        assert_eq!(state.theirs_label, "Merged 'incoming branch'");
+        assert_eq!(state.conflicted_count, 1);
+
+        // It is still part of what was reviewed.
+        std::fs::remove_file(&merge_head).unwrap();
+        symlink("HEAD", &merge_head).unwrap();
+        let error = fixture
+            .resolve("value.txt", &state.snapshot, chosen(Choice::Ours))
+            .await
+            .unwrap_err();
+        assert_stale(&error);
+        fixture.choose("value.txt", Choice::Theirs).await.unwrap();
+        assert_eq!(fixture.unmerged().await, "");
     }
+}
+
+#[tokio::test]
+async fn a_stash_application_record_that_cannot_be_trusted_does_not_hide_the_conflicts() {
+    let fixture = text_conflict().await;
+    std::fs::remove_file(fixture.git_dir.join("MERGE_HEAD")).unwrap();
+    std::fs::write(fixture.git_dir.join(STASH_APPLICATION_FILE), "not a record").unwrap();
+    let state = fixture.read(None).await;
+    assert_eq!(state.operation, RepositoryConflictOperation::Unknown);
+    fixture.choose("value.txt", Choice::Theirs).await.unwrap();
+    assert!(fixture.git_dir.join(STASH_APPLICATION_FILE).exists());
+}
+
+#[tokio::test]
+async fn lists_the_first_thousand_conflicts_and_counts_the_others() {
+    let fixture = Fixture::new().await;
+    let object = fixture.git(&["rev-parse", "HEAD:value.txt"]).await;
+    let records = (0..1_200).map(|index| format!("100644 {object} 2\tmany/{index:04}\0"));
+    fixture.write_index(records.collect::<String>().into_bytes()).await;
+    let state = fixture.read(None).await;
+    sample("repositoryConflictStateSchema", &state);
+    assert_eq!(state.files.len(), 1_000);
+    assert_eq!(state.conflicted_count, 1_200);
+    assert_eq!(state.selected.unwrap().path, "many/0000");
+
+    // One that is not listed is resolved like the others.
+    let last = fixture.read(Some("many/1199")).await;
+    assert_eq!(last.selected.unwrap().path, "many/1199");
+    let state = fixture.choose("many/1199", Choice::Delete).await.unwrap();
+    assert_eq!(state.conflicted_count, 1_199);
 }
 
 #[test]
@@ -1923,8 +1965,7 @@ fn parses_unmerged_records_and_refuses_malformed_ones() {
             .collect()
     };
     assert_eq!(parse_unmerged_groups(&many(1_000)).unwrap().len(), 1_000);
-    let error = parse_unmerged_groups(&many(1_001)).err().unwrap();
-    assert_eq!(request_error(&error), "Too many conflicted files to inspect safely.");
+    assert_eq!(parse_unmerged_groups(&many(120_000)).unwrap().len(), 120_000);
 }
 
 #[test]

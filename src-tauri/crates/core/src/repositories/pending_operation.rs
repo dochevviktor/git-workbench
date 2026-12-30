@@ -10,9 +10,10 @@
 //!
 //! Two readers of Git's metadata files exist on purpose. [`read_git_dir_text`] treats everything it
 //! cannot use as absent, because a commit composer must open whatever the state of a message file.
-//! [`git_dir_text`] refuses what it cannot read safely, because a conflict resolution must not
-//! proceed on a guess. The same split separates [`optional_output`] from
-//! [`optional_trimmed_output`].
+//! [`git_dir_text`] refuses what it cannot read safely, because the snapshot that guards a conflict
+//! resolution must know the difference. The names of the two sides are only shown, so
+//! [`read_operation_info`] does without a file it cannot read. The same split separates
+//! [`optional_output`] from [`optional_trimmed_output`].
 
 use std::path::Path;
 
@@ -271,17 +272,17 @@ pub fn pending_operation_label(operation: RepositoryCommitPendingOperation) -> &
 /// Names the operation in progress and what its two conflict sides are, in the direction Git uses
 /// them: during a rebase "ours" is the base and "theirs" the commit being replayed.
 ///
-/// Fails with [`ConflictRequestError`] when a metadata file it needs is not a regular file or is
-/// too large, with the I/O error when one exists but cannot be read, and with whatever
-/// [`detect_pending_operation`] fails with.
+/// A metadata file that cannot be read safely costs only the name it holds, and a record of a stash
+/// application that cannot be trusted makes the operation unknown: the conflicts are still there to
+/// be resolved. Fails only when Git cannot be run or does not finish.
 pub async fn read_operation_info(runner: &dyn GitRun, cwd: &Path, git_dir: &Path) -> Result<OperationInfo> {
     use RepositoryCommitPendingOperation as Pending;
 
-    let pending = detect_pending_operation(git_dir).await?;
+    let pending = detect_pending_operation(git_dir).await.unwrap_or(None);
     let current_branch = optional_trimmed_output(runner, cwd, &git_args!["branch", "--show-current"]).await?;
     // A rebase detaches HEAD and remembers the branch it will put back.
     let rebase_branch = if pending == Some(Pending::Rebase) {
-        first_git_dir_text(git_dir, ["rebase-merge/head-name", "rebase-apply/head-name"]).await?
+        first_name(git_dir, ["rebase-merge/head-name", "rebase-apply/head-name"]).await
     } else {
         None
     };
@@ -293,7 +294,7 @@ pub async fn read_operation_info(runner: &dyn GitRun, cwd: &Path, git_dir: &Path
 
     Ok(match pending {
         Some(Pending::Stash) => {
-            let application = read_stash_application(git_dir).await?;
+            let application = read_stash_application(git_dir).await.unwrap_or(None);
             let source = application
                 .as_ref()
                 .map_or("", |application| truncate_utf16(&application.source, 7));
@@ -311,7 +312,7 @@ pub async fn read_operation_info(runner: &dyn GitRun, cwd: &Path, git_dir: &Path
             theirs_label: String::from("Squashed changes"),
         },
         Some(Pending::Merge) => {
-            let incoming = match git_dir_text(git_dir, "MERGE_HEAD").await? {
+            let incoming = match name_text(git_dir, "MERGE_HEAD").await {
                 Some(incoming) => name_revision(runner, cwd, &incoming).await?,
                 None => None,
             }
@@ -325,7 +326,7 @@ pub async fn read_operation_info(runner: &dyn GitRun, cwd: &Path, git_dir: &Path
             }
         }
         Some(Pending::Rebase) => {
-            let onto = match first_git_dir_text(git_dir, ["rebase-merge/onto", "rebase-apply/onto"]).await? {
+            let onto = match first_name(git_dir, ["rebase-merge/onto", "rebase-apply/onto"]).await {
                 Some(onto) => name_revision(runner, cwd, &onto).await?.unwrap_or(onto),
                 None => String::from("upstream"),
             };
@@ -366,7 +367,7 @@ pub async fn read_operation_info(runner: &dyn GitRun, cwd: &Path, git_dir: &Path
 /// The commit a pseudo-reference file names: by reference when one leads to it, otherwise by its
 /// abbreviated ID.
 async fn selected_commit_label(runner: &dyn GitRun, cwd: &Path, git_dir: &Path, file: &str) -> Result<String> {
-    Ok(match git_dir_text(git_dir, file).await? {
+    Ok(match name_text(git_dir, file).await {
         Some(commit) => match name_revision(runner, cwd, &commit).await? {
             Some(name) => name,
             None => truncate_utf16(&commit, 7).to_owned(),
@@ -380,10 +381,15 @@ async fn name_revision(runner: &dyn GitRun, cwd: &Path, revision: &str) -> Resul
     optional_trimmed_output(runner, cwd, &args).await
 }
 
-async fn first_git_dir_text(git_dir: &Path, names: [&str; 2]) -> Result<Option<String>> {
-    match git_dir_text(git_dir, names[0]).await? {
-        Some(text) => Ok(Some(text)),
-        None => git_dir_text(git_dir, names[1]).await,
+/// The text of a file that only names something to the user.
+async fn name_text(git_dir: &Path, name: &str) -> Option<String> {
+    git_dir_text(git_dir, name).await.unwrap_or(None)
+}
+
+async fn first_name(git_dir: &Path, names: [&str; 2]) -> Option<String> {
+    match name_text(git_dir, names[0]).await {
+        Some(text) => Some(text),
+        None => name_text(git_dir, names[1]).await,
     }
 }
 

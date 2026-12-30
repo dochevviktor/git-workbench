@@ -50,14 +50,19 @@ use crate::text::{truncate_utf16, utf16_len};
 const READ_TIMEOUT_MS: u64 = 15_000;
 const WRITE_TIMEOUT_MS: u64 = 120_000;
 const WRITE_OUTPUT_LIMIT: usize = 1024 * 1024;
-/// The largest file a resolution replaces or writes, and the limit of the unmerged list.
+/// The largest file a resolution replaces or writes.
 const READ_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+/// The limit of the unmerged list: some hundred thousand files.
+const LIST_OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 /// The largest text the conflict editor shows or accepts.
 const CONTENT_LIMIT: usize = 2 * 1024 * 1024;
 /// The largest working file whose content takes part in the snapshot; a larger one is represented
 /// by its metadata.
 const FINGERPRINT_LIMIT: u64 = 256 * 1024 * 1024;
+/// How many files the state lists. It counts the others, and any of them can be selected.
 const FILE_LIMIT: usize = 1_000;
+/// The contract's bound on the number of conflicted files.
+const COUNT_LIMIT: u32 = 100_000;
 const REGION_LIMIT: usize = 1_000;
 /// The contract's bound on the length of a path, in UTF-16 code units.
 const PATH_LIMIT: usize = 32_768;
@@ -201,6 +206,7 @@ pub struct RepositoryConflictState {
     pub operation_label: String,
     pub ours_label: String,
     pub theirs_label: String,
+    /// The first 1,000 files; `conflicted_count` counts all of them.
     pub files: Vec<RepositoryConflictFileSummary>,
     pub selected: Option<RepositoryConflictFile>,
     pub conflicted_count: u32,
@@ -442,8 +448,7 @@ struct SafeWorkingFile {
 /// file really has that name, `path` means the other one. A file whose location is unsafe or cannot
 /// be read is described by its stages, with an unavailable working file that says why.
 ///
-/// Fails with [`ConflictRequestError`] when the path is not (or no longer) conflicted, when more
-/// than 1,000 files are, or when the metadata of the operation cannot be read safely; any other
+/// Fails with [`ConflictRequestError`] when the path is not (or no longer) conflicted; any other
 /// error is a failure of Git or of the file system.
 pub async fn read_conflict_state(
     runner: &dyn GitRun,
@@ -478,7 +483,7 @@ async fn read_state(
         None => None,
     };
     if path.is_none() && matches!(inspected, Some((_, Err(_)))) {
-        for group in groups.iter().skip(1) {
+        for group in groups.iter().take(FILE_LIMIT).skip(1) {
             let location = inspect_location(context.cwd, group).await;
             if location.is_ok() {
                 inspected = Some((group, location));
@@ -502,6 +507,7 @@ async fn read_state(
     };
     let files = groups
         .iter()
+        .take(FILE_LIMIT)
         .map(|entry| {
             match selected
                 .as_ref()
@@ -534,7 +540,10 @@ async fn read_state(
     ];
     let (head, metadata) = tokio::try_join!(
         optional_trimmed_output(runner, context.cwd, &head_args),
-        futures::future::try_join_all(metadata.iter().map(|name| git_dir_text(context.git_dir, name))),
+        async {
+            let anchors = metadata.iter().map(|name| operation_anchor(context.git_dir, name));
+            Ok(futures::future::join_all(anchors).await)
+        },
     )?;
     let anchors: Vec<Option<String>> = std::iter::once(head).chain(metadata).collect();
     let anchors = serde_json::to_string(&anchors)?;
@@ -562,11 +571,27 @@ async fn read_state(
         theirs_label: operation.theirs_label,
         files,
         selected,
-        // At most `FILE_LIMIT`.
-        conflicted_count: u32::try_from(groups.len()).unwrap_or(u32::MAX),
+        conflicted_count: u32::try_from(groups.len()).unwrap_or(COUNT_LIMIT).min(COUNT_LIMIT),
         snapshot,
     };
     Ok((state, location.and_then(Result::err)))
+}
+
+/// What the snapshot takes from one file about the operation. A file that cannot be read safely is
+/// represented by its metadata: it must stay the same, but does not hide the conflicts.
+async fn operation_anchor(git_dir: &Path, name: &str) -> Option<String> {
+    match git_dir_text(git_dir, name).await {
+        Ok(text) => text,
+        Err(_) => Some(match tokio::fs::symlink_metadata(git_dir.join(name)).await {
+            Ok(details) => format!(
+                "unreadable:{}:{}:{}",
+                file_mode(&details),
+                details.len(),
+                file_times(&details)
+            ),
+            Err(_) => String::from("unreadable"),
+        }),
+    }
 }
 
 /// The fingerprint of the working file, or why it must be left alone.
@@ -1010,7 +1035,7 @@ async fn still_unmerged(runner: &dyn GitRun, cwd: &Path, path: &str) -> Result<b
 async fn read_unmerged_groups(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<ConflictGroup>> {
     let options = RunOptions::new(cwd)
         .timeout_ms(READ_TIMEOUT_MS)
-        .max_output_bytes(READ_OUTPUT_LIMIT);
+        .max_output_bytes(LIST_OUTPUT_LIMIT);
     let result = runner
         .run(&git_args!["ls-files", "--unmerged", "-z", "--"], options)
         .await?;
@@ -1050,9 +1075,6 @@ fn parse_unmerged_groups(output: &[u8]) -> Result<Vec<ConflictGroup>> {
             mode: mode.to_owned(),
             object_id: object_id.to_owned(),
         });
-        if groups.len() > FILE_LIMIT {
-            return Err(ConflictRequestError::new("Too many conflicted files to inspect safely.").into());
-        }
     }
     groups.sort_by_cached_key(|group| (group.path.to_lowercase(), group.path.clone(), group.raw_path.clone()));
     Ok(groups)
