@@ -113,7 +113,7 @@ fn merge_rebase_failure(error: Error) -> Error {
     map_git_failure(error, "Git could not start the merge or rebase.")
 }
 
-/// Predicts a merge or a rebase. The service's failures are passed on as they are.
+/// Predicts a merge or a rebase.
 pub(super) async fn merge_rebase_preview(
     backend: &Backend,
     owner_id: OwnerId,
@@ -121,7 +121,12 @@ pub(super) async fn merge_rebase_preview(
 ) -> Result<RepositoryMergeRebasePreview> {
     let session = backend.worktree_session(owner_id, &request.id).await?;
     let context = reference_context(&session, &request.id)?;
-    read_merge_rebase_preview(backend.runner().as_ref(), &context, request).await
+    read_merge_rebase_preview(backend.runner().as_ref(), &context, request)
+        .await
+        .map_err(|error| match error.downcast_ref::<MergeRebaseRequestError>() {
+            Some(refused) => Error::operation_failed(refused.message.clone()),
+            None => map_git_failure(error, "Git could not prepare the merge or rebase."),
+        })
 }
 
 pub(super) fn start_merge_rebase(

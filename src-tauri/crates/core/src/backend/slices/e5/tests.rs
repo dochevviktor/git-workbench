@@ -443,3 +443,26 @@ async fn operations_carry_the_kind_title_and_command_of_the_original_and_end_ref
     }
     assert_eq!(f.git(&["status", "--porcelain"]).await, "");
 }
+
+#[tokio::test]
+async fn a_preview_says_why_a_merge_or_a_rebase_cannot_be_predicted() {
+    let f = Fixture::over(TempRepo::with_commit().await).await;
+    for kind in ["merge", "rebase"] {
+        let request = json!({ "id": f.id, "kind": kind, "sourceFullName": "refs/heads/gone" });
+        refused(
+            f.call(REPOSITORY_GET_MERGE_REBASE_PREVIEW, request).await,
+            ErrorCode::OperationFailed,
+            "That source branch is no longer in the refreshed reference list.",
+        );
+    }
+    f.git(&["branch", "topic"]).await;
+    f.repository.write(".git/packed-refs", "not a list of references\n");
+    let request = json!({ "id": f.id, "kind": "merge", "sourceFullName": "refs/heads/topic" });
+    let error = f.call(REPOSITORY_GET_MERGE_REBASE_PREVIEW, request).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::OperationFailed);
+    assert!(
+        error.message.starts_with("Git could not prepare the merge or rebase."),
+        "{}",
+        error.message
+    );
+}
