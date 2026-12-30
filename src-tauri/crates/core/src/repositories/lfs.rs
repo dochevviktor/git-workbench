@@ -225,7 +225,7 @@ pub enum LfsWorktreeState {
     Pointer,
     Materialized,
     Missing,
-    /// Part of the contract; the backend never reports it.
+    /// Something that is no regular file, such as a folder or a link, is in its place.
     NotLfs,
     Unavailable,
 }
@@ -674,7 +674,9 @@ async fn read_worktree_state(input: &ReadLfsFileInput) -> Result<LfsWorktree> {
     }
     let size = match tokio::fs::symlink_metadata(&path).await {
         Ok(details) if details.is_file() => details.len(),
-        _ => return state(LfsWorktreeState::Missing, None),
+        Ok(_) => return state(LfsWorktreeState::NotLfs, None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return state(LfsWorktreeState::Missing, None),
+        Err(_) => return state(LfsWorktreeState::Unavailable, None),
     };
     if size > POINTER_LIMIT as u64 {
         return state(LfsWorktreeState::Materialized, Some(size));

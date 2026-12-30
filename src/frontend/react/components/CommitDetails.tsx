@@ -302,6 +302,11 @@ function LfsPayloadCard({ path, lfs, status }: LfsPayloadCardProps) {
           {file?.worktree.state === 'pointer' && (
             <span className="lfs-card-status">Working tree remains a pointer.</span>
           )}
+          {file?.worktree.state === 'not-lfs' && (
+            <span className="lfs-card-status">
+              The working tree has a folder or a link in place of this file.
+            </span>
+          )}
         </div>
       ) : (
         <p className="preview-note">This historical file is not a Git LFS pointer.</p>

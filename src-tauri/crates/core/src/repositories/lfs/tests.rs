@@ -276,9 +276,14 @@ async fn never_reads_the_working_file_through_a_link() {
             .state
     };
     std::fs::rename(&working, repository.path.join("moved")).unwrap();
+    // A link or a folder is there, so nothing is missing: it is only not the LFS file.
     symlink("moved", &working).unwrap();
-    assert_eq!(state().await, LfsWorktreeState::Missing);
+    assert_eq!(state().await, LfsWorktreeState::NotLfs);
     std::fs::remove_file(&working).unwrap();
+    std::fs::create_dir(&working).unwrap();
+    assert_eq!(state().await, LfsWorktreeState::NotLfs);
+    std::fs::remove_dir(&working).unwrap();
+    assert_eq!(state().await, LfsWorktreeState::Missing);
     std::fs::rename(repository.path.join("moved"), repository.sibling("outside")).unwrap();
     symlink(repository.sibling("outside"), &working).unwrap();
     assert_eq!(state().await, LfsWorktreeState::Unavailable);
