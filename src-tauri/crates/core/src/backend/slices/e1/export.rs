@@ -4,15 +4,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::file_history_failure;
-use crate::backend::{Backend, Session};
+use crate::backend::{map_git_failure, Backend, Session};
 use crate::chosen_file::write_chosen_file;
 use crate::error::{Error, Result};
+use crate::git::RunOptions;
+use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::process::canonicalize_blocking;
 use crate::repositories::file_history::{read_historical_file, ReadFileHistoryInput, RepositoryHistoricalFileRequest};
 use crate::repositories::patch::{PatchExportStatus, RepositoryPatchExportResult};
 use crate::shell::SaveDialog;
 use crate::stores::support::path_key;
+
+const WORKTREE_LIST_TIMEOUT_MS: u64 = 15_000;
 
 /// The file name the dialog suggests: the last part of the path in the commit, never a path.
 fn suggested_name(path: &str) -> &str {
@@ -37,21 +41,46 @@ fn resolved_target(destination: &Path, protected: &[PathBuf]) -> Result<PathBuf>
         ));
     };
     let target = canonicalize_blocking(parent)?.join(name);
-    if protected.iter().any(|directory| is_inside(directory, &target)) {
+    let is_protected = |directory: &PathBuf| {
+        // Git keeps the path of a worktree as it was given, links included.
+        is_inside(directory, &target)
+            || canonicalize_blocking(directory).is_ok_and(|directory| is_inside(&directory, &target))
+    };
+    if protected.iter().any(is_protected) {
         return Err(Error::invalid_request(
-            "Save the historical file outside this repository.",
+            "Save the historical file outside this repository and its worktrees.",
         ));
     }
     Ok(target)
 }
 
-fn protected_directories(session: &Session) -> Vec<PathBuf> {
-    session
+/// The working trees of the repository, also those another tab or program uses, and Git's own files.
+async fn protected_directories(backend: &Backend, session: &Session) -> Result<Vec<PathBuf>> {
+    let listed = backend
+        .runner()
+        .run(
+            &git_args!["worktree", "list", "--porcelain", "-z"],
+            RunOptions::new(session.cwd()).timeout_ms(WORKTREE_LIST_TIMEOUT_MS),
+        )
+        .await
+        .map_err(|error| {
+            map_git_failure(
+                error,
+                "Git could not list the worktrees of this repository. The file was not saved.",
+            )
+        })?;
+    let worktrees = listed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|field| field.strip_prefix(b"worktree "))
+        .map(|path| PathBuf::from(&*String::from_utf8_lossy(path)));
+    Ok(session
         .worktree_path()
         .into_iter()
         .chain([session.git_dir(), session.common_dir()])
         .map(Path::to_path_buf)
-        .collect()
+        .chain(worktrees)
+        .collect())
 }
 
 /// Asks where to save the file and writes its exact committed bytes there.
@@ -92,7 +121,7 @@ pub(super) async fn save_revision_file(
             let fallback = "Git could not read that version of the file. It may not be in the selected commit.";
             file_history_failure(error, fallback)
         })?;
-    let protected = protected_directories(&session);
+    let protected = protected_directories(&backend, &session).await?;
     let target = tokio::task::spawn_blocking(move || resolved_target(&destination, &protected))
         .await
         .map_err(|_| Error::internal("The historical file could not be written."))??;

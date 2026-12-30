@@ -323,12 +323,23 @@ async fn saves_exact_historical_bytes_outside_the_checkout_and_refuses_linked_de
     assert_eq!(dialog.title.as_deref(), Some("Save Historical File"));
     assert_eq!(dialog.default_path.as_deref(), Some(Path::new("bytes.dat")));
 
+    // Another worktree of the repository is somebody's work as well.
+    let linked = sibling("linked");
+    f.repository
+        .git(&["worktree", "add", "--quiet", "--detach", linked.to_str().unwrap()])
+        .await;
+    std::fs::write(linked.join("dir/bytes.dat"), "linked work").unwrap();
     std::fs::hard_link(&local, sibling("hard")).unwrap();
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut destinations = vec![
-        (local.clone(), "Save the historical file outside this repository."),
+        (
+            local.clone(),
+            "Save the historical file outside this repository and its worktrees.",
+        ),
         (sibling("hard"), "Choose a regular destination file without links."),
     ];
+    destinations.push((linked.join("dir/bytes.dat"), destinations[0].1));
+    destinations.push((linked.join("new"), destinations[0].1));
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -345,6 +356,8 @@ async fn saves_exact_historical_bytes_outside_the_checkout_and_refuses_linked_de
         );
     }
     assert_eq!(f.repository.read("dir/bytes.dat"), "local work");
+    let kept = std::fs::read_to_string(linked.join("dir/bytes.dat")).unwrap();
+    assert_eq!(kept, "linked work");
 
     f.app.shell.reply_save(None);
     let cancelled = f
