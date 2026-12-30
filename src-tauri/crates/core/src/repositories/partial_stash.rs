@@ -441,7 +441,23 @@ pub async fn save_selected_file_stash(runner: &dyn GitRun, input: SelectedFileSt
     // Stash reset only its temporary index. Restore just the selected entries in the real index.
     // Once the save succeeds this short cleanup is not interrupted; the saved object is retained.
     let removed = async {
-        pushed?;
+        match pushed {
+            Err(cause @ Error::Git(GitError::Command(_))) => {
+                let saved: Vec<&str> = paths
+                    .iter()
+                    .copied()
+                    .filter(|path| !deleted.contains(path.as_bytes()))
+                    .collect();
+                let known = |path: &str| present.contains(path.as_bytes()) || new_paths.contains(path);
+                if remove_saved(runner, &scoped(), &head, &stash, &saved, known)
+                    .await
+                    .is_err()
+                {
+                    return Err(cause);
+                }
+            }
+            pushed => pushed?,
+        }
         runner
             .run(
                 &git_args![
@@ -482,6 +498,69 @@ pub async fn save_selected_file_stash(runner: &dyn GitRun, input: SelectedFileSt
         Ok(()) => Ok(stash),
         Err(cause) => Err(saved_but_not_removed("The selected files were", &stash, &cause)),
     }
+}
+
+/// Takes what `stash` has of `paths` out of the working tree, in Git's place. `git stash push` hands
+/// its paths to other Git commands as arguments, and Windows starts none whose command line is longer
+/// than 32,767 characters. The stash exists by then, and the files are still there.
+///
+/// `scoped` uses the index of the stash; `known` tells whether that has a path. Fails, and removes
+/// nothing, when the files are not as they were saved.
+async fn remove_saved(
+    runner: &dyn GitRun,
+    scoped: &RunOptions,
+    head: &str,
+    stash: &str,
+    paths: &[&str],
+    known: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let run = |args: Vec<String>, paths: &[&str]| {
+        let options = scoped.clone().stdin(nul_terminated(paths));
+        async move { runner.run(&args, options).await }
+    };
+    let of_paths = |command: &[&str]| -> Vec<String> {
+        let literal = ["--literal-pathspecs"].iter();
+        let source = ["--pathspec-from-file=-", "--pathspec-file-nul"].iter();
+        literal
+            .chain(command)
+            .chain(source)
+            .map(|&part| part.to_owned())
+            .collect()
+    };
+    let changed = "The files are no longer as they were saved.";
+    let (tracked, untracked): (Vec<&str>, Vec<&str>) = paths.iter().partition(|path| known(path));
+    // Without a path Git would add every change there is.
+    if !tracked.is_empty() {
+        run(of_paths(&["add", "--update"]), &tracked).await?;
+    }
+    let now = runner.run(&git_args!["write-tree"], scoped.clone()).await?.line();
+    let tree = git_args!["rev-parse", "--verify", format!("{stash}^{{tree}}")];
+    if now != runner.run(&tree, scoped.clone()).await?.line() {
+        return refused(changed);
+    }
+    if !untracked.is_empty() {
+        // The third parent of a stash has the untracked files, and nothing else.
+        run(of_paths(&["add"]), &untracked).await?;
+        let files = git_args!["ls-tree", "-r", "-z", "--full-tree", format!("{stash}^3")];
+        let files = runner.run(&files, scoped.clone()).await?.stdout;
+        // `<mode> blob <id>`, where the index has `<mode> <id> 0`.
+        let saved: HashSet<Vec<u8>> = files
+            .split(|byte| *byte == 0)
+            .filter_map(|record| {
+                let details = std::str::from_utf8(record.split(|byte| *byte == b'\t').next()?).ok()?;
+                let mut details = details.split(' ');
+                let (mode, _, id) = (details.next()?, details.next()?, details.next()?);
+                Some([format!("{mode} {id} 0\t").as_bytes(), record_path(record)].concat())
+            })
+            .collect();
+        let now = index_records(runner, scoped, &untracked).await?;
+        if now.len() != untracked.len() || now.iter().any(|record| !saved.contains(record)) {
+            return refused(changed);
+        }
+    }
+    let source = format!("--source={head}");
+    run(of_paths(&["restore", &source, "--staged", "--worktree"]), paths).await?;
+    Ok(())
 }
 
 /// Stores an ordinary two-parent stash of the selected lines, then removes only that reviewed

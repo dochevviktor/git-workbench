@@ -4,7 +4,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 
 use super::super::staging::fixtures::*;
 use super::*;
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, GitCommandError};
+use crate::git::CommandResult;
 use crate::testing::contract::sample;
 use crate::testing::TempRepo;
 
@@ -291,7 +292,9 @@ async fn an_unstaged_selection_in_a_staged_rename_can_be_stashed_and_applied() {
 #[tokio::test]
 async fn a_path_that_looks_like_an_option_or_a_pattern_is_stashed_alone() {
     let base = numbered(20);
-    for path in ["-x", "*", "[a]", ":(top)a"] {
+    // Windows has no file with one of the last two names.
+    let names = ["-x", "[a]", "*", ":(top)a"];
+    for path in &names[..if cfg!(windows) { 2 } else { 4 }] {
         let repository = repository_with(&[(path, &base), ("a", &base)]).await;
         let edited = base.replace("line-4\n", "edited\n");
         repository.write(path, &edited);
@@ -726,6 +729,157 @@ async fn nothing_to_stash_is_not_a_success_and_keeps_the_index() {
             stash_files(&repository, &["a"], &[], false).await.unwrap();
         }
     }
+}
+
+/// Leaves everything as Windows does when `git stash push` cannot start the commands that take the
+/// saved changes out: the stash is there, and so are the files. `edit` happens afterwards.
+struct Unfinished<'a> {
+    repository: &'a TempRepo,
+    paths: Vec<&'a str>,
+    edit: Option<(&'a str, &'a str)>,
+}
+
+#[async_trait::async_trait]
+impl GitRun for Unfinished<'_> {
+    fn executable(&self) -> String {
+        self.repository.runner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        if args[0] != "stash" || args[1] != "push" {
+            return self.repository.runner.run(args, options).await;
+        }
+        let index = options.index_file.clone().unwrap();
+        let index_before = fs::read(&index).unwrap();
+        let path = |name: &str| self.repository.path.join(name);
+        let files: Vec<_> = self
+            .paths
+            .iter()
+            .map(|name| (path(name), fs::read(path(name)).ok()))
+            .collect();
+        self.repository.runner.run(args, options).await?;
+        fs::write(&index, index_before).unwrap();
+        for (file, content) in files {
+            match content {
+                Some(content) => {
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(file, content).unwrap();
+                }
+                None => fs::remove_file(file).unwrap(),
+            }
+        }
+        if let Some((name, content)) = self.edit {
+            fs::write(path(name), content).unwrap();
+        }
+        Err(Error::Git(GitError::Command(Box::new(GitCommandError {
+            args: args.to_vec(),
+            exit_code: Some(1),
+            signal: None,
+            stdout: Vec::new(),
+            stderr: "error: cannot spawn git: Filename too long".to_owned(),
+        }))))
+    }
+
+    async fn version(&self) -> Result<crate::git::GitVersion> {
+        self.repository.runner.version().await
+    }
+}
+
+#[tokio::test]
+async fn takes_the_saved_changes_out_when_git_cannot() {
+    // Windows has no file with the last name.
+    let names = |names: &[&'static str]| -> Vec<&'static str> {
+        let known = |name: &&str| cfg!(not(windows)) || *name != "*";
+        names.iter().copied().filter(known).collect()
+    };
+    for (new, include_untracked) in [(&["dir/new"][..], false), (&[], true)] {
+        for edit in [None, Some(("edited", "newer\n")), Some(("dir/new", "newer\n"))] {
+            let base = names(&[
+                "edited",
+                "staged",
+                "both",
+                "gone",
+                "removed",
+                "other",
+                "other-staged",
+                "*",
+            ]);
+            let base: Vec<_> = base.into_iter().map(|name| (name, "base\n")).collect();
+            let repository = repository_with(&base).await;
+            for name in ["staged", "both", "other-staged"] {
+                repository.write(name, "in the index\n");
+            }
+            repository.git(&["add", "--update"]).await;
+            for name in names(&["edited", "both", "other", "dir/new", "*"]) {
+                repository.write(name, "work\n");
+            }
+            fs::remove_file(repository.path.join("gone")).unwrap();
+            repository.git(&["rm", "--quiet", "removed"]).await;
+            let status = async || {
+                repository
+                    .git(&["status", "--porcelain", "--untracked-files=all"])
+                    .await
+            };
+            let before = status().await;
+
+            let selected = names(&["edited", "staged", "both", "gone", "dir/new", "removed", "*"]);
+            let runner = Unfinished {
+                repository: &repository,
+                paths: selected.iter().copied().filter(|name| *name != "removed").collect(),
+                edit,
+            };
+            let cancel = CancellationToken::new();
+            let result = stash_files_with(&runner, &repository, &selected, new, include_untracked, &cancel).await;
+            assert_eq!(repository.read("other"), "work\n");
+            if let Some((name, content)) = edit {
+                assert!(saved_but_not_removed(result).contains("could not remove all of the saved changes"));
+                for file in ["edited", "dir/new"] {
+                    let expected = if file == name { content } else { "work\n" };
+                    assert_eq!(repository.read(file), expected);
+                }
+                assert_eq!(status().await, before);
+                continue;
+            }
+            let stash = result.unwrap();
+            assert_eq!(status().await, " M other\nM  other-staged");
+            assert!(!repository.path.join("dir").exists());
+            for name in names(&["edited", "staged", "both", "gone", "removed", "*"]) {
+                assert_eq!(repository.read(name), "base\n", "{name}");
+            }
+            // Nothing is missing from the stash.
+            commit_all(&repository).await;
+            repository.git(&["stash", "apply", "--quiet", "--index", &stash]).await;
+            for name in names(&["edited", "both", "dir/new", "*"]) {
+                assert_eq!(repository.read(name), "work\n", "{name}");
+            }
+            assert_eq!(repository.read("staged"), "in the index\n");
+            assert!(!repository.path.join("gone").exists() && !repository.path.join("removed").exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn takes_only_the_selected_new_files_out_when_git_cannot() {
+    let repository = repository_with(&[("other", "base\n")]).await;
+    for name in ["dir/ä new", "newer", "other", "not selected"] {
+        repository.write(name, "work\n");
+    }
+    let selected = ["dir/ä new", "newer"];
+    let runner = Unfinished {
+        repository: &repository,
+        paths: selected.to_vec(),
+        edit: None,
+    };
+    let cancel = CancellationToken::new();
+    let stash = stash_files_with(&runner, &repository, &selected, &[], true, &cancel)
+        .await
+        .unwrap();
+    let status = repository
+        .git(&["status", "--porcelain", "--untracked-files=all"])
+        .await;
+    assert_eq!(status, " M other\n?? \"not selected\"");
+    assert_eq!(repository.read("other"), "work\n");
+    assert_eq!(repository.git(&["show", &format!("{stash}^3:newer")]).await, "work");
 }
 
 #[tokio::test]
