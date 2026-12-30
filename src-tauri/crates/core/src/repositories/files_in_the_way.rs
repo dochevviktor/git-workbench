@@ -14,7 +14,7 @@ use std::path::Path;
 use super::history_operation::native;
 use super::is_missing;
 use super::raw_changes::{empty_tree, optional_revision};
-use super::staging::shown_paths;
+use super::staging::{path_batches, shown_paths};
 use super::submodule::{has_entries, read_child_head};
 use crate::error::{Error, Result};
 use crate::git::{GitRun, RunOptions};
@@ -24,7 +24,7 @@ use crate::ipc::validate::is_object_id;
 /// Makes a checkout or a fast-forward refuse to replace ignored files as well.
 pub(crate) const KEEP_IGNORED: &str = "--no-overwrite-ignore";
 
-/// Pathspecs in one command. Few files are ever in the way.
+/// Pathspecs in one command, unless the paths are long. Few files are ever in the way.
 const PATHSPECS: usize = 200;
 const TIMEOUT_MS: u64 = 120_000;
 /// Listings of a whole repository.
@@ -277,7 +277,8 @@ async fn unlisted_files(
     unlisted: Unlisted,
 ) -> Result<Vec<String>> {
     let mut files = found.unreadable;
-    for paths in found.candidates.chunks(PATHSPECS) {
+    let candidates: Vec<&str> = found.candidates.iter().map(String::as_str).collect();
+    for paths in candidates.chunks(PATHSPECS).flat_map(path_batches) {
         files.extend(list_unlisted(runner, directory, paths, unlisted).await?);
         if !files.is_empty() {
             break;
@@ -290,7 +291,7 @@ async fn unlisted_files(
 async fn list_unlisted(
     runner: &dyn GitRun,
     directory: &Path,
-    paths: &[String],
+    paths: &[&str],
     unlisted: Unlisted,
 ) -> Result<Vec<String>> {
     // The names of these systems have no case, so an ignored `CACHE` is where `cache` goes.
@@ -301,7 +302,7 @@ async fn list_unlisted(
 async fn list_below(
     runner: &dyn GitRun,
     directory: &Path,
-    paths: &[String],
+    paths: &[&str],
     unlisted: Unlisted,
     ignores_case: bool,
 ) -> Result<Vec<String>> {

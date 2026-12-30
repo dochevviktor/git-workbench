@@ -207,12 +207,11 @@ async fn finds_an_ignored_file_whose_name_differs_in_the_case_of_any_letter() {
         (&["plain.txt", "änderung.txt"], &["PLAIN.TXT", "Änderung.TXT"]),
         (&["ärge"], &[]),
     ] {
-        let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
         let below = |ignores_case| {
             list_below(
                 &*repository.runner,
                 &repository.path,
-                &paths,
+                paths,
                 Unlisted::Ignored,
                 ignores_case,
             )
