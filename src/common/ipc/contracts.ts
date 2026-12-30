@@ -2052,6 +2052,8 @@ export const repositoryOperationSchema = z.strictObject({
   failureReason: repositoryOperationFailureReasonSchema.nullable(),
   /** A rejected push that a lease-checked force would complete; never applied automatically. */
   canForceWithLease: z.boolean(),
+  /** It runs beside other operations of the repository, which do not wait for it. */
+  sharesRepository: z.boolean().optional(),
 });
 
 export const repositoryPushTargetSchema = z.strictObject({

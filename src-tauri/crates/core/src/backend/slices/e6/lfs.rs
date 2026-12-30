@@ -209,19 +209,23 @@ pub(super) async fn save_payload(
     }
 }
 
+/// Downloads the content when it is missing and writes it to the destination.
+///
+/// This can take as long as the network does, and what it leaves in the repository is one object in
+/// the cache of Git LFS. So it is no mutation: other operations run beside it.
 fn start_payload_save(
     backend: &Arc<Backend>,
     owner_id: OwnerId,
     request: RepositoryLfsSaveRequest,
     destination: PathBuf,
 ) -> Result<RepositoryOperation> {
-    let cached = backend.operation_session(owner_id, &request.id)?;
+    let cached = backend.cached_session(owner_id, &request.id)?;
     let work = Arc::clone(backend);
     let title = "Save historical LFS payload".to_owned();
-    backend.start_operation(
+    backend.start_operation_beside(
         descriptor(owner_id, &request.id, title, "Git LFS Save As".to_owned()),
         move |handle| async move {
-            work.with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
+            work.authorized(cached.mutation_key(), || async {
                 let session = work.session_without_head(owner_id, &request.id).await?;
                 let input = save_input(&session, &request);
                 let error = match save_lfs_payload(work.runner().as_ref(), &input, &destination, &handle).await {

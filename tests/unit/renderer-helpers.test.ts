@@ -451,6 +451,13 @@ describe('the operation that has a repository for itself', () => {
     expect(runningOperation([tool, operation('push', 'failed'), fetch], 'repo-a')).toBe(fetch);
     expect(runningOperation([fetch], 'repo-b')).toBeUndefined();
   });
+
+  it('is never one that says it shares the repository', () => {
+    const save = { ...operation('lfs', 'running'), sharesRepository: true };
+    expect(runningOperation([save], 'repo-a')).toBeUndefined();
+    const install = operation('lfs', 'running');
+    expect(runningOperation([save, install], 'repo-a')).toBe(install);
+  });
 });
 
 describe('merges saved in an external tool', () => {

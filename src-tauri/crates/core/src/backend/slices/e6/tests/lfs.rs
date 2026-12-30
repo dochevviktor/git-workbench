@@ -688,6 +688,13 @@ async fn handles_authentication_missing_and_corrupt_objects_and_cancellation_wit
             .any(|request| request.starts_with("GET /objects/"))
     })
     .await;
+    // The download can take as long as it likes: the repository is free for other work meanwhile.
+    assert_eq!(accepted.shares_repository, Some(true));
+    let beside = f
+        .start(REPOSITORY_START_LFS_INITIALIZATION, json!({ "id": f.id }))
+        .await;
+    succeeded(&f.finish(&beside).await);
+    assert_eq!(f.find(1, &accepted).unwrap().status, OperationStatus::Running);
     f.ask(REPOSITORY_CANCEL_OPERATION, json!({ "operationId": accepted.id }))
         .await;
     assert_eq!(f.finish(&accepted).await.status, OperationStatus::Cancelled);

@@ -513,6 +513,7 @@ mod tests {
             message: if running { "Running…" } else { "Fetched new changes." }.to_owned(),
             failure_reason: None,
             can_force_with_lease: false,
+            shares_repository: None,
         }
     }
 

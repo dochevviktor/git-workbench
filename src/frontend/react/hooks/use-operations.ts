@@ -148,8 +148,9 @@ export function useOperations() {
 }
 
 /**
- * The operation that has the repository for itself. An open external tool has not: it is listed in Activity
- * and can be cancelled there, but nothing waits for it.
+ * The operation that has the repository for itself. An open external tool has not, nor has a download that
+ * changes nothing in the repository: they are listed in Activity and can be cancelled there, but nothing waits
+ * for them.
  */
 export function runningOperation(
   operations: readonly RepositoryOperation[],
@@ -160,6 +161,7 @@ export function runningOperation(
     (operation) =>
       operation.repositoryId === repositoryId &&
       operation.status === 'running' &&
-      operation.kind !== 'external-tool',
+      operation.kind !== 'external-tool' &&
+      !operation.sharesRepository,
   );
 }

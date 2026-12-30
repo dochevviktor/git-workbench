@@ -54,6 +54,34 @@ impl Backend {
         Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OperationOutcome>> + Send + 'static,
     {
+        self.accept_operation(descriptor, false, work)
+    }
+
+    /// Like [`Backend::start_operation`], for long work that changes nothing another operation of the
+    /// repository could depend on: it runs beside anything, like an external tool. Such work does not
+    /// queue as a mutation, so it checks the trust itself with [`Backend::authorized`].
+    pub fn start_operation_beside<Work, Fut>(
+        &self,
+        descriptor: OperationDescriptor,
+        work: Work,
+    ) -> Result<RepositoryOperation>
+    where
+        Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OperationOutcome>> + Send + 'static,
+    {
+        self.accept_operation(descriptor, true, work)
+    }
+
+    fn accept_operation<Work, Fut>(
+        &self,
+        descriptor: OperationDescriptor,
+        beside: bool,
+        work: Work,
+    ) -> Result<RepositoryOperation>
+    where
+        Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OperationOutcome>> + Send + 'static,
+    {
         let Some(backend) = self.this.upgrade() else {
             return Err(Error::other(OperationStart::ShutDown));
         };
@@ -106,16 +134,20 @@ impl Backend {
             Ok(outcome)
         });
         let _runtime = self.runtime.enter();
-        self.operations
-            .start(descriptor, move |handle| {
-                let _ = accepted.send(handle);
-                run
-            })
-            .map_err(|refusal| match refusal {
-                OperationStart::Busy => Error::operation_failed("An operation is already running for this repository."),
-                OperationStart::ShutDown => Error::other(refusal),
-                OperationStart::TooManyTools => Error::operation_failed(refusal.to_string()),
-            })
+        let begin = move |handle| {
+            let _ = accepted.send(handle);
+            run
+        };
+        let started = if beside {
+            self.operations.start_beside(descriptor, begin)
+        } else {
+            self.operations.start(descriptor, begin)
+        };
+        started.map_err(|refusal| match refusal {
+            OperationStart::Busy => Error::operation_failed("An operation is already running for this repository."),
+            OperationStart::ShutDown => Error::other(refusal),
+            OperationStart::TooManyTools => Error::operation_failed(refusal.to_string()),
+        })
     }
 
     /// The window's operations, newest first.

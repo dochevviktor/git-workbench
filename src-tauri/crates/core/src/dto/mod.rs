@@ -256,6 +256,9 @@ pub struct RepositoryOperation {
     pub failure_reason: Option<FailureReason>,
     /// A rejected push that a lease-checked force would complete; never applied automatically.
     pub can_force_with_lease: bool,
+    /// It runs beside other operations of the repository, which do not wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shares_repository: Option<bool>,
 }
 
 #[cfg(test)]
@@ -317,6 +320,7 @@ mod tests {
             message: "Running…".into(),
             failure_reason: None,
             can_force_with_lease: false,
+            shares_repository: None,
         };
         crate::testing::contract::sample("repositoryOperationSchema", &operation);
         operation.status = OperationStatus::Failed;

@@ -114,13 +114,14 @@ pub enum OperationStart {
     TooManyTools,
 }
 
-/// Whether the repository belongs to an operation of this kind until it ends.
+/// Whether the repository belongs to an operation until it ends.
 ///
 /// An external tool is a program a person works in, perhaps for hours. It changes nothing through
 /// the application, so it neither waits for other operations nor keeps them waiting; it is listed
-/// and can be cancelled like any other operation.
-fn holds_repository(kind: OperationKind) -> bool {
-    kind != OperationKind::ExternalTool
+/// and can be cancelled like any other operation. The same goes for work that was started with
+/// [`OperationRegistry::start_beside`].
+fn holds_repository(kind: OperationKind, shares_repository: bool) -> bool {
+    kind != OperationKind::ExternalTool && !shares_repository
 }
 
 struct Entry {
@@ -141,7 +142,9 @@ impl Entry {
 
     /// Whether this operation keeps other operations of the repository from starting.
     fn holds(&self, repository_id: &str) -> bool {
-        self.is_running() && holds_repository(self.operation.kind) && self.operation.repository_id == repository_id
+        self.is_running()
+            && holds_repository(self.operation.kind, self.operation.shares_repository == Some(true))
+            && self.operation.repository_id == repository_id
     }
 }
 
@@ -426,6 +429,33 @@ impl OperationRegistry {
         Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
         Fut: Future<Output = Result<OperationOutcome>> + Send + 'static,
     {
+        self.accept(descriptor, false, work)
+    }
+
+    /// Like [`OperationRegistry::start`], for long work that changes nothing another operation of the
+    /// repository could depend on: it neither waits for one nor keeps one waiting.
+    pub fn start_beside<Work, Fut>(
+        &self,
+        descriptor: OperationDescriptor,
+        work: Work,
+    ) -> std::result::Result<RepositoryOperation, OperationStart>
+    where
+        Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OperationOutcome>> + Send + 'static,
+    {
+        self.accept(descriptor, true, work)
+    }
+
+    fn accept<Work, Fut>(
+        &self,
+        descriptor: OperationDescriptor,
+        shares_repository: bool,
+        work: Work,
+    ) -> std::result::Result<RepositoryOperation, OperationStart>
+    where
+        Work: FnOnce(OperationHandle) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<OperationOutcome>> + Send + 'static,
+    {
         if self.inner.disposed.load(Ordering::SeqCst) {
             return Err(OperationStart::ShutDown);
         }
@@ -456,17 +486,18 @@ impl OperationRegistry {
             message: "Running…".to_owned(),
             failure_reason: None,
             can_force_with_lease: false,
+            shares_repository: shares_repository.then_some(true),
         };
         {
             let mut entries = lock(&self.inner.entries);
-            if holds_repository(descriptor.kind) {
+            if holds_repository(descriptor.kind, shares_repository) {
                 if entries.values().any(|entry| entry.holds(&descriptor.repository_id)) {
                     return Err(OperationStart::Busy);
                 }
-            } else {
+            } else if descriptor.kind == OperationKind::ExternalTool {
                 let open = entries
                     .values()
-                    .filter(|entry| entry.is_running() && !holds_repository(entry.operation.kind));
+                    .filter(|entry| entry.is_running() && entry.operation.kind == OperationKind::ExternalTool);
                 if open.count() >= OPEN_TOOL_LIMIT {
                     return Err(OperationStart::TooManyTools);
                 }
@@ -738,6 +769,11 @@ mod tests {
                 .start(tool(1 + u32::try_from(index % 2).unwrap()), open)
                 .unwrap();
         }
+        // Other work that shares the repository is no tool: it neither counts nor is refused.
+        let shared = registry.start_beside(descriptor(1, &repository('b')), open).unwrap();
+        assert_eq!(shared.shares_repository, Some(true));
+        assert!(!registry.is_busy_for_repository(&repository('b')));
+        registry.start(descriptor(1, &repository('b')), open).unwrap();
         let refused = registry.start(tool(1), open).unwrap_err();
         assert_eq!(refused, OperationStart::TooManyTools);
         assert!(refused.to_string().starts_with("8 external tools are open already."));
