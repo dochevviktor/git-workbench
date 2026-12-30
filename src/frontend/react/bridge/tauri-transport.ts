@@ -30,9 +30,14 @@ export const ipcCommand = 'ipc';
  * the confirmation arrives and receives nothing in between; removing a listener that is not registered
  * does nothing; and a listener registered twice is delivered twice and has to be removed twice, as with
  * an event emitter.
+ *
+ * A request waits for the subscriptions that are still being set up. A page that subscribes and asks for
+ * the present state therefore gets a state from after it began to listen: an event sent before that is in
+ * the answer, and none is lost between the two.
  */
 export function createTauriTransport(bindings: TauriBindings): IpcTransport {
   const registrations = new Map<string, Map<TransportListener, Registration[]>>();
+  const pending = new Set<Promise<void>>();
 
   const forget = (channel: string, listener: TransportListener, registration: Registration) => {
     const listeners = registrations.get(channel);
@@ -45,7 +50,10 @@ export function createTauriTransport(bindings: TauriBindings): IpcTransport {
   };
 
   return {
-    invoke: (channel, payload) => bindings.invoke(ipcCommand, { channel, payload }),
+    async invoke(channel, payload) {
+      if (pending.size) await Promise.all(pending);
+      return bindings.invoke(ipcCommand, { channel, payload });
+    },
     on(channel, listener) {
       const registration: Registration = { active: true };
       let listeners = registrations.get(channel);
@@ -58,7 +66,7 @@ export function createTauriTransport(bindings: TauriBindings): IpcTransport {
       else listeners.set(listener, [registration]);
 
       // `Promise.resolve().then` also turns a synchronous failure of `listen` into a rejection.
-      void Promise.resolve()
+      const subscription = Promise.resolve()
         .then(() =>
           bindings.listen(channel, (event) => {
             if (registration.active) listener(event, event.payload);
@@ -75,7 +83,9 @@ export function createTauriTransport(bindings: TauriBindings): IpcTransport {
             registration.active = false;
             forget(channel, listener, registration);
           },
-        );
+        )
+        .finally(() => pending.delete(subscription));
+      pending.add(subscription);
     },
     removeListener(channel, listener) {
       const registration = registrations.get(channel)?.get(listener)?.at(-1);

@@ -214,6 +214,25 @@ describe('Tauri transport', () => {
     expect(() => throwing.removeListener('workspace:changed', listener)).not.toThrow();
   });
 
+  it('asks for the present state only once the page listens', async () => {
+    const { bindings, invoke, subscriptions } = fakeTauri();
+    const api = createDesktopApi(createTauriTransport(bindings), 1_000);
+    // The order in which a page subscribes and asks does not matter within one tick.
+    api.window.onStateChanged(vi.fn());
+    const answer = api.window.getState();
+    api.settings.onChanged(vi.fn());
+    await settle();
+    subscriptions[0]?.confirm();
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+    // A subscription that Tauri refuses does not hold a request back for ever.
+    subscriptions[1]?.refuse();
+    await answer;
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await api.window.getState();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps channels and listeners apart', async () => {
     const { bindings, subscriptions } = fakeTauri();
     const transport = createTauriTransport(bindings);
