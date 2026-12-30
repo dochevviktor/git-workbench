@@ -690,7 +690,7 @@ async fn appends_a_reviewed_message_to_the_commit_just_made() {
         edit(&[OsString::from(APPEND_MESSAGE_ARGUMENT), message.clone().into()], &git),
         Ok(())
     );
-    assert_eq!(head_message(&repository).await, "\n\nOnly the appended part\n");
+    assert_eq!(head_message(&repository).await, "Only the appended part\n");
     assert_eq!(repository.git(&["rev-list", "--count", "HEAD"]).await, "2");
 }
 

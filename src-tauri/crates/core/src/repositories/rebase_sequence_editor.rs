@@ -385,11 +385,13 @@ fn append_message(message: &Path, git: &GitInvocation) -> std::result::Result<()
     let suffix = read_text(message.as_os_str())?;
     let shown = run_git(git, &["show", "-s", "--format=%B", "HEAD"], None)?;
     let current = String::from_utf8_lossy(&shown).into_owned();
-    let input = format!(
-        "{}\n\n{}\n",
-        current.trim_end_matches(is_ecmascript_whitespace),
-        suffix.trim_end_matches(is_ecmascript_whitespace)
-    );
+    let current = current.trim_end_matches(is_ecmascript_whitespace);
+    let suffix = suffix.trim_end_matches(is_ecmascript_whitespace);
+    let input = if current.is_empty() {
+        format!("{suffix}\n")
+    } else {
+        format!("{current}\n\n{suffix}\n")
+    };
     run_git(
         git,
         &[
