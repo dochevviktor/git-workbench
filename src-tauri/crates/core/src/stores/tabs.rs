@@ -1,7 +1,8 @@
 //! Versioned, atomic persistence for a workspace's open-tab order and tab preferences.
 //!
-//! The document is read once and kept in memory. Every change is applied to that state and then
-//! saved, one change at a time; a read waits for the changes requested before it. A document that
+//! The document is read once and kept in memory. Every change is saved and then becomes that state,
+//! one change at a time: a change that could not be saved changes nothing. A read waits for the
+//! changes requested before it. A document that
 //! cannot be understood is set aside as `<name>.corrupt-<milliseconds>-<uuid>` and the workspace starts
 //! empty, and a version 1 document is rewritten as version 2 when it is first read, if possible.
 
@@ -154,7 +155,7 @@ pub struct RepositoryTabStoreOptions {
     pub max_tabs: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct State {
     loaded: bool,
     tabs: Vec<RepositoryTabRecord>,
@@ -232,120 +233,140 @@ impl RepositoryTabStore {
     /// Appends a tab, or updates the saved path of one that is already open. Either way the
     /// repository leaves the recently closed list.
     pub async fn add_tab(&self, tab: RepositoryTabRecord) -> Result<()> {
-        let mut state = self.state.lock().await;
-        self.load(&mut state).await?;
-        state.recently_closed.retain(|candidate| candidate.id != tab.id);
-        match state.tabs.iter().position(|candidate| candidate.id == tab.id) {
-            Some(index) => state.tabs[index] = tab,
-            None => {
-                if state.tabs.len() >= self.max_tabs {
-                    return Err(Error::operation_failed(
-                        "Close or remove a saved repository tab before opening another.",
-                    ));
+        self.change(|state| {
+            state.recently_closed.retain(|candidate| candidate.id != tab.id);
+            match state.tabs.iter().position(|candidate| candidate.id == tab.id) {
+                Some(index) => state.tabs[index] = tab,
+                None => {
+                    if state.tabs.len() >= self.max_tabs {
+                        return Err(Error::operation_failed(
+                            "Close or remove a saved repository tab before opening another.",
+                        ));
+                    }
+                    state.tabs.push(tab);
                 }
-                state.tabs.push(tab);
             }
-        }
-        self.save(&state).await
+            Ok(true)
+        })
+        .await
     }
 
     /// Closes a tab and remembers it as the most recently closed one.
     pub async fn remove_tab(&self, id: &str) -> Result<()> {
-        let mut state = self.state.lock().await;
-        self.load(&mut state).await?;
-        let closed = state.tabs.iter().find(|tab| tab.id == id).cloned();
-        let was_open = closed.is_some();
-        if let Some(closed) = closed {
-            state.recently_closed.retain(|tab| tab.id != id);
-            state.recently_closed.insert(0, closed);
-            state.recently_closed.truncate(MAX_SAVED_TABS);
-        }
-        let active_changed = state.active_repository_id.as_deref() == Some(id);
-        if !was_open && !active_changed {
-            return Ok(());
-        }
-        state.tabs.retain(|tab| tab.id != id);
-        if active_changed {
-            state.active_repository_id = None;
-        }
-        self.save(&state).await
+        self.change(|state| {
+            let closed = state.tabs.iter().find(|tab| tab.id == id).cloned();
+            let was_open = closed.is_some();
+            if let Some(closed) = closed {
+                state.recently_closed.retain(|tab| tab.id != id);
+                state.recently_closed.insert(0, closed);
+                state.recently_closed.truncate(MAX_SAVED_TABS);
+            }
+            let active_changed = state.active_repository_id.as_deref() == Some(id);
+            if !was_open && !active_changed {
+                return Ok(false);
+            }
+            state.tabs.retain(|tab| tab.id != id);
+            if active_changed {
+                state.active_repository_id = None;
+            }
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn set_active_repository_id(&self, id: Option<&str>) -> Result<()> {
-        let mut state = self.state.lock().await;
-        self.load(&mut state).await?;
-        if state.active_repository_id.as_deref() == id {
-            return Ok(());
-        }
-        state.active_repository_id = id.map(str::to_owned);
-        self.save(&state).await
+        self.change(|state| {
+            if state.active_repository_id.as_deref() == id {
+                return Ok(false);
+            }
+            state.active_repository_id = id.map(str::to_owned);
+            Ok(true)
+        })
+        .await
     }
 
     /// Drops a repository from the open and the recently closed tabs. When it was active, the
     /// first remaining tab becomes active.
     pub async fn forget(&self, id: &str) -> Result<()> {
-        let mut state = self.state.lock().await;
-        self.load(&mut state).await?;
-        state.tabs.retain(|tab| tab.id != id);
-        state.recently_closed.retain(|tab| tab.id != id);
-        if state.active_repository_id.as_deref() == Some(id) {
-            state.active_repository_id = state.tabs.first().map(|tab| tab.id.clone());
-        }
-        self.save(&state).await
+        self.change(|state| {
+            state.tabs.retain(|tab| tab.id != id);
+            state.recently_closed.retain(|tab| tab.id != id);
+            if state.active_repository_id.as_deref() == Some(id) {
+                state.active_repository_id = state.tabs.first().map(|tab| tab.id.clone());
+            }
+            Ok(true)
+        })
+        .await
     }
 
     /// Puts `replacement` in the place of the tab `id`, for a repository that was found again
     /// under another identity. A tab `replacement` already has elsewhere is dropped first.
     pub async fn replace(&self, id: &str, replacement: RepositoryTabRecord) -> Result<()> {
-        let mut state = self.state.lock().await;
-        self.load(&mut state).await?;
-        state.tabs.retain(|tab| tab.id != replacement.id);
-        for tab in &mut state.tabs {
-            if tab.id == id {
-                *tab = replacement.clone();
+        self.change(|state| {
+            state.tabs.retain(|tab| tab.id != replacement.id);
+            for tab in &mut state.tabs {
+                if tab.id == id {
+                    *tab = replacement.clone();
+                }
             }
-        }
-        state
-            .recently_closed
-            .retain(|tab| tab.id != id && tab.id != replacement.id);
-        if state.active_repository_id.as_deref() == Some(id) {
-            state.active_repository_id = Some(replacement.id);
-        }
-        self.save(&state).await
+            state
+                .recently_closed
+                .retain(|tab| tab.id != id && tab.id != replacement.id);
+            if state.active_repository_id.as_deref() == Some(id) {
+                state.active_repository_id = Some(replacement.id);
+            }
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn set_tab_orientation(&self, tab_orientation: RepositoryTabOrientation) -> Result<()> {
-        let mut state = self.state.lock().await;
-        self.load(&mut state).await?;
-        if state.orientation() == tab_orientation {
-            return Ok(());
-        }
-        state.vertical = tab_orientation == RepositoryTabOrientation::Vertical;
-        self.save(&state).await
+        self.change(|state| {
+            if state.orientation() == tab_orientation {
+                return Ok(false);
+            }
+            state.vertical = tab_orientation == RepositoryTabOrientation::Vertical;
+            Ok(true)
+        })
+        .await
     }
 
     /// Moves the named tabs to the front in the given order; tabs that are not named keep their
     /// order behind them. A repeated or unknown identity means the caller's view is stale.
     pub async fn reorder(&self, ids: &[String]) -> Result<()> {
+        self.change(|state| {
+            let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
+            if unique.len() != ids.len() || ids.iter().any(|id| !state.tabs.iter().any(|tab| &tab.id == id)) {
+                return Err(Error::internal("The tab order is stale. Refresh and try again."));
+            }
+            let mut reordered: Vec<RepositoryTabRecord> = ids
+                .iter()
+                .filter_map(|id| state.tabs.iter().find(|tab| &tab.id == id).cloned())
+                .collect();
+            reordered.extend(
+                state
+                    .tabs
+                    .iter()
+                    .filter(|tab| !unique.contains(tab.id.as_str()))
+                    .cloned(),
+            );
+            state.tabs = reordered;
+            Ok(true)
+        })
+        .await
+    }
+
+    /// Applies a change to a copy of the state, which becomes the state once it is saved. The change
+    /// answers whether there is anything to save.
+    async fn change(&self, change: impl FnOnce(&mut State) -> Result<bool>) -> Result<()> {
         let mut state = self.state.lock().await;
         self.load(&mut state).await?;
-        let unique: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        if unique.len() != ids.len() || ids.iter().any(|id| !state.tabs.iter().any(|tab| &tab.id == id)) {
-            return Err(Error::internal("The tab order is stale. Refresh and try again."));
+        let mut next = state.clone();
+        if change(&mut next)? {
+            self.save(&next).await?;
+            *state = next;
         }
-        let mut reordered: Vec<RepositoryTabRecord> = ids
-            .iter()
-            .filter_map(|id| state.tabs.iter().find(|tab| &tab.id == id).cloned())
-            .collect();
-        reordered.extend(
-            state
-                .tabs
-                .iter()
-                .filter(|tab| !unique.contains(tab.id.as_str()))
-                .cloned(),
-        );
-        state.tabs = reordered;
-        self.save(&state).await
+        Ok(())
     }
 
     async fn load(&self, state: &mut State) -> Result<()> {
@@ -536,6 +557,37 @@ mod tests {
         assert_eq!(preferences.active_repository_id, Some(first.id));
         assert!(preferences.repository_list_visible);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), older);
+    }
+
+    #[tokio::test]
+    async fn a_change_that_cannot_be_saved_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tabs.json");
+        let tabs = store(&path);
+        let (first, second) = (tab('1', "/one"), tab('2', "/two"));
+        tabs.add_tab(first.clone()).await.unwrap();
+        tabs.set_active_repository_id(Some(&first.id)).await.unwrap();
+        let before = tabs.get_preferences().await.unwrap();
+        // A directory with something in it cannot be replaced by the document.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(path.join("blocked")).unwrap();
+        let replacement = tab('3', "/three");
+        assert!(tabs.add_tab(second.clone()).await.is_err());
+        assert!(tabs.replace(&first.id, replacement).await.is_err());
+        assert!(tabs.set_active_repository_id(None).await.is_err());
+        assert!(tabs
+            .set_tab_orientation(RepositoryTabOrientation::Vertical)
+            .await
+            .is_err());
+        assert!(tabs.remove_tab(&first.id).await.is_err());
+        assert!(tabs.forget(&first.id).await.is_err());
+        assert_eq!(tabs.list_tabs().await.unwrap(), std::slice::from_ref(&first));
+        assert_eq!(tabs.get_preferences().await.unwrap(), before);
+        // The next change that works saves nothing of those.
+        std::fs::remove_dir_all(&path).unwrap();
+        tabs.add_tab(second.clone()).await.unwrap();
+        assert_eq!(store(&path).list_tabs().await.unwrap(), [first, second]);
+        assert_eq!(store(&path).get_preferences().await.unwrap(), before);
     }
 
     #[tokio::test]
@@ -880,11 +932,11 @@ mod tests {
         assert!(tabs.get_preferences().await.is_err());
         std::fs::remove_dir(&path).unwrap();
         assert_eq!(tabs.list_tabs().await.unwrap(), Vec::new());
-        // A failed save reports the failure; the change stays in memory, as it was applied first.
+        // A failed save reports the failure, and nothing has changed.
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("keep"), "keep").unwrap();
         assert!(tabs.add_tab(tab('1', "/one")).await.is_err());
-        assert_eq!(tabs.list_tabs().await.unwrap(), [tab('1', "/one")]);
+        assert_eq!(tabs.list_tabs().await.unwrap(), Vec::new());
         assert!(names_in(root.path())
             .iter()
             .any(|name| name.starts_with("tabs.json.tmp-") && name.ends_with(".failed")));

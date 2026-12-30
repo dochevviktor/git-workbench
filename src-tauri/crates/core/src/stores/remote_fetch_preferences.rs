@@ -1,8 +1,8 @@
 //! Durable, user-owned automatic-fetch opt-outs. Git's remote configuration remains untouched.
 //!
 //! The document lists, per repository, the remotes that are not fetched in the background, and
-//! whether background fetching is enabled at all. Changes are applied to the state in memory and
-//! saved one at a time. A document that cannot be understood is set aside as
+//! whether background fetching is enabled at all. Changes are saved one at a time and then become
+//! the state in memory: a change that could not be saved changes nothing. A document that cannot be understood is set aside as
 //! `<name>.corrupt-<milliseconds>-<uuid>` and nothing is opted out, so every remote stays enabled.
 //!
 //! The document is bounded. What is recorded beyond that takes the place of the repository that has
@@ -57,6 +57,7 @@ impl Validate for PreferenceFile {
     }
 }
 
+#[derive(Clone)]
 struct State {
     /// The opted-out remotes of each repository, the one used last at the end. `None` until the
     /// document has been read.
@@ -136,7 +137,7 @@ pub struct RemoteFetchPreferenceStore {
     /// Serializes changes: each is applied and saved before the next one starts.
     queue: Mutex<()>,
     /// The state in memory. It is not held while a change is being saved, so a question about a
-    /// remote is answered from the state already changed without waiting for the disk.
+    /// remote does not wait for the disk.
     state: Mutex<State>,
 }
 
@@ -159,13 +160,11 @@ impl RemoteFetchPreferenceStore {
     }
 
     pub async fn set_globally_enabled(&self, enabled: bool) -> Result<()> {
-        let _turn = self.queue.lock().await;
-        let document = {
-            let mut state = self.loaded().await?;
+        self.change(|state| {
             state.enabled = enabled;
-            state.document()?
-        };
-        self.save(&document).await
+            true
+        })
+        .await
     }
 
     /// Whether `remote` of the repository is opted out of background fetching.
@@ -183,9 +182,7 @@ impl RemoteFetchPreferenceStore {
     }
 
     pub async fn set_enabled(&self, repository_id: &str, remote: &str, enabled: bool) -> Result<()> {
-        let _turn = self.queue.lock().await;
-        let document = {
-            let mut state = self.loaded().await?;
+        self.change(|state| {
             match state.remotes_mut(repository_id) {
                 Some(remotes) => {
                     if enabled {
@@ -202,61 +199,62 @@ impl RemoteFetchPreferenceStore {
                     .push((repository_id.to_owned(), vec![remote.to_owned()])),
                 None => {}
             }
-            state.document()?
-        };
-        self.save(&document).await
+            true
+        })
+        .await
     }
 
     /// Carries an opt-out over to the remote's new name.
     pub async fn rename(&self, repository_id: &str, previous_remote: &str, next_remote: &str) -> Result<()> {
-        let _turn = self.queue.lock().await;
-        let document = {
-            let mut state = self.loaded().await?;
+        self.change(|state| {
             let Some(remotes) = state.remotes_mut(repository_id) else {
-                return Ok(());
+                return false;
             };
             let Some(index) = remotes.iter().position(|name| name == previous_remote) else {
-                return Ok(());
+                return false;
             };
             remotes.remove(index);
             if !remotes.iter().any(|name| name == next_remote) {
                 remotes.push(next_remote.to_owned());
             }
-            state.document()?
-        };
-        self.save(&document).await
+            true
+        })
+        .await
     }
 
     /// Forgets the opt-out of a remote that was removed.
     pub async fn remove(&self, repository_id: &str, remote: &str) -> Result<()> {
-        let _turn = self.queue.lock().await;
-        let document = {
-            let mut state = self.loaded().await?;
+        self.change(|state| {
             let Some(remotes) = state.remotes_mut(repository_id) else {
-                return Ok(());
+                return false;
             };
             let Some(index) = remotes.iter().position(|name| name == remote) else {
-                return Ok(());
+                return false;
             };
             remotes.remove(index);
             if remotes.is_empty() {
                 state.delete(repository_id);
             }
-            state.document()?
-        };
-        self.save(&document).await
+            true
+        })
+        .await
     }
 
     pub async fn clear_repository(&self, repository_id: &str) -> Result<()> {
+        self.change(|state| state.delete(repository_id)).await
+    }
+
+    /// Applies a change to a copy of the state, which becomes the state once it is saved. The change
+    /// answers whether there is anything to save.
+    async fn change(&self, change: impl FnOnce(&mut State) -> bool) -> Result<()> {
         let _turn = self.queue.lock().await;
-        let document = {
-            let mut state = self.loaded().await?;
-            if !state.delete(repository_id) {
-                return Ok(());
-            }
-            state.document()?
-        };
-        self.save(&document).await
+        let mut next = self.loaded().await?.clone();
+        if change(&mut next) {
+            let document = next.document()?;
+            self.save(&document).await?;
+            *self.state.lock().await = next;
+        }
+        Ok(())
     }
 
     /// The state, read from the document on first use. Callers that arrive while it is being read
@@ -608,7 +606,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unreadable_location_is_an_error_and_a_failed_save_keeps_the_change_in_memory() {
+    async fn an_unreadable_location_is_an_error_and_a_change_that_cannot_be_saved_changes_nothing() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("fetch.json");
         std::fs::create_dir(&path).unwrap();
@@ -622,6 +620,11 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("keep"), "keep").unwrap();
         assert!(store.set_enabled(&repository_id('a'), "origin", false).await.is_err());
+        assert!(!store.is_disabled(&repository_id('a'), "origin").await.unwrap());
+        assert!(store.set_globally_enabled(false).await.is_err());
+        assert!(store.is_globally_enabled().await.unwrap());
+        std::fs::remove_dir_all(&path).unwrap();
+        store.set_enabled(&repository_id('a'), "origin", false).await.unwrap();
         assert!(store.is_disabled(&repository_id('a'), "origin").await.unwrap());
     }
 
