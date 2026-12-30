@@ -13,6 +13,14 @@ here on is added below this line.
 
 Defects taken over from the original and corrected since, with the commit that explains each.
 
+### Windows, found by the first run of the tests there (2026-12-30)
+
+- A watched repository no longer has every folder open, which kept its folders from being renamed or removed, and reading it no longer causes a refresh (4f94b9f).
+- Blame of a file with many commits, a push with many tags, and the check for files in the way of long paths no longer need a command line longer than Windows allows (b64bc4c, bf6943c, 68391a2, 0162e49). Every backend test now fails on a command that is too long for Windows (b5f00d6).
+- Stashing more than about a thousand selected files takes them out of the working tree. Git saves them and then fails on Windows (518a61c).
+- An edit kept in a file that was changed in place is no longer reported as not put back (f65b42f).
+- A folder in the place of the saved window position is set aside (48a97ba).
+
 ### External tools and custom commands
 
 - A tool runs until the user closes it: no time limit, and output beyond 64 KiB no longer stops it (3fd684a).
