@@ -1051,18 +1051,18 @@ async fn read_commit_metadata(
     if commit_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let mut args = git_args![
+    let args = git_args![
         "-c",
         "core.quotepath=false",
         "log",
         "--no-walk=unsorted",
         RAW_DATES,
-        COMMIT_FORMAT
+        COMMIT_FORMAT,
+        // The IDs of 2,000 commits do not fit on a command line of Windows.
+        "--stdin"
     ];
-    args.extend(commit_ids.iter().map(|id| (*id).to_owned()));
-    let result = runner
-        .run(&args, read_options(cwd, FILE_HISTORY_READ_OUTPUT_LIMIT))
-        .await?;
+    let options = read_options(cwd, FILE_HISTORY_READ_OUTPUT_LIMIT).stdin(commit_ids.join("\n"));
+    let result = runner.run(&args, options).await?;
     parse_commit_metadata(&result.text())
 }
 
