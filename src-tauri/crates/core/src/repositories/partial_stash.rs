@@ -289,6 +289,29 @@ async fn stash_base(runner: &dyn GitRun, options: &RunOptions) -> Result<String>
     Ok(runner.run(&args, options.clone()).await?.line())
 }
 
+/// `git commit-tree` for the commits of a stash. Nobody publishes those, so they do not need to know
+/// who made them: what is missing of an identity is replaced as `git stash` replaces it.
+async fn commit_tree(runner: &dyn GitRun, options: &RunOptions) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut known = true;
+    for name in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        known = known && runner.run(&git_args!["var", name], options.clone()).await.is_ok();
+    }
+    if !known {
+        for (key, fallback) in [("user.name", "git"), ("user.email", "git@stash")] {
+            if runner
+                .run(&git_args!["config", "--get", key], options.clone())
+                .await
+                .is_err()
+            {
+                args.extend(git_args!["-c", format!("{key}={fallback}")]);
+            }
+        }
+    }
+    args.push(String::from("commit-tree"));
+    args
+}
+
 /// Stores an index as a stash in which the files are as staged.
 async fn store_index(
     runner: &dyn GitRun,
@@ -309,13 +332,14 @@ async fn store_index(
         format!("On {branch}: {message}")
     };
     let tree = line(git_args!["write-tree"], scoped).await?;
+    let commit = commit_tree(runner, options).await;
     let index = line(
-        git_args!["commit-tree", tree.as_str(), "-p", head],
+        [commit.clone(), git_args![tree.as_str(), "-p", head]].concat(),
         options.clone().stdin(format!("index on {branch}: {subject}\n")),
     )
     .await?;
     let stash = line(
-        git_args!["commit-tree", tree, "-p", head, "-p", index],
+        [commit, git_args![tree, "-p", head, "-p", index]].concat(),
         options.clone().stdin(format!("{message}\n")),
     )
     .await?;
@@ -558,11 +582,12 @@ pub async fn save_partial_stash(runner: &dyn GitRun, input: PartialStashInput<'_
     }
     let base_tree = run(git_args!["write-tree"], scoped()).await?;
     let head_tree = run(git_args!["rev-parse", format!("{head}^{{tree}}")], options.clone()).await?;
+    let commit = commit_tree(runner, &options).await;
     let base = if base_tree == head_tree {
         head
     } else {
         run(
-            git_args!["commit-tree", base_tree.as_str(), "-p", head],
+            [commit.clone(), git_args![base_tree.as_str(), "-p", head]].concat(),
             options.clone().stdin(format!("Partial stash base for {path}\n")),
         )
         .await?
@@ -570,16 +595,19 @@ pub async fn save_partial_stash(runner: &dyn GitRun, input: PartialStashInput<'_
     run(apply(&["--cached"]), scoped().stdin(forward.bytes)).await?;
     let selected_tree = run(git_args!["write-tree"], scoped()).await?;
     let index_commit = run(
-        git_args![
-            "commit-tree",
-            if staged {
-                selected_tree.as_str()
-            } else {
-                base_tree.as_str()
-            },
-            "-p",
-            base.as_str()
-        ],
+        [
+            commit.clone(),
+            git_args![
+                if staged {
+                    selected_tree.as_str()
+                } else {
+                    base_tree.as_str()
+                },
+                "-p",
+                base.as_str()
+            ],
+        ]
+        .concat(),
         options.clone().stdin(format!("index on {branch}: selected changes\n")),
     )
     .await?;
@@ -589,7 +617,11 @@ pub async fn save_partial_stash(runner: &dyn GitRun, input: PartialStashInput<'_
     };
     let message = format!("On {branch}: {message}");
     let stash = run(
-        git_args!["commit-tree", selected_tree, "-p", base.as_str(), "-p", index_commit],
+        [
+            commit,
+            git_args![selected_tree, "-p", base.as_str(), "-p", index_commit],
+        ]
+        .concat(),
         options.clone().stdin(format!("{message}\n")),
     )
     .await?;

@@ -430,6 +430,30 @@ async fn an_edit_after_the_stash_is_stored_leaves_both_and_says_so() {
     );
 }
 
+/// `git stash` saves without an identity, and so do the stashes Git cannot make itself.
+#[tokio::test]
+async fn saves_without_a_configured_identity() {
+    let repository = repository_with(&[("a.txt", "one\ntwo\n"), ("gone.txt", "gone\n")]).await;
+    repository.git(&["config", "--unset", "user.email"]).await;
+    repository.git(&["config", "user.useConfigOnly", "true"]).await;
+    assert!(repository
+        .try_git(&["commit-tree", "HEAD^{tree}", "-m", "refused"])
+        .await
+        .is_err());
+    let author = async || repository.git(&["log", "-1", "--format=%an <%ae>", "refs/stash"]).await;
+
+    repository.write("a.txt", "one\nTWO\n");
+    stash(&repository, &target(Unstaged, "a.txt"), &hunk(0)).await.unwrap();
+    assert_eq!(repository.read("a.txt"), "one\ntwo\n");
+    assert_eq!(author().await, "Test Author <git@stash>");
+
+    repository.git(&["config", "--unset", "user.name"]).await;
+    repository.git(&["rm", "--quiet", "gone.txt"]).await;
+    stash_files(&repository, &["gone.txt"], &[], false).await.unwrap();
+    assert_eq!(author().await, "git <git@stash>");
+    assert_eq!(stash_count(&repository).await, 2);
+}
+
 #[test]
 fn a_default_message_fits_the_contract() {
     assert_eq!(default_message("dir/file"), "Selected changes in dir/file");
