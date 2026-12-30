@@ -31,6 +31,7 @@ use crate::repositories::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, IntegrationPreviewState,
     RepositoryIntegrationPreview,
 };
+use crate::repositories::interactive_rebase::finish_without_dependent_branches;
 use crate::repositories::network::display_output;
 use crate::repositories::pending_operation::{detect_pending_operation, RepositoryCommitPendingOperation};
 use crate::repositories::recovery::{
@@ -784,6 +785,15 @@ async fn command_failure(
             }
         };
         return Ok(OperationOutcome::failed(message, output).reason(FailureReason::Conflict));
+    }
+    let waits = matches!(detect_pending_operation(&input.git_dir).await, Ok(Some(_)));
+    if error.is_git_command() && waits {
+        if action.kind() == MergeRebaseKind::Rebase {
+            if let Some(note) = finish_without_dependent_branches(runner, &input.cwd, &input.git_dir).await {
+                let message = format!("Rebased '{}' on '{}'. {note}", plan.current_label, plan.source_label);
+                return Ok(OperationOutcome::succeeded(message, output));
+            }
+        }
     }
     // A rebase records its state before it touches anything, so Recovery can always abort it.
     let left = match (action.kind(), &after) {

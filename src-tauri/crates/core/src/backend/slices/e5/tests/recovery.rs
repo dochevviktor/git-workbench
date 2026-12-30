@@ -209,7 +209,7 @@ async fn an_abort_whose_saved_changes_do_not_apply_again_is_still_done() {
     assert!(
         aborted
             .message
-            .starts_with("Recovery action completed, but the saved changes were not applied again."),
+            .starts_with("Recovery action completed. The saved changes were not applied again."),
         "{}",
         aborted.message
     );

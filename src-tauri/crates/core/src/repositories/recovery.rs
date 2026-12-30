@@ -30,14 +30,15 @@ use super::history_operation::{
     abandoned_edits, keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits,
     Threat, HIDDEN_LISTING_LIMIT,
 };
+use super::interactive_rebase::finish_without_dependent_branches;
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, dismiss_rebase_backup, is_utc_datetime, read_rebase_backups,
     RepositoryRebaseBackup,
 };
 use super::network::display_output;
 use super::pending_operation::{
-    detect_pending_operation, read_operation_info, read_rebase_edit_state, read_single_no_commit_operation,
-    RebaseEditState, RepositoryCommitPendingOperation,
+    detect_pending_operation, read_operation_info, read_rebase_edit_state,
+    read_single_no_commit_operation, RebaseEditState, RepositoryCommitPendingOperation,
 };
 use super::reference::read_head;
 use super::stash::{drop_stash, read_stash_list, StashListLine};
@@ -1125,8 +1126,8 @@ async fn apply_recorded(
 /// application open, and a return to the original branch can stop after the checkout and be
 /// repeated. A Git command that fails is returned as [`Error::Git`]; the caller shows its output.
 ///
-/// A text means that the operation was continued, skipped or aborted, but the changes saved before
-/// it could not be applied again: they are kept, and it says why.
+/// A text says what the completed action left to be done: changes saved before the operation that
+/// could not be applied again and are kept, branches that were not moved along, or files.
 pub async fn recover(
     runner: &dyn GitRun,
     context: RecoveryContext<'_>,
@@ -1330,12 +1331,20 @@ async fn leave_operation(
         )
         .await;
     let put_back = kept.put_back(runner).await;
-    put_back.explain(result)?;
+    let mut notes = Vec::new();
+    if let Err(error) = put_back.explain(result) {
+        if pending_operation != Pending::Rebase || action == Action::Abort || !error.is_git_command() {
+            return Err(error);
+        }
+        match finish_without_dependent_branches(runner, context.cwd, context.git_dir).await {
+            Some(note) => notes.push(note),
+            None => return Err(error),
+        }
+    }
     let settled = async {
         if pending_operation == Pending::Squash && action == Action::Abort {
             remove_if_present(&context.git_dir.join("SQUASH_MSG")).await?;
         }
-        let mut left = None;
         if detect_pending_operation(context.git_dir).await?.is_none() {
             let pending = state.copies.iter().find(|copy| copy.pending);
             if let Some(pending) = pending.filter(|_| !no_commit_resolved) {
@@ -1343,14 +1352,16 @@ async fn leave_operation(
                 match reapply(runner, context, pending, false).await {
                     Ok(_) => {}
                     Err(error) => match error.as_expected() {
-                        Some(refusal) => left = Some(refusal.message.clone()),
+                        Some(refusal) => {
+                            notes.push(format!("The saved changes were not applied again. {}", refusal.message));
+                        }
                         None => return Err(error),
                     },
                 }
             }
             cleanup_interactive_rebase_artifacts(context.git_dir).await?;
         }
-        Ok(left)
+        Ok((!notes.is_empty()).then(|| notes.join(" ")))
     }
     .await;
     // The operation is left either way; nothing else would tell where the edits are.

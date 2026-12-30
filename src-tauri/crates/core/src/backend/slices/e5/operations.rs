@@ -85,8 +85,8 @@ pub(super) fn start_recovery(
                     "Recovery action completed. Saved Git stashes are retained.",
                     "",
                 )),
-                Ok(Some(left)) => Ok(OperationOutcome::succeeded(
-                    format!("Recovery action completed, but the saved changes were not applied again. {left}"),
+                Ok(Some(note)) => Ok(OperationOutcome::succeeded(
+                    format!("Recovery action completed. {note}"),
                     "",
                 )),
                 Err(error) => {

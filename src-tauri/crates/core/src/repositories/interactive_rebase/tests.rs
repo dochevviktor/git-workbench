@@ -2542,6 +2542,59 @@ async fn an_ignored_file_in_the_way_stops_the_rebase_only_when_its_commit_is_app
     assert_eq!(f.repository.read("alpha.txt"), "mine\n");
 }
 
+/// Git rewrites the checked-out branch first. When it cannot move the other one, it stops with a
+/// rebase that has nothing left to do and that it refuses to continue.
+#[tokio::test]
+async fn a_dependent_branch_that_is_locked_at_the_end_does_not_leave_the_rebase_open() {
+    let f = Fixture::new().await;
+    f.git(&["branch", "dependent", "HEAD~3"]).await;
+    let former = f.git(&["rev-parse", "dependent"]).await;
+    let plan = f.plan(Some(&f.base)).await;
+    let mut actions = with_actions(&plan, &[("Alpha", Reword)]);
+    actions.last_mut().unwrap().subject = "Alpha reworded".to_owned();
+    f.repository.write(".git/refs/heads/dependent.lock", "");
+    let outcome = f
+        .start(&RepositoryInteractiveRebaseRequest {
+            update_refs: Some(true),
+            ..request(&plan, actions)
+        })
+        .await
+        .unwrap();
+    assert!(outcome.succeeded, "{outcome:?}");
+    let target = f.git(&["rev-parse", "HEAD~3"]).await;
+    assert_eq!(
+        outcome.message,
+        format!(
+            "Interactive rebase completed. Git could not move 'dependent' (to {}) along. It still has its former \
+             commits. Reset it once no other Git process uses the repository.",
+            &target[..7]
+        )
+    );
+    assert_eq!(f.recovery().await.pending_operation, None);
+    assert_eq!(f.git(&["show", "-s", "--format=%s", "main~5"]).await, "Alpha reworded");
+    assert_eq!(f.branch().await, "main");
+    assert_eq!(f.git(&["rev-parse", "dependent"]).await, former);
+    assert_eq!(f.rebase_files(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn continuing_to_a_locked_dependent_branch_completes_the_rebase() {
+    let f = Fixture::new().await;
+    f.git(&["branch", "dependent", "HEAD~3"]).await;
+    let plan = f.plan(Some(&f.base)).await;
+    let input = RepositoryInteractiveRebaseRequest {
+        update_refs: Some(true),
+        ..request(&plan, with_actions(&plan, &[("Alpha", Edit)]))
+    };
+    assert!(!f.start(&input).await.unwrap().succeeded);
+    f.amend("Alpha amended", "").await;
+    f.repository.write(".git/refs/heads/dependent.lock", "");
+    f.act(Action::Continue).await.unwrap();
+    assert_eq!(f.recovery().await.pending_operation, None);
+    assert_eq!(f.git(&["show", "-s", "--format=%s", "main~5"]).await, "Alpha amended");
+    assert_eq!(f.branch().await, "main");
+}
+
 #[tokio::test]
 async fn an_edit_after_a_dropped_commit_waits_for_the_amend() {
     let f = Fixture::new().await;

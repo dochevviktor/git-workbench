@@ -25,7 +25,9 @@ use super::interactive_rebase_artifacts::{
     write_rebase_plan, RepositoryRebaseBackup, INTERACTIVE_REBASE_ARTIFACT_ROOT,
 };
 use super::network::display_output;
-use super::pending_operation::{detect_pending_operation, is_javascript_whitespace, RepositoryCommitPendingOperation};
+use super::pending_operation::{
+    detect_pending_operation, is_javascript_whitespace, read_git_dir_text, RepositoryCommitPendingOperation,
+};
 use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
 use super::recovery::{
     preview_local_changes, read_recovery, with_local_changes, ChangesKeptInRecovery, LocalChangesInput,
@@ -1108,6 +1110,69 @@ pub(crate) async fn has_conflicts(runner: &dyn GitRun, cwd: &Path) -> Result<boo
     }
 }
 
+/// Ends a rebase of which only the branches that depend on the rewritten one are left to be moved.
+///
+/// Git rewrites the checked-out branch first. When it then cannot move another one along
+/// (`--update-refs`), because another process holds its lock, it keeps the state of the rebase but
+/// can no longer continue it. Returns what to tell the user, or `None` when the rebase is not at
+/// that point.
+pub(super) async fn finish_without_dependent_branches(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    git_dir: &Path,
+) -> Option<String> {
+    let read = |name: &'static str| read_git_dir_text(git_dir, name);
+    let todo = read("rebase-merge/git-rebase-todo").await.unwrap_or_default();
+    if todo
+        .lines()
+        .any(|line| !line.trim().is_empty() && !line.starts_with('#'))
+    {
+        return None;
+    }
+    let (branch, original) = (
+        read("rebase-merge/head-name").await?,
+        read("rebase-merge/orig-head").await?,
+    );
+    let checked_out = git_args!["symbolic-ref", "--quiet", "HEAD"];
+    if optional_output(runner, cwd, &checked_out).await.ok()?? != branch {
+        return None;
+    }
+    let head = git_args!["rev-parse", "--verify", "HEAD^{commit}"];
+    if optional_output(runner, cwd, &head).await.ok()?? == original {
+        return None;
+    }
+    // Three lines per branch: its name, the commit it pointed at, and the commit it belongs at now.
+    let recorded = read("rebase-merge/update-refs").await?;
+    let lines: Vec<&str> = recorded.lines().collect();
+    let mut left = Vec::new();
+    for entry in lines.chunks_exact(3) {
+        let (name, target) = (entry[0], entry[2]);
+        let current = git_args!["rev-parse", "--verify", "--quiet", name];
+        if is_object_id(target) && optional_output(runner, cwd, &current).await.ok()?.as_deref() != Some(target) {
+            let name = name.strip_prefix("refs/heads/").unwrap_or(name);
+            left.push(format!(
+                "'{}' (to {})",
+                truncate_utf16(name, 80),
+                truncate_utf16(target, 7)
+            ));
+        }
+    }
+    let (what, them) = match left.len() {
+        0 => return None,
+        1 => (left.remove(0), "It still has its former commits. Reset it"),
+        2 | 3 => (left.join(", "), "They still have their former commits. Reset them"),
+        count => (
+            format!("{} and {} more", left[..3].join(", "), count - 3),
+            "They still have their former commits. Reset them",
+        ),
+    };
+    let quit = git_args!["rebase", "--quit"];
+    runner.run(&quit, small_options(cwd)).await.ok()?;
+    Some(format!(
+        "Git could not move {what} along. {them} once no other Git process uses the repository."
+    ))
+}
+
 /// The outcome of a rebase whose Git process ended, `finished` with status 0. A stop at `edit`
 /// ends with that status too, so the state Git left is asked first. A stop without a conflict
 /// reads the same whether an `edit` step or a failed command caused it: in both the user reviews
@@ -1125,6 +1190,8 @@ async fn rebase_outcome(
                 output,
             )
             .reason(FailureReason::Conflict)
+        } else if let Some(note) = finish_without_dependent_branches(runner, context.cwd, context.git_dir).await {
+            OperationOutcome::succeeded(format!("Interactive rebase completed. {note}"), output)
         } else {
             OperationOutcome::failed(
                 "Interactive rebase paused. Review the repository state and continue or abort from Recovery.",
