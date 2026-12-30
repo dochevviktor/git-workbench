@@ -21,7 +21,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_ecmascript_whitespace, is_repository_id, is_uuid, Validate, Validation};
-use crate::text::{contract_len, truncate_utf16};
+use crate::text::contract_len;
 
 #[cfg(test)]
 mod tests;
@@ -315,25 +315,6 @@ fn js_number(text: &str) -> f64 {
     }
 }
 
-/// JavaScript's `String(number)` for the whole numbers and NaN that date arithmetic produces.
-fn js_string(value: f64) -> String {
-    if value.is_nan() {
-        "NaN".to_owned()
-    } else if value.is_infinite() {
-        (if value > 0.0 { "Infinity" } else { "-Infinity" }).to_owned()
-    } else if value == value.trunc() && value.abs() < 1e21 {
-        format!("{}", value as i128)
-    } else {
-        format!("{value}")
-    }
-}
-
-/// `value.slice(start, end)` counted in UTF-16 code units, never splitting a character.
-fn utf16_slice(value: &str, start: usize, end: usize) -> &str {
-    let tail = &value[truncate_utf16(value, start).len()..];
-    truncate_utf16(tail, end.saturating_sub(start))
-}
-
 /// The proleptic Gregorian date of a day counted from 1970-01-01.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;
@@ -352,26 +333,17 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
-/// The first ten characters of the ISO timestamp JavaScript prints for `seconds` after the epoch:
-/// the UTC date for the years 0 to 9999, and the start of the sign-prefixed six-digit form outside
-/// them. `None` where JavaScript has no date (beyond 8.64e15 milliseconds, or not a number).
-fn utc_day(seconds: f64) -> Option<String> {
-    let milliseconds = seconds * 1000.0;
-    if !milliseconds.is_finite() || milliseconds.abs() > 8.64e15 {
-        return None;
-    }
-    let days = (milliseconds.trunc() / 86_400_000.0).floor() as i64;
-    let (year, month, day) = civil_from_days(days);
-    let text = if (0..=9999).contains(&year) {
+/// The UTC date of `seconds` after the epoch. A date outside the years 0 to 9999 is shown as the
+/// epoch, as the history shows it.
+fn utc_day(seconds: f64) -> String {
+    // Far outside those years the conversion saturates, and stays outside them.
+    let days = (seconds / 86_400.0).floor() as i32;
+    let (year, month, day) = civil_from_days(days.into());
+    if (0..=9999).contains(&year) {
         format!("{year:04}-{month:02}-{day:02}")
     } else {
-        format!(
-            "{}{:06}-{month:02}-{day:02}",
-            if year < 0 { '-' } else { '+' },
-            year.abs()
-        )
-    };
-    Some(text[..10].to_owned())
+        "1970-01-01".to_owned()
+    }
 }
 
 /// A count with thousands separators, as `toLocaleString('en-US')` prints it.
@@ -439,7 +411,7 @@ pub async fn parse_statistics_log(
         if !is_statistics_oid(oid) || !timestamp.is_finite() {
             return Err(Error::internal("Invalid statistics commit"));
         }
-        let date = utc_day(timestamp).ok_or_else(|| Error::internal("Invalid statistics commit date"))?;
+        let date = utc_day(timestamp);
         let mut paths = Vec::new();
         if let Some(first) = tokens.get(index).copied().and_then(|token| token.strip_prefix(b"\n")) {
             tokens[index] = first;
@@ -778,7 +750,7 @@ impl StatisticsService {
                 authors.len() - 1
             });
             authors[position].count += 1;
-            *months.entry(truncate_utf16(&entry.date, 7)).or_default() += 1;
+            *months.entry(&entry.date[..7]).or_default() += 1;
             let mut seen: HashSet<&str> = HashSet::new();
             for path in &entry.paths {
                 if !seen.insert(path.as_str()) {
@@ -812,15 +784,14 @@ impl StatisticsService {
             from.as_deref().filter(|day| !day.is_empty()),
             to.as_deref().filter(|day| !day.is_empty()),
         ) {
-            // The arithmetic is JavaScript's, on numbers and their decimal text: a date outside the
-            // years 0 to 9999 does not have the `YYYY-MM-DD` shape, and must run into the month limit
-            // below exactly as it always has rather than fail in some other way.
-            let mut year = js_number(utf16_slice(from, 0, 4));
-            let mut month = js_number(utf16_slice(from, 5, 7));
-            let last = utf16_slice(to, 0, 7);
+            // Both are `YYYY-MM-DD`: the request was validated, and `utc_day` prints nothing else.
+            let number = |text: &str| text.parse::<u32>().map_err(Error::other);
+            let (mut year, mut month) = (number(&from[..4])?, number(&from[5..7])?);
+            let last = &to[..7];
             loop {
-                let label = format!("{:0>4}-{:0>2}", js_string(year), js_string(month));
-                if label.as_str() > last {
+                let label = format!("{year:04}-{month:02}");
+                // Past the year 9999 the text is longer, and no longer sorts by time.
+                if year > 9999 || label.as_str() > last {
                     break;
                 }
                 buckets.push(StatisticsMonth {
@@ -832,10 +803,10 @@ impl StatisticsService {
                         "The date range exceeds the 12,000-month safety limit. Narrow the date range.",
                     ));
                 }
-                month += 1.0;
-                if month == 13.0 {
-                    month = 1.0;
-                    year += 1.0;
+                month += 1;
+                if month == 13 {
+                    month = 1;
+                    year += 1;
                 }
             }
         }
@@ -885,8 +856,11 @@ async fn scan_author_dates(output: &[u8], cancel: &CancellationToken) -> Result<
         if !is_statistics_oid(oid) {
             return Err(Error::internal("Invalid statistics commit"));
         }
-        let date = utc_day(js_number(&String::from_utf8_lossy(tokens[index + 1])))
-            .ok_or_else(|| Error::internal("Invalid statistics commit date"))?;
+        let timestamp = js_number(&String::from_utf8_lossy(tokens[index + 1]));
+        if !timestamp.is_finite() {
+            return Err(Error::internal("Invalid statistics commit"));
+        }
+        let date = utc_day(timestamp);
         commits.push(DatedCommit { oid: lossy(oid), date });
         if commits.len() > METADATA_COMMIT_LIMIT {
             return Err(Error::unavailable(

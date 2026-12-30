@@ -542,7 +542,7 @@ async fn p14_statistics_cold_and_warm_budgets_on_100k_commits() {
 }
 
 #[tokio::test]
-async fn a_date_outside_four_digit_years_runs_into_the_month_limit() {
+async fn a_date_outside_four_digit_years_counts_as_the_epoch() {
     let f = Fixture::new().await;
     f.populate().await;
     let head = f.run(&["rev-parse", "HEAD"]).await;
@@ -567,19 +567,34 @@ async fn a_date_outside_four_digit_years_runs_into_the_month_limit() {
         .await;
     f.run(&["update-ref", "refs/heads/main", &crafted]).await;
     let service = StatisticsService::new();
-    let error = service
-        .read(&*f.runner, &f.cwd, &request(), &signal())
-        .await
-        .unwrap_err();
-    assert_limit(&error, "12,000-month safety limit");
-    // A range with a first day leaves the crafted commit out: its text sorts before every
-    // four-digit year.
+    let all = service.read(&*f.runner, &f.cwd, &request(), &signal()).await.unwrap();
+    assert_eq!(all.commits[0].oid, crafted);
+    assert_eq!(all.commits[0].date, "1970-01-01");
+    assert_eq!(all.from.as_deref(), Some("1970-01-01"));
+    assert_eq!(
+        all.months[0],
+        StatisticsMonth {
+            month: "1970-01".to_owned(),
+            count: 1
+        }
+    );
     let bounded = service
         .read(&*f.runner, &f.cwd, &between("2025-01-01", "2025-12-31"), &signal())
         .await
         .unwrap();
     assert_eq!(bounded.commits.len(), 2);
     assert!(bounded.commits.iter().all(|commit| commit.date.starts_with("2025-")));
+    // The last month there is ends the list, also when the range is too long.
+    let last = service
+        .read(&*f.runner, &f.cwd, &between("9999-11-01", "9999-12-31"), &signal())
+        .await
+        .unwrap();
+    assert_eq!(last.months.len(), 2);
+    let error = service
+        .read(&*f.runner, &f.cwd, &between("0001-01-01", "2025-12-31"), &signal())
+        .await
+        .unwrap_err();
+    assert_limit(&error, "12,000-month safety limit");
 }
 
 #[tokio::test]
@@ -614,7 +629,6 @@ async fn parses_headers_and_paths_without_touching_file_name_white_space() {
         format!("x\0{oid}\0A\0a\01\0s\0"),
         format!("\0{}\0A\0a\01\0s\0", "B".repeat(40)),
         format!("\0{oid}\0A\0a\0soon\0s\0"),
-        format!("\0{oid}\0A\0a\099999999999999999\0s\0"),
         format!("\0{oid}\0A"),
         format!("\0{oid}\0A\0a\01"),
     ] {
@@ -654,31 +668,28 @@ fn converts_numbers_and_dates_as_javascript_does() {
     ] {
         assert!(js_number(text).is_nan(), "{text}");
     }
-    assert_eq!(js_string(2025.0), "2025");
-    assert_eq!(js_string(-0.0), "0");
-    assert_eq!(js_string(-271.0), "-271");
-    assert_eq!(js_string(f64::NAN), "NaN");
-    assert_eq!(utf16_slice("2025-02-03", 5, 7), "02");
-    assert_eq!(utf16_slice("2025", 5, 7), "");
 
-    assert_eq!(utc_day(0.0).as_deref(), Some("1970-01-01"));
-    assert_eq!(utc_day(-1.0).as_deref(), Some("1969-12-31"));
-    assert_eq!(utc_day(951_782_400.0).as_deref(), Some("2000-02-29"));
-    assert_eq!(utc_day(1_738_375_200.0).as_deref(), Some("2025-02-01"));
-    assert_eq!(utc_day(253_402_300_799.0).as_deref(), Some("9999-12-31"));
-    assert_eq!(utc_day(-62_167_219_200.0).as_deref(), Some("0000-01-01"));
-    // Outside the four-digit years JavaScript prints a sign and six digits; ten characters remain.
-    assert_eq!(utc_day(253_402_300_800.0).as_deref(), Some("+010000-01"));
-    assert_eq!(utc_day(-62_167_219_201.0).as_deref(), Some("-000001-12"));
-    assert_eq!(utc_day(8_640_000_000_000.0).as_deref(), Some("+275760-09"));
-    assert_eq!(utc_day(8_640_000_000_001.0), None);
-    assert_eq!(utc_day(f64::NAN), None);
+    for (seconds, day) in [
+        (0.0, "1970-01-01"),
+        (-1.0, "1969-12-31"),
+        (951_782_400.0, "2000-02-29"),
+        (1_738_375_200.0, "2025-02-01"),
+        (253_402_300_799.0, "9999-12-31"),
+        (-62_167_219_200.0, "0000-01-01"),
+        // Outside the four-digit years.
+        (253_402_300_800.0, "1970-01-01"),
+        (-62_167_219_201.0, "1970-01-01"),
+        (1e30, "1970-01-01"),
+        (-1e30, "1970-01-01"),
+    ] {
+        assert_eq!(utc_day(seconds), day, "{seconds}");
+    }
     // Every day of four centuries agrees with an independent calendar implementation.
     let mut date = time::Date::from_calendar_date(1900, time::Month::January, 1).unwrap();
     let mut seconds = date.midnight().assume_utc().unix_timestamp();
     while date.year() < 2300 {
         let expected = format!("{:04}-{:02}-{:02}", date.year(), u8::from(date.month()), date.day());
-        assert_eq!(utc_day(seconds as f64 + 86_399.0).as_deref(), Some(expected.as_str()));
+        assert_eq!(utc_day(seconds as f64 + 86_399.0), expected);
         date = date.next_day().unwrap();
         seconds += 86_400;
     }
