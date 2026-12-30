@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::OnceCell;
 
 use crate::error::{Error, Result};
 use crate::process::canonicalize;
@@ -222,29 +221,24 @@ struct Inner {
     path: PathBuf,
     /// One change at a time, in the order the changes were requested.
     writers: tokio::sync::Mutex<()>,
-    /// The only attempt to read the file. `None` records that it could not be understood, which
-    /// holds for the lifetime of the store.
-    initial: OnceCell<Option<Arc<Entries>>>,
-    /// The entries this store last wrote. They supersede the ones read at first use.
+    /// The entries as they were read at first use or last written. A file that could not be read or
+    /// understood is not remembered: the next question reads it again.
     current: Mutex<Option<Arc<Entries>>>,
 }
 
 impl Inner {
     async fn load(&self) -> Result<Arc<Entries>> {
-        if let Some(current) = self.current.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+        let known = || self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(current) = known().clone() {
             return Ok(current);
         }
-        let initial = self
-            .initial
-            .get_or_init(|| async {
-                match read_document(&self.path, MAX_DOCUMENT_UNITS).await {
-                    Ok(None) => Some(Arc::new(Entries::default())),
-                    Ok(Some(text)) => parse(&text).map(Arc::new),
-                    Err(_) => None,
-                }
-            })
-            .await;
-        initial.clone().ok_or_else(unreadable)
+        let entries = match read_document(&self.path, MAX_DOCUMENT_UNITS).await {
+            Ok(None) => Entries::default(),
+            Ok(Some(text)) => parse(&text).ok_or_else(unreadable)?,
+            Err(_) => return Err(unreadable()),
+        };
+        // A change may have been written since the file was read; its entries are the newer ones.
+        Ok(Arc::clone(known().get_or_insert_with(|| Arc::new(entries))))
     }
 
     async fn change(&self, path: &Path, trusted: bool) -> Result<()> {
@@ -287,7 +281,6 @@ impl RepositoryTrustStore {
             inner: Arc::new(Inner {
                 path: path.into(),
                 writers: tokio::sync::Mutex::new(()),
-                initial: OnceCell::new(),
                 current: Mutex::new(None),
             }),
         }
@@ -350,6 +343,33 @@ mod tests {
             "Repository trust settings could not be read. The file has been preserved."
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{bad");
+    }
+
+    #[tokio::test]
+    async fn reads_the_trust_file_again_after_a_failure() {
+        let directory = temporary_directory("git-workbench-trust-");
+        let path = directory.path().join("trust.json");
+        let repositories: Vec<PathBuf> = ["one", "two"].iter().map(|name| directory.path().join(name)).collect();
+        for repository in &repositories {
+            std::fs::create_dir(repository).unwrap();
+        }
+        let earlier = RepositoryTrustStore::new(&path);
+        earlier.set(&repositories[0], true).await.unwrap();
+        // A folder in the file's place stands for a disk that does not answer for a moment.
+        let aside = directory.path().join("aside.json");
+        std::fs::rename(&path, &aside).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let store = RepositoryTrustStore::new(&path);
+        assert!(!store.is_trusted(&repositories[0]).await);
+        assert!(store.set(&repositories[1], true).await.is_err());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&aside, &path).unwrap();
+        assert!(store.is_trusted(&repositories[0]).await);
+        store.set(&repositories[1], true).await.unwrap();
+        let restored = RepositoryTrustStore::new(&path);
+        for repository in &repositories {
+            assert!(restored.is_trusted(repository).await);
+        }
     }
 
     #[tokio::test]
