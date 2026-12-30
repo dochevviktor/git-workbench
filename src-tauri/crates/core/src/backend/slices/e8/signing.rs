@@ -41,6 +41,6 @@ pub(super) async fn verify(
     owner_id: OwnerId,
     request: &RepositoryVerifySignatureRequest,
 ) -> Result<RepositorySignature> {
-    let session = backend.operation_session(owner_id, &request.id)?;
+    let session = backend.cached_session(owner_id, &request.id)?;
     verify_signature(backend.runner().as_ref(), session.cwd(), request).await
 }

@@ -50,7 +50,9 @@ pub(super) async fn git_settings(backend: &Arc<Backend>, owner_id: OwnerId, id: 
         let path = backend.extension::<GlobalConfiguration>().path().await?;
         return read_git_settings(runner.as_ref(), None, &std::env::temp_dir(), &path).await;
     };
-    let session = backend.operation_session(owner_id, repository_id)?;
+    // Git replaces its configuration file as a whole, so a running operation never leaves a half
+    // written one to read.
+    let session = backend.cached_session(owner_id, repository_id)?;
     read_git_settings(
         runner.as_ref(),
         Some(repository_id),

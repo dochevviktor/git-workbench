@@ -1,7 +1,10 @@
-//! The accepted requests of the bisect and Lean Branching channels.
+//! The accepted requests of the bisect and Lean Branching channels, and what may be read while an
+//! operation runs.
 
 use super::*;
-use crate::dto::OperationKind;
+use crate::dto::{OperationKind, OperationSource};
+use crate::error::{Error, GitError};
+use crate::operations::OperationDescriptor;
 
 #[tokio::test]
 async fn starts_and_stops_a_bisect_as_operations() {
@@ -63,4 +66,54 @@ async fn starts_a_lean_branch_as_an_operation_and_refuses_a_stale_one() {
             "The repository references changed after they were read. Refresh and try again."
         )
     );
+}
+
+#[tokio::test]
+async fn reads_statistics_settings_and_signatures_while_an_operation_runs() {
+    let repository = TempRepo::with_commit().await;
+    let app = TestBackend::new();
+    let id = app.open_trusted(1, &repository).await.id;
+    let descriptor = OperationDescriptor {
+        owner_id: 1,
+        repository_id: id.clone(),
+        kind: OperationKind::Fetch,
+        source: OperationSource::User,
+        title: "Fetch".to_owned(),
+        command: "git fetch".to_owned(),
+    };
+    let running = app
+        .backend
+        .start_operation(descriptor, |handle| async move {
+            handle.cancel.cancelled().await;
+            Err(Error::from(GitError::Cancelled))
+        })
+        .expect("a running operation");
+
+    let statistics = call(&app, REPOSITORY_GET_STATISTICS, statistics_request(&id)).await;
+    assert_eq!(
+        statistics.expect("the statistics")["commits"][0]["subject"],
+        "first"
+    );
+    let settings = call(&app, SETTINGS_GET_GIT, json!({ "id": id })).await;
+    let settings = settings.expect("the settings");
+    assert_eq!(settings["name"], "Test Author");
+    let request = json!({ "id": id, "objectId": repository.head().await, "kind": "commit" });
+    let signature = call(&app, REPOSITORY_VERIFY_SIGNATURE, request).await;
+    assert_eq!(signature.expect("a verification")["status"], "unsigned");
+
+    // Writing still waits for the user to finish the operation.
+    let save = json!({
+        "id": id,
+        "snapshot": settings["snapshot"],
+        "name": "Someone Else",
+        "email": settings["email"],
+        "issueRule": null,
+    });
+    refused(
+        call(&app, SETTINGS_SAVE_GIT, save).await,
+        ErrorCode::OperationFailed,
+        "An operation is already running for this repository.",
+    );
+    app.backend.cancel_operation(1, &running.id);
+    app.finished(1, &running.id).await;
 }

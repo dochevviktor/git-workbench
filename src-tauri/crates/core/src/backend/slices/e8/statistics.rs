@@ -141,7 +141,7 @@ pub(super) async fn statistics(
     owner_id: OwnerId,
     request: &StatisticsRequest,
 ) -> Result<Statistics> {
-    backend.operation_session(owner_id, &request.id)?;
+    backend.cached_session(owner_id, &request.id)?;
     let reads = backend.extension::<StatisticsReads>();
     let guard = reads.begin(ReadKey {
         owner_id,
@@ -150,7 +150,7 @@ pub(super) async fn statistics(
     })?;
     // Looked up again now that a close would find the read: a tab closed between the first
     // lookup and the registration leaves nothing running.
-    let session = backend.operation_session(owner_id, &request.id)?;
+    let session = backend.cached_session(owner_id, &request.id)?;
     let runner = backend.runner();
     let read = reads
         .service
