@@ -481,12 +481,12 @@ async fn reads_and_writes_local_signing_settings_under_gits_lock() {
         stale.to_string(),
         "Signing settings changed. Reopen settings before saving."
     );
-    // The published file keeps the permissions of the one it replaces.
+    // The published file keeps the permissions of the one it replaces, also those that the
+    // process's umask would take away.
     #[cfg(unix)]
-    {
+    for (wanted, commits) in [(0o600, None), (0o666, Some(true))] {
         use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&config, std::fs::Permissions::from_mode(wanted)).unwrap();
         let current = read_signing_settings(&*repository.runner, &repository.path, &id)
             .await
             .unwrap();
@@ -497,13 +497,14 @@ async fn reads_and_writes_local_signing_settings_under_gits_lock() {
                 id: id.clone(),
                 snapshot: current.snapshot,
                 key: None,
-                commits: Some(None),
+                commits: Some(commits),
                 tags: None,
             },
         )
         .await
         .unwrap();
-        assert_eq!(mode(&config), 0o600);
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, wanted);
     }
 }
 

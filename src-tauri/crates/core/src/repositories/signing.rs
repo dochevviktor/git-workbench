@@ -400,7 +400,6 @@ impl ConfigLock {
     }
 
     /// Gives the open lock file exactly `permissions`, whatever the umask is.
-    // Only the settings module adjusts a lock after creating it.
     pub(super) async fn set_permissions(&self, permissions: FilePermissions) -> std::io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -528,6 +527,8 @@ async fn publish_signing_changes(
     if read_signing_settings(runner, cwd, &request.id).await?.snapshot != request.snapshot {
         return Err(stale());
     }
+    // What the lock was created with went through the process's umask.
+    lock.set_permissions(config.permissions).await?;
     let content = tokio::fs::read(&copy).await?;
     lock.publish(&content, &config.path, |_| {}).await?;
     Ok(())
