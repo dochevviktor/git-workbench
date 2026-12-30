@@ -3337,12 +3337,26 @@ async fn a_bare_program_name_starts_a_program_of_the_search_path_and_never_one_o
             OperationOutcome::failed(NOT_STARTED, "")
         );
     }
-    // What a script starts is found by the shell that reads it, with the search path as it is: the
-    // script is the user's own text, and so is the search path.
-    let inherited = vec![("PATH".to_owned(), OsString::from(format!(".:{}", text(&installed))))];
-    let script = preview_in(&repository, bash("gw-planted -c 'printf found'"), &[]);
-    let by_the_shell = start_in(&script, inherited).finish().await.0;
-    assert_eq!(by_the_shell.output, "found");
+    // Neither does a script find it, nor a program the script starts: they see the installed programs
+    // only. Without a single absolute entry they still find those of the system.
+    for (search_path, kept) in [
+        (format!(".:{}", text(&installed)), text(&installed)),
+        (format!("{}::bin", text(&installed)), text(&installed)),
+        (".:bin".to_owned(), "/usr/bin:/bin".to_owned()),
+        (String::new(), "/usr/bin:/bin".to_owned()),
+    ] {
+        let inherited = vec![("PATH".to_owned(), OsString::from(&search_path))];
+        for planted in ["gw-planted", "gw-nested"] {
+            let script = format!("printf '%s:' \"$PATH\"; {planted} -c 'printf ran > planted-ran' 2>/dev/null");
+            let preview = preview_in(&repository, bash(&script), &[]);
+            let outcome = start_in(&preview, inherited.clone()).finish().await.0;
+            assert_eq!(
+                outcome,
+                OperationOutcome::failed("Command exited with status 127.", format!("{kept}:")),
+                "{planted} with {search_path:?}"
+            );
+        }
+    }
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(!repository.join("planted-ran").exists());
 }

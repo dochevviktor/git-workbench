@@ -16,7 +16,7 @@
 //! option to a program that is not told otherwise, so no script and no program is previewed for such
 //! a name. What the user typed into the form is passed as it was typed, a leading `-` included.
 //! Which program a bare name starts is not left to the repository either: it is looked up in the
-//! absolute directories of the search path only.
+//! absolute directories of the search path only, and those are all a script gets to see of it.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -774,6 +774,28 @@ fn set_environment(environment: &mut Vec<(String, OsString)>, name: String, valu
     }
 }
 
+/// Leaves only the absolute directories in `PATH`.
+///
+/// An empty or a relative entry means the working directory, which is the repository: a script, or a
+/// program that starts others, would find a file the repository brought along in place of the program
+/// it asked for.
+fn keep_absolute_search_path(environment: &mut [(String, OsString)]) {
+    let Some((_, path)) = environment.iter_mut().find(|(name, _)| name == "PATH") else {
+        return;
+    };
+    if std::env::split_paths(path.as_os_str()).all(|directory| directory.is_absolute()) {
+        return;
+    }
+    let absolute = std::env::split_paths(path.as_os_str()).filter(|directory| directory.is_absolute());
+    let kept = std::env::join_paths(absolute).unwrap_or_default();
+    // An empty search path means the working directory as well.
+    *path = if kept.is_empty() && cfg!(unix) {
+        "/usr/bin:/bin".into()
+    } else {
+        kept
+    };
+}
+
 /// The program a name without a directory stands for: the first of that name in the absolute
 /// directories of `search_path`, like [`crate::process::find_program_in`].
 ///
@@ -951,6 +973,7 @@ pub async fn run_interactive_program(
         output_cut: false,
     };
     let mut environment = selected_environment(&INHERITED_ENVIRONMENT);
+    keep_absolute_search_path(&mut environment);
     let invocation = match resolve_program(executable, args, &environment).await {
         Ok(invocation) => invocation,
         Err(message) => return ended(InteractiveEnd::NotStarted(message)),
@@ -1035,12 +1058,13 @@ async fn run_in_environment<Open, Opening>(
     handle: &OperationHandle,
     open_url: Open,
     timeout: Duration,
-    inherited: Vec<(String, OsString)>,
+    mut inherited: Vec<(String, OsString)>,
 ) -> Result<OperationOutcome>
 where
     Open: FnOnce(String) -> Opening,
     Opening: Future<Output = Result<()>>,
 {
+    keep_absolute_search_path(&mut inherited);
     if handle.is_cancelled() {
         return Ok(OperationOutcome::failed("Cancelled before execution.", "").reason(FailureReason::Cancelled));
     }
