@@ -21,9 +21,11 @@ it.each([
   ['package', 'package:bundle', 7],
 ] as const)('records the %s step without masking its exit status', async (step, script, exitCode) => {
   const root = await directory();
+  // Windows takes only one of the names that differ in case, which would be the real npm.
+  const inherited = Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'npm_execpath');
   const pending = execute(process.execPath, [resolve('scripts/ci-step.ts'), step], {
     env: {
-      ...process.env,
+      ...Object.fromEntries(inherited),
       npm_execpath: resolve('tests/fixtures/ci-npm.ts'),
       CI_REPORT_DIR: root,
       CI_FIXTURE_EXIT_CODE: String(exitCode),
