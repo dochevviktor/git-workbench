@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -103,6 +104,17 @@ fn without_browser() -> TestBackend {
     TestBackend::builder()
         .shell_with(|shell| Arc::new(NoBrowser(shell)))
         .build()
+}
+
+/// A backend with a clock that stands until the test moves it.
+fn with_clock() -> (TestBackend, Arc<AtomicI64>) {
+    let now = Arc::new(AtomicI64::new(1_790_000_000_000));
+    let reading = Arc::clone(&now);
+    let clock = move || {
+        let milliseconds = i128::from(reading.load(Ordering::SeqCst));
+        OffsetDateTime::from_unix_timestamp_nanos(milliseconds * 1_000_000).unwrap()
+    };
+    (TestBackend::builder().clock(Arc::new(clock)).build(), now)
 }
 
 async fn ok(app: &TestBackend, channel: &str, payload: Value) -> Value {
@@ -324,7 +336,7 @@ async fn answers_the_account_repository_and_activity_channels() {
 
 #[tokio::test]
 async fn answers_the_notification_channels() {
-    let app = TestBackend::new();
+    let (app, now) = with_clock();
     serve_github(&app);
     let account = json!({ "accountId": "github-42" });
     app.backend.main_window_opened(1, "default").unwrap();
@@ -347,9 +359,24 @@ async fn answers_the_notification_channels() {
         "",
     )
     .await;
-    ok(&app, channels::HOSTING_REFRESH_NOTIFICATIONS, account).await;
-    let snapshot = ok(&app, channels::HOSTING_GET_NOTIFICATIONS, Value::Null).await;
+    // The first check begins by itself, and the server wants a pause after each.
+    let checked = async {
+        loop {
+            let snapshot = ok(&app, channels::HOSTING_GET_NOTIFICATIONS, Value::Null).await;
+            if !snapshot["accounts"][0]["checkedAt"].is_null() {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let snapshot = tokio::time::timeout(Duration::from_secs(20), checked).await.unwrap();
     assert_eq!(snapshot["accounts"][0]["items"][0]["id"], "notification-9");
+    let refresh = channels::HOSTING_REFRESH_NOTIFICATIONS;
+    refused(&app, refresh, account.clone(), ErrorCode::Unavailable, "a pause").await;
+    now.fetch_add(3_600_000, Ordering::SeqCst);
+    ok(&app, refresh, account).await;
+    let later = ok(&app, channels::HOSTING_GET_NOTIFICATIONS, Value::Null).await;
+    assert_ne!(later["accounts"][0]["checkedAt"], snapshot["accounts"][0]["checkedAt"]);
     refused(
         &app,
         channels::HOSTING_GET_NOTIFICATIONS,
@@ -389,14 +416,7 @@ const OAUTH_REQUEST: fn() -> Value = || json!({ "remember": false, "username": "
 
 #[tokio::test]
 async fn authorizes_a_device_without_showing_its_code_or_the_token() {
-    let now = Arc::new(AtomicI64::new(1_790_000_000_000));
-    let reading = Arc::clone(&now);
-    let app = TestBackend::builder()
-        .clock(Arc::new(move || {
-            let milliseconds = i128::from(reading.load(Ordering::SeqCst));
-            OffsetDateTime::from_unix_timestamp_nanos(milliseconds * 1_000_000).unwrap()
-        }))
-        .build();
+    let (app, now) = with_clock();
     serve_github(&app);
     app.http.reply_json(200, device_code());
     let state = ok(&app, channels::HOSTING_BEGIN_OAUTH, OAUTH_REQUEST()).await;
