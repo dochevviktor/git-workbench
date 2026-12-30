@@ -850,9 +850,14 @@ fn collects_header_paths_and_skips_hunk_bodies_by_their_length() {
     );
     // Lines that are neither context, removal nor addition do not count towards a hunk.
     assert_eq!(
-        paths("@@ -1,1 +1,1 @@\n\nrename to /skipped\n--- /skipped too\n+++ /and this\n+++ b/after\n"),
+        paths("@@ -1,1 +1,1 @@\n\\ a note\nrename to /skipped\n--- /skipped too\n+++ /and this\n+++ b/after\n"),
         ["after"]
     );
+    // An empty context line may have lost its space, as in an e-mail. It still counts.
+    let next = "--- a/next.txt\n+++ b/next.txt\n";
+    assert_eq!(paths(&format!("@@ -1,2 +1,2 @@\n\n-a\n+b\n{next}")), ["next.txt"]);
+    let outside = header_paths("@@ -1,2 +1,2 @@\n\n-a\n+b\n--- a/../x\n");
+    assert_eq!(refusal(outside), "The patch contains an unsafe or unsupported path.");
     // A count no patch could reach never runs out.
     assert!(paths("@@ -1,99999999999999999999999 +1 @@\n--- /never/a/header\n+++ /never\n").is_empty());
 

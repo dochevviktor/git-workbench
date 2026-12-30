@@ -355,10 +355,12 @@ fn header_paths(text: &str) -> Result<Vec<String>> {
     let mut seen: HashSet<String> = HashSet::new();
     for line in text.split('\n') {
         if old_remaining > 0 || new_remaining > 0 {
-            if line.starts_with(' ') || line.starts_with('-') {
+            // Some programs drop the space of an empty context line, and Git accepts that.
+            let is_context = line.starts_with(' ') || line.is_empty();
+            if is_context || line.starts_with('-') {
                 old_remaining = old_remaining.saturating_sub(1);
             }
-            if line.starts_with(' ') || line.starts_with('+') {
+            if is_context || line.starts_with('+') {
                 new_remaining = new_remaining.saturating_sub(1);
             }
             continue;
