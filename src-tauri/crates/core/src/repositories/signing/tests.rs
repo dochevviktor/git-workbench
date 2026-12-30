@@ -370,8 +370,11 @@ async fn classifies_unsigned_and_foreign_signatures_without_a_verifier() {
     )
     .await
     .unwrap_err();
-    assert!(!mismatch.is_expected());
-    assert!(mismatch.to_string().contains("different type"));
+    assert_eq!(mismatch.as_expected().unwrap().code, ErrorCode::StaleSnapshot);
+    assert_eq!(
+        mismatch.to_string(),
+        "The selected object has a different type. Refresh and try again."
+    );
     // A signature in another format is recognised from the object alone and never handed to GnuPG.
     let raw = repository.git(&["cat-file", "commit", &head]).await;
     let (header, message) = raw.split_once("\n\n").unwrap();

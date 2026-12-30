@@ -636,7 +636,7 @@ async fn verify_until(
         .trim()
         .to_owned();
     if object_type != kind {
-        return Err(Error::internal(
+        return Err(Error::stale_snapshot(
             "The selected object has a different type. Refresh and try again.",
         ));
     }

@@ -94,8 +94,11 @@ async fn signs_and_amends_commits_verifies_exact_tag_objects_and_detects_tamperi
     let tag = s.rev("refs/tags/signed-tag").await;
     assert_eq!(s.verify(&tag, "tag").await.expect("a verification"), valid);
     let head = s.rev("HEAD").await;
-    let mismatch = s.verify(&head, "tag").await.expect_err("a commit is not a tag");
-    assert_eq!(mismatch.code, ErrorCode::InternalError);
+    refused(
+        s.verify(&head, "tag").await,
+        ErrorCode::StaleSnapshot,
+        "The selected object has a different type. Refresh and try again.",
+    );
 
     let raw = s.f.try_run(&["cat-file", "commit", &signed], None).await;
     let altered = raw
