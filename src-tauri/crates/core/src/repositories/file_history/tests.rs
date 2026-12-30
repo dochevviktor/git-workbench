@@ -1885,11 +1885,14 @@ async fn reads_a_historical_file_of_exactly_eight_mebibytes_and_refuses_a_larger
         .await
         .unwrap_err();
     assert_eq!(path_failure(&error), "Historical Save As supports files up to 8 MiB.");
-    // A line history reads the file through the same door.
+    // A line history reads the file through the same door, and names itself.
     let error = read_file_history(&*repository.runner, scoped(&repository, &head, "over.bin", lines(1, 1)))
         .await
         .unwrap_err();
-    assert_eq!(path_failure(&error), "Historical Save As supports files up to 8 MiB.");
+    assert_eq!(
+        path_failure(&error),
+        "The history of selected lines is available for files up to 8 MiB. Open the history of the whole file."
+    );
 }
 
 #[tokio::test]

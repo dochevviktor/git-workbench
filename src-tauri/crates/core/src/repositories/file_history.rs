@@ -577,7 +577,9 @@ pub async fn read_file_history(runner: &dyn GitRun, input: ReadFileHistoryInput)
     let maximum = format!("--max-count={}", MAXIMUM_FILE_HISTORY_REVISIONS + 1);
     let mut line_commits: Option<HashSet<String>> = None;
     if let RepositoryHistoryScope::Lines { start, end } = scope {
-        let bytes = historical_file(runner, &input).await?;
+        let too_large =
+            "The history of selected lines is available for files up to 8 MiB. Open the history of the whole file.";
+        let bytes = historical_file(runner, &input, too_large).await?;
         if bytes.contains(&0) {
             return Err(path_error("Select lines in a text file."));
         }
@@ -720,7 +722,8 @@ pub async fn read_file_history(runner: &dyn GitRun, input: ReadFileHistoryInput)
     Ok(response)
 }
 
-async fn historical_file(runner: &dyn GitRun, input: &ReadFileHistoryInput) -> Result<Vec<u8>> {
+/// `too_large` is what the user is told about a file of more than 8 MiB.
+async fn historical_file(runner: &dyn GitRun, input: &ReadFileHistoryInput, too_large: &str) -> Result<Vec<u8>> {
     assert_revision_path(&input.path)?;
     ensure_commit(runner, &input.cwd, &input.commit_id).await?;
     let object = format!("{}:{}", input.commit_id, input.path);
@@ -734,7 +737,7 @@ async fn historical_file(runner: &dyn GitRun, input: &ReadFileHistoryInput) -> R
         .run(&git_args!["cat-file", "-s", &object], read_options(&input.cwd, 1_024))
         .await?;
     if parse_blob_size(js_trim(&size.text()))? > MAXIMUM_HISTORICAL_FILE_BYTES as u64 {
-        return Err(path_error("Historical Save As supports files up to 8 MiB."));
+        return Err(path_error(too_large));
     }
     let result = runner
         .run(
@@ -749,7 +752,7 @@ async fn historical_file(runner: &dyn GitRun, input: &ReadFileHistoryInput) -> R
 ///
 /// Only a file of at most 8 MiB is read. No line-ending or text conversion is applied.
 pub async fn read_historical_file(runner: &dyn GitRun, input: ReadFileHistoryInput) -> Result<Vec<u8>> {
-    historical_file(runner, &input).await
+    historical_file(runner, &input, "Historical Save As supports files up to 8 MiB.").await
 }
 
 /// Reads line attribution at a committed revision without reading or changing the checkout.
