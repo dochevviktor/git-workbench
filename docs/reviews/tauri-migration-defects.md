@@ -109,7 +109,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - With `rerere.autoUpdate`, a stop with every conflict already resolved reads as "could not complete" instead of conflicts (d2, by reasoning).
 - A cancelled hard reset is not rolled back: index and files are replaced but the branch has not moved; the Recovery copy exists (d3).
 - Files that differ only in the case of non-ASCII letters are not seen as obstacles to a reset, pick or revert (d3, by reading).
-- A merge preview against a commit that does not exist says "Merge will cause conflicts." instead of "unknown" (a3, seen).
 - The path check of a patch's header does not decode all of Git's escapes; Git's own names are still checked (a5, by reading).
 - An empty line that lost its leading space makes later file headers of a patch skip the header check (a5, by reading).
 - A mailbox patch series that repeats an identical edit previews as clean; not clearly a defect (a5).
@@ -296,6 +295,7 @@ Defects taken over from the original and corrected since, with the commit that e
 
 - A refresh no longer disables "Merge" in a conflict for a moment, nor undoes the choice of a side (ccfb057).
 - The history list no longer takes back a scroll made right after "Home", "End" or a search result (cae6831).
+- The preview of a merge, cherry-pick or rebase says "unknown" for a commit Git cannot find, not "will cause conflicts" (2983bf5).
 
 ## Defects of the original that the port no longer has
 
