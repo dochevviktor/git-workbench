@@ -23,7 +23,8 @@ use crate::error::Result;
 use crate::operations::registry::OwnerId;
 
 const DEFAULT_INTERVAL_MS: u64 = 20 * 60 * 1_000;
-const MAXIMUM_REMOTE_COUNT: usize = 100;
+/// As many as the list of remotes names.
+const MAXIMUM_REMOTE_COUNT: usize = 1_000;
 
 /// One automatic fetch: a remote of a repository that is open in a window.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +62,8 @@ struct FetchEntry {
     next_at: Instant,
     in_flight_id: Option<String>,
     in_flight_remote: Option<String>,
-    finished_before_acceptance: Option<String>,
+    /// The operations that ended while a start was being planned. One of them may be its own.
+    finished_while_starting: Vec<String>,
     starting: bool,
 }
 
@@ -166,7 +168,7 @@ impl BackgroundFetchScheduler {
                         next_at: now + interval,
                         in_flight_id: None,
                         in_flight_remote: None,
-                        finished_before_acceptance: None,
+                        finished_while_starting: Vec::new(),
                         starting: false,
                     });
                 }
@@ -251,16 +253,15 @@ impl BackgroundFetchScheduler {
             if entry.in_flight_id.as_deref() != Some(operation.id.as_str()) {
                 // A very fast local fetch can finish between the registry publishing its running
                 // event and the scheduler receiving the accepted record. Remember that terminal
-                // event so the acceptance continuation cannot re-open the slot indefinitely.
-                if !entry.starting || entry.in_flight_remote.is_none() {
-                    return;
+                // event so the acceptance continuation cannot re-open the slot indefinitely. It
+                // may as well belong to another operation: only the accepted record tells.
+                if entry.starting {
+                    entry.finished_while_starting.push(operation.id.clone());
                 }
-                entry.finished_before_acceptance = Some(operation.id.clone());
-                entry.in_flight_remote = None;
-            } else {
-                entry.in_flight_id = None;
-                entry.in_flight_remote = None;
+                return;
             }
+            entry.in_flight_id = None;
+            entry.in_flight_remote = None;
             entry.next_at = Instant::now() + self.inner.interval;
         }
         self.inner.schedule();
@@ -402,11 +403,10 @@ impl Claim {
                             }
                         }
                         Some(entry) => {
-                            let finished = entry.finished_before_acceptance.as_deref() == Some(operation.id.as_str());
+                            let finished = entry.finished_while_starting.contains(&operation.id);
                             if operation.status == OperationStatus::Running && !finished {
                                 entry.in_flight_id = Some(operation.id.clone());
                             } else {
-                                entry.finished_before_acceptance = None;
                                 entry.in_flight_id = None;
                                 entry.in_flight_remote = None;
                                 entry.next_at = now + inner.interval;
@@ -427,6 +427,7 @@ impl Claim {
             };
             if let Some(entry) = state.entry_mut(self.generation) {
                 entry.starting = false;
+                entry.finished_while_starting.clear();
             }
             accepted
         };
@@ -450,6 +451,7 @@ impl Drop for Claim {
                 return;
             };
             entry.starting = false;
+            entry.finished_while_starting.clear();
             entry.in_flight_remote = None;
             entry.next_at = next_at;
         }
@@ -741,6 +743,8 @@ mod tests {
 
         let running = scheduler.run_now(1, &repository_id);
         // The registry publishes the terminal event first; the accepted record arrives after it.
+        // Another operation that ends before it is not taken for it.
+        scheduler.operation_changed(1, &operation(&target, "9", OperationStatus::Succeeded));
         scheduler.operation_changed(1, &operation(&target, "4", OperationStatus::Succeeded));
         let sender = lock(&release).take().unwrap();
         sender.send(operation(&target, "4", OperationStatus::Running)).unwrap();
@@ -749,8 +753,18 @@ mod tests {
         // The slot is free again: a later run starts instead of waiting for an event that has
         // already been delivered.
         let again = scheduler.run_now(1, &repository_id);
-        assert!(lock(&release).is_some());
-        drop(again);
+        let sender = lock(&release).take().unwrap();
+
+        // This time only the other operation ends. The fetch keeps its slot and its remote, so
+        // that turning the remote off stops it.
+        scheduler.operation_changed(1, &operation(&target, "9", OperationStatus::Succeeded));
+        sender.send(operation(&target, "5", OperationStatus::Running)).unwrap();
+        assert_eq!(again.await, Some(operation_id("5")));
+        assert_eq!(scheduler.run_now(1, &repository_id).await, None);
+        assert_eq!(
+            scheduler.configure(1, &repository_id, &["upstream"]),
+            [operation_id("5")]
+        );
         assert_eq!(scheduler.remove_owner(1), Vec::<String>::new());
     }
 }
