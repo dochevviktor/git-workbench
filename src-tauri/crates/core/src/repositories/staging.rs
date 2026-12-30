@@ -889,7 +889,7 @@ fn names(patch: &str, path: &str) -> bool {
 }
 
 /// A path as Git prints it in a header. `quote_high` is its `core.quotePath` setting.
-fn quoted_path(path: &str, quote_high: bool) -> String {
+pub(super) fn quoted_path(path: &str, quote_high: bool) -> String {
     let plain =
         |byte: u8| !(byte < 0x20 || byte == b'"' || byte == b'\\' || byte == 0x7f || (quote_high && byte > 0x7f));
     if path.bytes().all(plain) {
@@ -933,6 +933,7 @@ fn is_binary(patch: &str) -> bool {
 
 /// Saves the tracked changes to Recovery. Whatever goes wrong, nothing has been discarded.
 async fn save_before_discard(runner: &dyn GitRun, input: &ApplyWorkingChangeInput, title: &str) -> Result<()> {
+    let paths: Vec<String> = input.targets.iter().map(|target| target.path.clone()).collect();
     let git_dir = runner
         .run(
             &git_args!["rev-parse", "--absolute-git-dir"],
@@ -951,13 +952,15 @@ async fn save_before_discard(runner: &dyn GitRun, input: &ApplyWorkingChangeInpu
         git_dir: Path::new(&git_dir),
         head: &head,
     };
-    save_discard_recovery(runner, context, title).await.map_err(|error| {
-        if error.is_git_command() {
-            WorkingChangeActionError::new("Git could not save a recovery copy; no changes were discarded.").into()
-        } else {
-            error
-        }
-    })
+    save_discard_recovery(runner, context, title, &paths)
+        .await
+        .map_err(|error| {
+            if error.is_git_command() {
+                WorkingChangeActionError::new("Git could not save a recovery copy; no changes were discarded.").into()
+            } else {
+                error
+            }
+        })
 }
 
 async fn discard_files(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> Result<()> {

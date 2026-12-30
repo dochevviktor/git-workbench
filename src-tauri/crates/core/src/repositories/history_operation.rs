@@ -1052,7 +1052,7 @@ async fn run_reset(
     // Nothing may be discarded unless the copy exists: a failure here ends the operation.
     if discards {
         let title = format!("Before hard reset to {}", target.short_id());
-        save_discard_recovery(runner, recovery_context(context), &title).await?;
+        save_discard_recovery(runner, recovery_context(context), &title, &reviewed.changes.paths).await?;
     }
 
     let mode = reset.mode.as_str();

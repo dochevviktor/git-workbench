@@ -1177,7 +1177,32 @@ async fn a_preview_of_many_files_equals_their_single_diffs() {
     let request = request(&repository.path, Discard, &ordinary, Some(shown.snapshot), FILE);
     let recorder = Recorder::new(&repository);
     apply_working_change(&recorder, &request).await.unwrap();
-    assert!(recorder.calls().len() <= 8, "{:?}", recorder.names());
+    assert!(recorder.calls().len() <= 9, "{:?}", recorder.names());
+}
+
+/// Whole files and single lines.
+#[tokio::test]
+async fn recovery_gives_back_discarded_line_endings() {
+    let repository = repository_with(&[("file.txt", "one\ntwo\n"), ("other.txt", "one\n")]).await;
+    repository.git(&["config", "core.autocrlf", "input"]).await;
+    let edited = "one\r\nTWO\r\nthree\n";
+    let one = target(Unstaged, "file.txt");
+    for selection in [FILE, hunk(0)] {
+        repository.write("file.txt", edited);
+        repository.write("other.txt", "one\r\nmore\r\n");
+        if selection.is_file() {
+            discard(&repository, std::slice::from_ref(&one)).await.unwrap();
+        } else {
+            try_select(&repository, Discard, &one, selection).await.unwrap();
+        }
+        assert_ne!(repository.read("file.txt"), edited);
+        recover_newest(&repository).await;
+        assert_eq!(repository.read("file.txt"), edited);
+        repository.git(&["reset", "--quiet", "--hard"]).await;
+        let copies = recovery(&repository).await.copies;
+        assert!(copies.iter().all(|copy| !copy.pending));
+        fs::remove_file(repository.git_dir().join("git-workbench-recovery.json")).unwrap();
+    }
 }
 
 #[tokio::test]
@@ -1617,22 +1642,12 @@ async fn recovery_restores_a_discarded_hunk_and_discarded_lines() {
     }
 }
 
-/// The copy holds what Git would commit: line endings Git converts come back as Git writes them.
-#[tokio::test]
-async fn a_recovery_copy_holds_converted_line_endings_as_git_stores_them() {
-    let repository = repository_with(&[(".gitattributes", "*.txt text eol=lf\n"), ("file.txt", "one\n")]).await;
-    repository.write("file.txt", "one\r\ntwo\r\n");
-    discard(&repository, &[target(Unstaged, "file.txt")]).await.unwrap();
-    recover_newest(&repository).await;
-    assert_eq!(repository.read("file.txt"), "one\ntwo\n");
-}
-
 #[tokio::test]
 async fn an_action_starts_a_fixed_number_of_git_processes() {
     let (repository, _, _) = two_hunks().await;
     let target = target(Unstaged, "file.txt");
     let snapshot = diff(&repository, &target).await.snapshot;
-    for (action, expected) in [(Stage, 3), (Discard, 7)] {
+    for (action, expected) in [(Stage, 3), (Discard, 9)] {
         let recorder = Recorder::new(&repository);
         let input = request(
             &repository.path,

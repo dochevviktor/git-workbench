@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+mod exact_files;
+
+use exact_files::ExactFiles;
+
 use super::complete_stash::{unsaved_obstacles, NewFiles};
 use super::history_operation::{
     abandoned_edits, keep_edits_from_before, keep_hidden_edits, read_hidden_edits, shown_hidden_edits, KeptEdits,
@@ -799,6 +803,8 @@ where
     let previous = newest_stash(runner, context.cwd).await?;
     // The session's position can be older than a commit made outside the application.
     let head = read_head(runner, context.cwd).await?;
+    let changed = [&preview.paths[..], &preview.untracked_paths].concat();
+    let exact = ExactFiles::read(runner, context.cwd, &changed).await?;
     copies.push(saved.clone());
     save(context, &copies).await?;
     // Do not interrupt the saving step. Cancellation after it leaves a named, recoverable stash.
@@ -841,10 +847,13 @@ where
         )
         .await?;
     save(context, &copies).await?;
-    if let Err(cancelled) = check_cancelled(cancel) {
+    let kept = exact.keep(runner, context.cwd, &saved.id, &commit_id).await;
+    if let Err(stopped) = kept.and_then(|()| check_cancelled(cancel)) {
         // Nothing has begun, so the changes go back to where they were.
         return Err(if put_back(runner, context, &saved, &commit_id, &head).await {
-            cancelled
+            stopped
+        } else if !stopped.is_cancelled() {
+            Error::other(ChangesKeptInRecovery(stopped))
         } else {
             Error::operation_failed(
                 "The operation was cancelled before it began. The local changes had been saved by then and are kept \
@@ -918,11 +927,17 @@ async fn put_back(
     back
 }
 
-/// Preserve tracked work without moving HEAD, index entries, or working files before a discard.
+/// Preserve tracked work without moving HEAD, index entries, or working files before a discard of
+/// `paths`.
 ///
 /// Fails with `OPERATION_FAILED` when there is nothing Git can save or when 100 copies are already
 /// kept. The caller must not discard anything unless this succeeds.
-pub async fn save_discard_recovery(runner: &dyn GitRun, context: RecoveryContext<'_>, title: &str) -> Result<()> {
+pub async fn save_discard_recovery(
+    runner: &dyn GitRun,
+    context: RecoveryContext<'_>,
+    title: &str,
+    paths: &[String],
+) -> Result<()> {
     let title = cut_title(title);
     let mut copies = load(runner, context).await?;
     if copies.len() >= RECOVERY_COPY_LIMIT {
@@ -931,6 +946,7 @@ pub async fn save_discard_recovery(runner: &dyn GitRun, context: RecoveryContext
         ));
     }
     let id = uuid::Uuid::new_v4().to_string();
+    let exact = ExactFiles::read(runner, context.cwd, paths).await?;
     let commit_id = runner
         .run(
             &git_args!["stash", "create", format!("Git Workbench recovery {id}: {title}")],
@@ -951,6 +967,7 @@ pub async fn save_discard_recovery(runner: &dyn GitRun, context: RecoveryContext
             options(context.cwd),
         )
         .await?;
+    exact.keep(runner, context.cwd, &id, &commit_id).await?;
     copies.push(RepositoryRecoveryCopy {
         id,
         commit_id: Some(commit_id),
@@ -996,9 +1013,28 @@ async fn reapply(
             )));
         }
     }
+    write_exact_files(runner, context, copy, commit_id).await?;
     let copies = load(runner, context).await?;
     save(context, &with_pending(&copies, false, |item| item.id == copy.id)).await?;
     Ok(None)
+}
+
+/// The last step of an application that is complete otherwise.
+async fn write_exact_files(
+    runner: &dyn GitRun,
+    context: RecoveryContext<'_>,
+    copy: &RepositoryRecoveryCopy,
+    commit_id: &str,
+) -> Result<()> {
+    let written = exact_files::write_back(runner, context.cwd, &copy.id, commit_id).await;
+    written.map_err(|error| {
+        let message = format!(
+            "The saved changes are back, but not every file could be given its former line endings. The recovery copy \
+             is retained. {}",
+            error.cause().unwrap_or_default()
+        );
+        Error::operation_failed(message.trim_end())
+    })
 }
 
 /// Records the application, runs it and, when it is complete, removes the record. `Ok(false)`:
@@ -1159,6 +1195,7 @@ pub async fn recover(
                         .await?;
                 }
             }
+            exact_files::forget(runner, context.cwd, &copy.id).await?;
             let remaining: Vec<_> = state.copies.iter().filter(|item| item.id != copy.id).cloned().collect();
             save(context, &remaining).await
         }
@@ -1220,6 +1257,12 @@ async fn leave_operation(
         }
         // Do not reapply the recovery copy which was just resolved or aborted.
         let source = application.map(|application| application.source);
+        if action == Action::AbortCheckout {
+            let returned = state.copies.iter().find(|copy| copy.commit_id == source);
+            if let (Some(copy), Some(commit_id)) = (returned, &source) {
+                write_exact_files(runner, context, copy, commit_id).await?;
+            }
+        }
         let copies = with_pending(&state.copies, false, |copy| {
             source.is_some() && copy.commit_id == source
         });

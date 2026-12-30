@@ -837,6 +837,9 @@ branch explicitly checks it out first, while Fast-Forward updates it without swi
 `previewLocalChanges()`, `getRecovery()`, and `recover()` provide bounded change previews and recovery
 operations. Stash/reapply and checkout Discard validate the preview, create a named Git stash, pin it
 under `refs/git-workbench/recovery/`, and persist a versioned atomic journal in the worktree's Git directory.
+Files that Git would not give back byte for byte, because it converts their line endings or a filter drops
+part of them, are kept as they were on disk in a tree under `refs/git-workbench/recovery-files/` and written
+back after the stash.
 Applying with `--index` restores the staged/unstaged distinction. Failed or interrupted work leaves the
 copy pending. Recovery actions compare a snapshot of saved entries and Git sequencer anchors before
 applying, finishing, or continuing/aborting. Dismissing an entry does not drop Git stash entries.

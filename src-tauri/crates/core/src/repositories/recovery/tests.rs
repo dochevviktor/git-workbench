@@ -229,7 +229,9 @@ impl Observed {
 
     /// The commands that can change something.
     fn mutations(&self) -> Vec<String> {
-        const READS: [&str; 10] = [
+        const READS: [&str; 12] = [
+            "check-attr",
+            "config --get",
             "-c core.fsmonitor=false",
             "stash list",
             "rev-parse",
@@ -1138,6 +1140,112 @@ async fn puts_the_changes_back_although_the_operation_was_cancelled() {
     }
 }
 
+/// The files as they are on disk, byte for byte.
+fn on_disk(repository: &TempRepo, names: &[&str]) -> Vec<Vec<u8>> {
+    names
+        .iter()
+        .map(|name| std::fs::read(repository.path.join(name)).unwrap())
+        .collect()
+}
+
+/// Git stores one kind of line ending and checks out one kind. What was on disk is neither.
+#[tokio::test]
+async fn gives_back_the_line_endings_that_were_on_disk() {
+    let names = ["crlf.txt", "lf.txt", "mixed.txt", "new \"file\".txt"];
+    for setting in ["input", "true"] {
+        let repository = base().await;
+        repository.git(&["config", "core.autocrlf", setting]).await;
+        for name in &names[..3] {
+            repository.write(name, "one\ntwo\n");
+        }
+        repository.git(&["add", "--all"]).await;
+        repository.git(&["commit", "--quiet", "-m", "files"]).await;
+        repository.git(&["branch", "other"]).await;
+        repository.write("crlf.txt", "one\r\ntwo\r\nthree\r\n");
+        repository.write("lf.txt", "one\ntwo\nthree\n");
+        repository.write("mixed.txt", "one\r\ntwo\nthree\r\n");
+        repository.write(names[3], "new\r\nfile\n");
+        let before = on_disk(&repository, &names);
+        let state = status(&repository).await;
+        let bench = Bench::new(&repository);
+
+        // Around a checkout, and from the copy that is kept.
+        assert_eq!(bench.stash_and_checkout("other").await.unwrap(), "done");
+        assert_eq!(on_disk(&repository, &names), before, "{setting}");
+        assert_eq!(status(&repository).await, state);
+
+        repository.git(&["reset", "--quiet", "--hard"]).await;
+        repository.git(&["clean", "--quiet", "--force"]).await;
+        let copy = bench.state().await.copies.remove(0);
+        bench.act(Action::Apply, Some(&copy.id)).await.unwrap();
+        assert_eq!(on_disk(&repository, &names), before, "{setting}");
+
+        let kept = exact_files::exact_files_ref(&copy.id);
+        assert!(reference_exists(&*repository.runner, &repository.path, &kept)
+            .await
+            .unwrap());
+        bench.act(Action::Drop, Some(&copy.id)).await.unwrap();
+        assert_eq!(repository.git(&["for-each-ref", "refs/git-workbench"]).await, "");
+    }
+}
+
+/// Work that was done after the stash was applied is not replaced.
+#[tokio::test]
+async fn exact_files_replace_only_what_the_stash_wrote() {
+    let repository = base().await;
+    repository.git(&["config", "core.autocrlf", "input"]).await;
+    repository.write("base.txt", "saved\r\n");
+    let paths = ["base.txt".to_owned()];
+    let head = head_of(&repository).await;
+    let bench = Bench::new(&repository);
+    save_discard_recovery(bench.runner, bench.context(&head), "discard", &paths)
+        .await
+        .unwrap();
+    let copy = bench.state().await.copies.remove(0);
+    let commit = copy.commit_id.unwrap();
+    for (now, afterwards) in [("saved\n", "saved\r\n"), ("newer work\n", "newer work\n")] {
+        repository.write("base.txt", now);
+        exact_files::write_back(bench.runner, &repository.path, &copy.id, &commit)
+            .await
+            .unwrap();
+        assert_eq!(repository.read("base.txt"), afterwards);
+    }
+    std::fs::remove_file(repository.path.join("base.txt")).unwrap();
+    exact_files::write_back(bench.runner, &repository.path, &copy.id, &commit)
+        .await
+        .unwrap();
+    assert!(!repository.path.join("base.txt").exists());
+}
+
+/// A filter such as one that strips the output of a notebook takes something away for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn gives_back_what_a_filter_leaves_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let repository = base().await;
+    repository.git(&["config", "filter.strip.clean", "sed /output/d"]).await;
+    repository.git(&["config", "filter.upper.clean", "tr a-z A-Z"]).await;
+    repository.git(&["config", "filter.upper.smudge", "tr A-Z a-z"]).await;
+    repository.write(".gitattributes", "*.strip filter=strip\n*.upper filter=upper\n");
+    repository.write("a.strip", "input\n");
+    repository.write("b.upper", "text\n");
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["commit", "--quiet", "-m", "files"]).await;
+    let notebook = repository.write("a.strip", "input 2\noutput 2\n");
+    std::fs::set_permissions(&notebook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repository.write("b.upper", "text 2\n");
+    let bench = Bench::new(&repository);
+    bench.around(Policy::Stash, "work", &[]).await.unwrap();
+    assert_eq!(repository.read("a.strip"), "input 2\noutput 2\n");
+    let mode = std::fs::metadata(&notebook).unwrap().permissions().mode();
+    assert_eq!(mode & 0o100, 0o100);
+    // The other filter gives everything back by itself, so its files have no second copy.
+    let copy = bench.state().await.copies.remove(0);
+    let kept = exact_files::exact_files_ref(&copy.id);
+    let kept = repository.git(&["ls-tree", "-r", "--name-only", &kept]).await;
+    assert_eq!(kept, "a.strip");
+}
+
 #[tokio::test]
 async fn saves_nothing_when_there_is_nothing_to_save_or_nothing_was_asked() {
     let repository = base().await;
@@ -1238,7 +1346,7 @@ async fn refuses_to_save_during_an_operation_or_beyond_the_limit() {
     );
     let head = head_of(&repository).await;
     assert_failure(
-        save_discard_recovery(bench.runner, bench.context(&head), "discard").await,
+        save_discard_recovery(bench.runner, bench.context(&head), "discard", &[]).await,
         ErrorCode::OperationFailed,
         "Dismiss old recovery entries before discarding more changes.",
     );
@@ -1329,7 +1437,7 @@ async fn saves_tracked_work_before_a_discard_without_moving_anything() {
     repository.write("untracked.txt", "keep untracked\n");
     let before = (status(&repository).await, repository.head().await);
     let head = head_of(&repository).await;
-    save_discard_recovery(bench.runner, bench.context(&head), "Discard base.txt")
+    save_discard_recovery(bench.runner, bench.context(&head), "Discard base.txt", &[])
         .await
         .unwrap();
     assert_eq!((status(&repository).await, repository.head().await), before);
@@ -1361,7 +1469,7 @@ async fn refuses_a_discard_git_cannot_save() {
     let bench = Bench::new(&repository);
     let head = head_of(&repository).await;
     assert_failure(
-        save_discard_recovery(bench.runner, bench.context(&head), "nothing").await,
+        save_discard_recovery(bench.runner, bench.context(&head), "nothing", &[]).await,
         ErrorCode::OperationFailed,
         "Git could not save a recovery copy; no changes were discarded.",
     );
@@ -2279,7 +2387,7 @@ fn the_futures_can_move_between_threads() {
         };
         assert_send(&read_recovery(bench.runner, context));
         assert_send(&preview_local_changes(bench.runner, context));
-        assert_send(&save_discard_recovery(bench.runner, context, ""));
+        assert_send(&save_discard_recovery(bench.runner, context, "", &[]));
         assert_send(&recover(bench.runner, context, request, &cancel));
         assert_send(&with_local_changes(
             bench.runner,
@@ -2419,7 +2527,7 @@ async fn an_overlong_title_is_cut_before_anything_is_saved() {
     assert_eq!(repository.read("base.txt"), "edit\n");
     assert_eq!(repository.read("new.txt"), "new\n");
     let head = head_of(&repository).await;
-    save_discard_recovery(bench.runner, bench.context(&head), &title)
+    save_discard_recovery(bench.runner, bench.context(&head), &title, &[])
         .await
         .unwrap();
     let copies = bench.state().await.copies;
