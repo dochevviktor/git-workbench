@@ -55,6 +55,9 @@ pub trait ShellBackend: Send + Sync + 'static {
     /// and are cancelled. Called for main and inspector windows.
     fn document_loading(&self, owner_id: OwnerId);
 
+    /// A main window got the focus. The backend looks once more at the repositories it shows.
+    fn main_window_focused(&self, owner_id: OwnerId);
+
     /// The window is gone. Everything it owned is released: its repository sessions, watches,
     /// reads, previews, AI and hosting work, and for a main window its workspace binding.
     ///
@@ -134,6 +137,8 @@ impl ShellBackend for PendingBackend {
     fn main_window_opened(&self, _owner_id: OwnerId, _workspace_id: &str) {}
 
     fn document_loading(&self, _owner_id: OwnerId) {}
+
+    fn main_window_focused(&self, _owner_id: OwnerId) {}
 
     fn window_closed(&self, _owner_id: OwnerId) {}
 

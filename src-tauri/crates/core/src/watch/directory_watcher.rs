@@ -2,7 +2,9 @@
 //!
 //! A [`DirectoryWatcher`] tells its owner *that* files or Git state changed, never what: the owner
 //! re-reads whatever it shows. Native events are debounced and coalesced into one callback, and a
-//! periodic poll covers whatever the operating system does not report.
+//! periodic poll covers whatever the operating system does not report: every five minutes while
+//! every directory is watched, every 30 seconds otherwise, 30 seconds after the start, and when the
+//! owner asks for one ([`DirectoryWatcher::refresh`]).
 //!
 //! Every directory gets its own non-recursive native watch, on every platform, and the walk that
 //! installs them is bounded, so that a very large tree costs a fixed amount instead of exhausting
@@ -42,7 +44,7 @@ use notify::{RecursiveMode, Watcher as _};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior};
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -62,7 +64,13 @@ const MAXIMUM_DEPTH: usize = 24;
 const QUIET_PERIOD: Duration = Duration::from_millis(180);
 /// A steady stream of events is reported at least this often.
 const MAXIMUM_DELAY: Duration = Duration::from_millis(1000);
+/// The time between two polls while part of the tree is not watched.
 const FALLBACK_INTERVAL: Duration = Duration::from_secs(30);
+/// The time between two polls while everything is watched. Some file systems, those of a network
+/// above all, do not report every change.
+const SAFETY_INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// A poll the owner asks for follows the one before after at least this time.
+const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How a change was noticed: `watching` of `repositoryInvalidationSchema`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -198,6 +206,7 @@ impl DirectoryWatcher {
             closed: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
             failing: AtomicBool::new(false),
+            refresh: AtomicBool::new(false),
             reconcile_again: AtomicBool::new(false),
             filters: Mutex::new(HashMap::new()),
             lost: Mutex::new(HashSet::new()),
@@ -223,6 +232,13 @@ impl DirectoryWatcher {
         async move {
             let _ = progress.wait_for(|progress| progress.ready).await;
         }
+    }
+
+    /// Polls now, or as soon as [`REFRESH_INTERVAL`] has passed since the last poll. For the moment
+    /// in which the user turns to what the watcher keeps up to date.
+    pub fn refresh(&self) {
+        self.shared.refresh.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_one();
     }
 
     /// Stops the watcher. No callback begins after this returns (one that is already running on
@@ -322,6 +338,8 @@ struct Shared {
     degraded: AtomicBool,
     /// A watch has failed since the last walk began.
     failing: AtomicBool,
+    /// The owner asked for a poll.
+    refresh: AtomicBool,
     /// The directory topology may have changed since the last walk began.
     reconcile_again: AtomicBool,
     /// The filters of the watched directories. Never held across a call into the backend, whose
@@ -406,6 +424,18 @@ impl Shared {
         }
     }
 
+    /// How long after one poll, or after the start, the next one is due. The first one comes early
+    /// in any case: no event has announced what changed before the first walk came by.
+    fn poll_interval(&self, first: bool) -> Duration {
+        if self.refresh.load(Ordering::SeqCst) {
+            REFRESH_INTERVAL
+        } else if !first && self.mode() == WatchMode::Active {
+            SAFETY_INTERVAL
+        } else {
+            FALLBACK_INTERVAL
+        }
+    }
+
     /// Starts a walk, or asks the one in progress to be followed by another.
     fn request_reconcile(self: &Arc<Self>, walk: &mut Option<JoinHandle<()>>) {
         if self.is_closed() {
@@ -459,8 +489,8 @@ impl Drop for ActorGuard {
 /// Owns the timers and delivers the callbacks, one at a time.
 async fn run(actor: ActorGuard) {
     let shared = &actor.0;
-    let mut fallback = tokio::time::interval_at(Instant::now() + FALLBACK_INTERVAL, FALLBACK_INTERVAL);
-    fallback.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut polled = Instant::now();
+    let mut first = true;
     let mut walk: Option<JoinHandle<()>> = None;
     shared.request_reconcile(&mut walk);
     loop {
@@ -475,7 +505,10 @@ async fn run(actor: ActorGuard) {
                     shared.request_reconcile(&mut walk);
                 }
             }
-            _ = fallback.tick() => {
+            () = tokio::time::sleep_until(polled + shared.poll_interval(first)) => {
+                polled = Instant::now();
+                first = false;
+                shared.refresh.store(false, Ordering::SeqCst);
                 shared.deliver(WatchMode::Fallback);
                 shared.request_reconcile(&mut walk);
             }

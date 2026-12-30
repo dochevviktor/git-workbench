@@ -256,11 +256,12 @@ impl ShellApp {
         let _ = window.set_focus();
     }
 
-    /// A main window got the focus: launches and activation go to it from now on, and its
-    /// workspace is the one the next start opens.
+    /// A main window got the focus: launches and activation go to it from now on, its workspace is
+    /// the one the next start opens, and what it shows is looked at once more.
     pub(crate) fn main_window_focused(self: &Arc<Self>, owner_id: OwnerId) {
         self.registry.set_current_main(owner_id);
         self.remember_current_workspace();
+        self.backend.main_window_focused(owner_id);
     }
 
     fn remember_current_workspace(self: &Arc<Self>) {
@@ -695,6 +696,8 @@ mod tests {
         fn main_window_opened(&self, _owner_id: OwnerId, _workspace_id: &str) {}
 
         fn document_loading(&self, _owner_id: OwnerId) {}
+
+        fn main_window_focused(&self, _owner_id: OwnerId) {}
 
         fn window_closed(&self, _owner_id: OwnerId) {}
 

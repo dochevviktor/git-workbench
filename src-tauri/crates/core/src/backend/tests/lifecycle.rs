@@ -154,6 +154,34 @@ async fn waits_for_open_watcher_directories_after_tab_shutdown() {
     waits_for_open_watcher_directories(Route::Tab).await;
 }
 
+/// What the operating system does not report is found when the user turns to the window, and only
+/// that window is told about its own repositories.
+#[tokio::test]
+async fn a_window_that_gets_the_focus_looks_at_its_repositories_again() {
+    let (first, second) = (TempRepo::with_commit().await, TempRepo::with_commit().await);
+    let app = TestBackend::builder().main_windows(&[1, 2]).build();
+    let service = &app.backend;
+    service.bind_workspace(1, "default").unwrap();
+    let named = service
+        .edit_workspace(
+            1,
+            crate::stores::named_workspaces::WorkspaceEdit::Create {
+                revision: 0,
+                name: "Second".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    service.bind_workspace(2, &named.entries[1].workspace.id).unwrap();
+    app.open(1, &first).await;
+    let shown = app.open(2, &second).await;
+    service.refresh_window(2);
+    app.eventually(|| invalidated(&app.events(2, EVENT_REPOSITORY_INVALIDATED), &shown.id).then_some(()))
+        .await
+        .expect("the window is told to read again");
+    assert_eq!(app.events(1, EVENT_REPOSITORY_INVALIDATED), Vec::<Value>::new());
+}
+
 #[tokio::test]
 async fn a_repository_stays_watched_until_its_last_window_lets_go() {
     let repository = TempRepo::with_commit().await;

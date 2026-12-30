@@ -1170,9 +1170,66 @@ async fn the_poll_reports_fallback_and_finds_what_no_event_announced() {
     pass(&watcher, 200).await;
     assert_eq!(events.take(), [WatchMode::Fallback, WatchMode::Active]);
 
-    pass(&watcher, 30_000).await;
+    // Everything is watched, and the next poll is only for what a file system does not report.
+    pass(&watcher, 299_000).await;
+    assert_eq!(events.all(), []);
+    pass(&watcher, 1_000).await;
     assert_eq!(events.take(), [WatchMode::Fallback]);
     assert_eq!(fake.watch_calls().len(), 5);
+    settle(&watcher).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_poll_comes_more_often_while_part_of_the_tree_is_not_watched() {
+    let root = temporary_directory("workbench-watcher-poll-degraded-");
+    let source = root.path().join("source");
+    let deep = source.join("deep");
+    fs::create_dir_all(&deep).unwrap();
+    let events = Events::default();
+    let fake = Fake::default();
+    lock(&fake.0).refused.insert(deep);
+    let watcher = fake.watcher(worktree(&source), &events, 10);
+    watcher.ready().await;
+    pass(&watcher, 200).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    pass(&watcher, 90_000).await;
+    assert_eq!(events.take(), [WatchMode::Fallback; 3]);
+
+    // Everything is watched again from the next poll on.
+    lock(&fake.0).refused.clear();
+    pass(&watcher, 30_000).await;
+    pass(&watcher, 200).await;
+    assert_eq!(events.take(), [WatchMode::Fallback, WatchMode::Active]);
+    pass(&watcher, 290_000).await;
+    assert_eq!(events.all(), []);
+    settle(&watcher).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_poll_can_be_asked_for_and_follows_the_one_before_after_five_seconds() {
+    let root = temporary_directory("workbench-watcher-refresh-");
+    let source = root.path().join("source");
+    fs::create_dir_all(source.join("deep")).unwrap();
+    let events = Events::default();
+    let fake = Fake::default();
+    let watcher = fake.watcher(worktree(&source), &events, 10);
+    watcher.ready().await;
+    pass(&watcher, 60_000).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    watcher.refresh();
+    pass(&watcher, 1).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    assert_eq!(lock(&fake.0).commits, 3);
+
+    for _ in 0..10 {
+        watcher.refresh();
+        pass(&watcher, 100).await;
+    }
+    assert_eq!(events.all(), []);
+    pass(&watcher, 4_100).await;
+    assert_eq!(events.take(), [WatchMode::Fallback]);
+    pass(&watcher, 60_000).await;
+    assert_eq!(events.all(), []);
     settle(&watcher).await;
 }
 

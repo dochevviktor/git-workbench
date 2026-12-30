@@ -84,6 +84,21 @@ impl Backend {
             .insert(summary.id.clone(), RepositoryWatch { watcher, owners });
     }
 
+    /// The user turned to the window: looks once at everything it shows, also at what the operating
+    /// system did not report.
+    pub fn refresh_window(&self, owner_id: OwnerId) {
+        let state = self.state();
+        for watch in state.watches.values() {
+            let owners = watch.owners.lock().unwrap_or_else(PoisonError::into_inner);
+            if owners.contains(&owner_id) {
+                watch.watcher.refresh();
+            }
+        }
+        if state.manager_owners.contains(&owner_id) {
+            state.source_watches.values().for_each(DirectoryWatcher::refresh);
+        }
+    }
+
     /// Removes `owner_id` from the repository's watcher. Returns the watcher when no window is
     /// left; the caller stops it with [`Backend::dispose_watcher`] after releasing the state.
     #[must_use]

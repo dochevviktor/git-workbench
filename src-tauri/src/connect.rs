@@ -133,6 +133,10 @@ impl ShellBackend for ConnectedBackend {
         self.backend.document_loading(owner_id);
     }
 
+    fn main_window_focused(&self, owner_id: OwnerId) {
+        self.backend.refresh_window(owner_id);
+    }
+
     fn window_closed(&self, owner_id: OwnerId) {
         self.backend.dispose_window(owner_id);
     }
