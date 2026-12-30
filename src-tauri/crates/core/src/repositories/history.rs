@@ -35,6 +35,9 @@ const MAX_HISTORY_OFFSET: usize = 1_000_000;
 const MAX_LOST_COMMITS: usize = 20_000;
 const MAX_LOCATED_COMMITS: usize = 200_000;
 const MAX_REFERENCES: usize = 10_000;
+/// How many references Git lists at most for one page. Those the page carries are chosen from them.
+const MAX_LISTED_REFERENCES: usize = 50_000;
+const REFERENCE_OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 
 /// The names under which stashes are listed. Git has no such references.
 const STASH_REFERENCE_PREFIX: &str = "refs/git-workbench/stash/";
@@ -400,16 +403,19 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
         Ok((commits, has_more, offset, page_end))
     };
     // The references do not depend on the page, so nobody waits for them after it.
-    let reference_args = git_args!["for-each-ref", REFERENCE_FORMAT];
-    let ((mut commits, has_more_from_git, offset, page_end), raw_references, peeled_output) = tokio::try_join!(
+    let ((mut commits, has_more_from_git, offset, page_end), listing, peeled_output) = tokio::try_join!(
         commits,
-        runner.run(&reference_args, read_options(&cwd, HISTORY_READ_OUTPUT_LIMIT)),
+        list_references(runner, &cwd, &head),
         read_dereferenced(runner, &cwd),
     )?;
-    let mut raw_references = parse_references(&raw_references.stdout)?;
+    let mut raw_references = listing.parse()?;
     raw_references.retain(|reference| reference.full_name != "refs/stash");
+    let peeled_output = match peeled_output {
+        Some(output) => output,
+        None => peel_listed(runner, &cwd, &raw_references).await?,
+    };
     let peeled_targets = parse_peeled_targets(&peeled_output);
-    let mut references = create_references(&raw_references, &peeled_targets, &head, &stashes);
+    let mut references = create_references(&raw_references, listing.complete, &peeled_targets, &head, &stashes);
     let tracking = read_tracking(runner, &cwd, &head, &references, &raw_references).await?;
     for reference in &mut references {
         if reference.is_head && reference.kind == RepositoryHistoryReferenceKind::Branch {
@@ -417,7 +423,8 @@ pub async fn read_repository_history(runner: &dyn GitRun, input: ReadHistoryInpu
             reference.behind = tracking.behind;
         }
     }
-    let references_incomplete = limit_references(&mut references, &commits, &raw_references) || more_stashes;
+    let references_incomplete =
+        limit_references(&mut references, &commits, &raw_references) || more_stashes || !listing.complete;
     add_decorations(&mut commits, &references);
 
     let can_continue = has_more_from_git && page_end <= MAX_HISTORY_OFFSET;
@@ -847,9 +854,77 @@ fn nul_records<'a, const N: usize>(output: &'a [u8], kind: &str) -> Result<Vec<[
     Ok(records)
 }
 
+/// The references as Git listed them.
+struct ReferenceListing {
+    outputs: Vec<Vec<u8>>,
+    /// False when the repository has more than Git was asked for.
+    complete: bool,
+}
+
+impl ReferenceListing {
+    /// Each reference once.
+    fn parse(&self) -> Result<Vec<RawReference<'_>>> {
+        let Some((first, others)) = self.outputs.split_first() else {
+            return Ok(Vec::new());
+        };
+        let mut references = parse_references(first)?;
+        for output in others {
+            let known: HashSet<String> = references
+                .iter()
+                .map(|reference| reference.full_name.to_string())
+                .collect();
+            let more = parse_references(output)?;
+            references.extend(
+                more.into_iter()
+                    .filter(|reference| !known.contains(reference.full_name.as_ref())),
+            );
+        }
+        Ok(references)
+    }
+}
+
+/// Lists the references, all of them unless there are more than 50,000.
+///
+/// Git lists them by name, so with more a namespace such as the pull requests of a mirror could
+/// leave no room for the branches. The branches and tags are then asked for by themselves, and so
+/// are the current branch and its upstream, which must not be missing.
+async fn list_references(runner: &dyn GitRun, cwd: &Path, head: &RepositoryHead) -> Result<ReferenceListing> {
+    let list = async |patterns: &[&str]| {
+        let count = format!("--count={}", MAX_LISTED_REFERENCES + 1);
+        let mut args = git_args!["for-each-ref", count, REFERENCE_FORMAT];
+        args.extend(patterns.iter().map(|pattern| (*pattern).to_owned()));
+        let result = runner.run(&args, read_options(cwd, REFERENCE_OUTPUT_LIMIT)).await?;
+        Ok::<_, Error>(result.stdout)
+    };
+    let all = list(&[]).await?;
+    if all.iter().filter(|byte| **byte == b'\n').count() <= MAX_LISTED_REFERENCES {
+        return Ok(ReferenceListing {
+            outputs: vec![all],
+            complete: true,
+        });
+    }
+    let mut outputs = vec![list(&["refs/heads", "refs/remotes", "refs/tags"]).await?];
+    if let (HeadState::Branch, Some(name)) = (head.state, &head.name) {
+        let current = list(&[&format!("refs/heads/{name}")]).await?;
+        let upstream = parse_references(&current)?
+            .first()
+            .and_then(|branch| branch.upstream_full_name.clone());
+        if let Some(upstream) = upstream {
+            outputs.push(list(&[&upstream]).await?);
+        }
+        outputs.push(current);
+    }
+    outputs.push(all);
+    Ok(ReferenceListing {
+        outputs,
+        complete: false,
+    })
+}
+
 struct RawReference<'a> {
     full_name: Cow<'a, str>,
     target: &'a str,
+    is_tag_object: bool,
     is_head: bool,
     upstream_full_name: Option<String>,
     upstream: Option<String>,
@@ -867,6 +942,7 @@ fn parse_references(output: &[u8]) -> Result<Vec<RawReference<'_>>> {
                 Ok(RawReference {
                     full_name: String::from_utf8_lossy(full_name),
                     target,
+                    is_tag_object: object_type == b"tag",
                     is_head: head_marker.trim_ascii() == b"*",
                     upstream_full_name: blank_as_none(upstream_full_name),
                     upstream: blank_as_none(upstream).map(|name| clip(name, MAX_FULL_REFERENCE_NAME)),
@@ -876,8 +952,10 @@ fn parse_references(output: &[u8]) -> Result<Vec<RawReference<'_>>> {
         .collect()
 }
 
+/// `complete` tells whether these are all references of the repository.
 fn create_references(
     raw_references: &[RawReference<'_>],
+    complete: bool,
     peeled_targets: &HashMap<Cow<'_, str>, &str>,
     head: &RepositoryHead,
     stashes: &[RepositoryStashEntry],
@@ -906,10 +984,11 @@ fn create_references(
                 .to_owned(),
             is_head: reference.is_head || head_branch.as_deref() == Some(full_name),
             upstream: reference.upstream.clone(),
-            upstream_gone: reference
-                .upstream_full_name
-                .as_deref()
-                .is_some_and(|upstream| !existing.contains(upstream)),
+            upstream_gone: complete
+                && reference
+                    .upstream_full_name
+                    .as_deref()
+                    .is_some_and(|upstream| !existing.contains(upstream)),
             ahead: None,
             behind: None,
         }
@@ -1005,16 +1084,37 @@ fn limit_references(
 }
 
 /// The output of `show-ref --dereference`, which lists each annotated tag a second time as
-/// `<object> <name>^{}` with the object the chain of tags ends at.
-async fn read_dereferenced(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<u8>> {
+/// `<object> <name>^{}` with the object the chain of tags ends at. `None` when there are too many
+/// references for it.
+async fn read_dereferenced(runner: &dyn GitRun, cwd: &Path) -> Result<Option<Vec<u8>>> {
     let args = git_args!["show-ref", "--dereference"];
     match runner.run(&args, read_options(cwd, HISTORY_READ_OUTPUT_LIMIT)).await {
-        Ok(result) => Ok(result.stdout),
+        Ok(result) => Ok(Some(result.stdout)),
+        Err(error) if error.is_output_limit() => Ok(None),
         // show-ref exits 1 for an empty repository. for-each-ref still gives the authoritative
         // empty list.
-        Err(error) if error.git_command().is_some_and(|command| command.exit_code == Some(1)) => Ok(Vec::new()),
+        Err(error) if error.git_command().is_some_and(|command| command.exit_code == Some(1)) => Ok(Some(Vec::new())),
         Err(error) => Err(error),
     }
+}
+
+/// What [`read_dereferenced`] tells, in the same form, for the listed references alone.
+async fn peel_listed(runner: &dyn GitRun, cwd: &Path, references: &[RawReference<'_>]) -> Result<Vec<u8>> {
+    let tags: Vec<&RawReference<'_>> = references.iter().filter(|reference| reference.is_tag_object).collect();
+    if tags.is_empty() {
+        return Ok(Vec::new());
+    }
+    let objects: String = tags.iter().map(|tag| format!("{}^{{}}\n", tag.target)).collect();
+    let options = read_options(cwd, REFERENCE_OUTPUT_LIMIT).stdin(objects);
+    let args = git_args!["cat-file", "--batch-check=%(objectname)"];
+    let output = runner.run(&args, options).await?.stdout;
+    // One line for each, in their order. A line about a missing object holds no ID and is left out later.
+    let mut dereferenced = Vec::with_capacity(output.len() * 2);
+    for (object, tag) in output.split(|byte| *byte == b'\n').zip(tags) {
+        dereferenced.extend_from_slice(object);
+        dereferenced.extend_from_slice(format!(" {}^{{}}\n", tag.full_name).as_bytes());
+    }
+    Ok(dereferenced)
 }
 
 fn parse_peeled_targets(output: &[u8]) -> HashMap<Cow<'_, str>, &str> {

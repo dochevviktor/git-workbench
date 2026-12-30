@@ -1111,6 +1111,56 @@ async fn keeps_the_most_useful_ten_thousand_references() {
     assert_eq!(page.commits[0].decorations.len(), 9_998);
 }
 
+/// A mirror of a large project: Git's lists of all references are over every limit, and the pull
+/// requests come before the tags and the remote branches.
+#[tokio::test]
+async fn shows_the_branches_of_a_repository_with_a_hundred_thousand_other_references() {
+    let repository = TempRepo::with_commit().await;
+    let old = repository.head().await;
+    repository
+        .git(&["tag", "--annotate", "--message", "inner", "inner"])
+        .await;
+    repository
+        .git(&["tag", "--annotate", "--message", "outer", "outer", "inner"])
+        .await;
+    let outer = repository.git(&["rev-parse", "refs/tags/outer"]).await;
+    let head = repository.commit_file("next.txt", "next\n", "second").await;
+    repository.git(&["config", "branch.main.remote", "origin"]).await;
+    repository
+        .git(&["config", "branch.main.merge", "refs/heads/main"])
+        .await;
+    repository.git(&["config", "remote.origin.url", "."]).await;
+    repository
+        .git(&["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"])
+        .await;
+    let mut references: Vec<(String, String)> = (0..100_000)
+        .map(|index| {
+            (
+                format!("refs/pull/{index:06}/the-head-of-the-pull-request"),
+                old.clone(),
+            )
+        })
+        .collect();
+    references.extend([
+        ("refs/heads/main".to_owned(), head.clone()),
+        ("refs/heads/stale".to_owned(), old.clone()),
+        ("refs/remotes/origin/main".to_owned(), old.clone()),
+        ("refs/tags/outer".to_owned(), outer),
+    ]);
+    pack_references(&repository, references);
+
+    let page = page(&repository, 0, 10).await;
+    assert!(page.references_incomplete);
+    assert_eq!(page.references.len(), 10_000);
+    assert_eq!(page.tracking.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((page.tracking.ahead, page.tracking.behind), (Some(1), Some(0)));
+    assert!(!reference(&page, "refs/heads/main").upstream_gone);
+    reference(&page, "refs/heads/stale");
+    reference(&page, "refs/remotes/origin/main");
+    // The tag of a tag stands at its commit all the same.
+    assert_eq!(reference(&page, "refs/tags/outer").target, old);
+}
+
 #[tokio::test]
 async fn shows_the_newest_thousand_stashes_and_says_that_there_are_more() {
     let repository = TempRepo::with_commit().await;
@@ -1301,7 +1351,7 @@ async fn passes_exactly_the_expected_arguments() {
             "c".repeat(40),
             "--",
         ],
-        git_args!["for-each-ref", REFERENCE_FORMAT],
+        git_args!["for-each-ref", "--count=50001", REFERENCE_FORMAT],
         git_args!["show-ref", "--dereference"],
     ];
     assert_eq!(calls, expected);
