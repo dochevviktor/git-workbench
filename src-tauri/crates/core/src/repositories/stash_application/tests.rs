@@ -117,13 +117,19 @@ async fn return_to_origin(repository: &TempRepo) -> Result<()> {
     return_from_stash_checkout(&*repository.runner, &repository.path, &repository.git_dir()).await
 }
 
-/// Every command runs within `timeout_ms` and 4 MiB of output, except the listing of the whole index.
+/// Every command runs within `timeout_ms` and 4 MiB of output, except the listings of files.
 #[track_caller]
 fn assert_limits(observed: &Observed, timeout_ms: u64) {
     for (command, options) in observed.commands().iter().zip(observed.options()) {
         let (timeout_ms, limit) = match command.as_str() {
             "ls-files -v -z" => (120_000, 64),
-            "ls-files -z" => (timeout_ms, 64),
+            command
+                if ["ls-files ", "ls-tree ", "diff-tree ", "show -s "]
+                    .iter()
+                    .any(|name| command.starts_with(name)) =>
+            {
+                (timeout_ms, 64)
+            }
             _ => (timeout_ms, 4),
         };
         assert_eq!(options.timeout_ms, Some(timeout_ms), "{command}");
@@ -270,6 +276,59 @@ async fn keeps_the_record_private_and_leaves_no_unfinished_copy() {
         .filter(|name| !before.contains(name))
         .collect();
     assert_eq!(added, [std::ffi::OsString::from(STASH_APPLICATION_FILE)]);
+}
+
+/// Imports commits, trees or files without touching the working tree.
+async fn import(repository: &TempRepo, stream: String) {
+    let options = RunOptions::new(&repository.path).stdin(stream);
+    let args = git_args!["fast-import", "--quiet", "--force"];
+    repository.runner.run(&args, options).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_repository_with_many_long_file_names_takes_a_stash() {
+    let repository = TempRepo::with_commit().await;
+    let name = "n".repeat(230);
+    let files: String = (0..20_000)
+        .map(|index| format!("M 100644 inline {name}{index}\ndata 0\n"))
+        .collect();
+    let base = repository.head().await;
+    import(
+        &repository,
+        format!("commit refs/heads/main\ncommitter T <t@example.test> 1 +0000\ndata 0\nfrom {base}\n{files}\n"),
+    )
+    .await;
+    repository.git(&["read-tree", "HEAD"]).await;
+    repository
+        .git(&["sparse-checkout", "set", "--no-cone", "/file.txt"])
+        .await;
+    repository.write("file.txt", "stashed\n");
+    let source = stash_everything(&repository).await;
+    begin(&repository, &source, None).await.unwrap();
+    assert_eq!(journal(&repository).await.paths, ["file.txt"]);
+}
+
+#[tokio::test]
+async fn says_that_a_stash_has_too_many_files() {
+    let repository = TempRepo::with_commit().await;
+    let base = repository.head().await;
+    let files: String = (0..PATH_LIMIT + 1)
+        .map(|index| format!("M 100644 inline new{index}\ndata 0\n"))
+        .collect();
+    let who = "committer T <t@example.test> 1 +0000\ndata 0";
+    import(
+        &repository,
+        format!(
+            "commit refs/heads/made\nmark :1\n{who}\nfrom {base}\n\ncommit refs/heads/made\n{who}\nfrom \
+             {base}\nmerge :1\n{files}\n"
+        ),
+    )
+    .await;
+    let source = repository.git(&["rev-parse", "refs/heads/made"]).await;
+    let error = begin(&repository, &source, None).await.unwrap_err();
+    assert_eq!(code(&error), Some(ErrorCode::OperationFailed));
+    assert!(message(&error).contains("more files than can be put back"), "{error}");
+    assert!(!journal_path(&repository).exists());
 }
 
 #[tokio::test]

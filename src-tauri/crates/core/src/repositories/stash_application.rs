@@ -273,7 +273,8 @@ pub(super) async fn refuse_hidden_edits_in_stash(runner: &dyn GitRun, cwd: &Path
         if edits.is_empty() {
             return Ok(edits);
         }
-        let paths = stash_paths(runner, source, &options(cwd, BEGIN_TIMEOUT_MS)).await?;
+        let listing = options(cwd, BEGIN_TIMEOUT_MS).max_output_bytes(HIDDEN_LISTING_LIMIT);
+        let paths = stash_paths(runner, source, &listing).await?;
         Ok::<_, Error>(among(edits, paths.iter()))
     };
     match edits.await {
@@ -298,10 +299,10 @@ pub(super) async fn refuse_hidden_edits_in_stash(runner: &dyn GitRun, cwd: &Path
 /// [`return_from_stash_checkout`].
 ///
 /// Fails with `OPERATION_FAILED` while an earlier application is still recorded, when the stash
-/// changes a file with an edit that Git was told to ignore, or when it adds one that is staged here
-/// but missing on disk, with `INVALID_REQUEST` when the stash names a path inside a `.git`
-/// directory, and with an internal error when Git fails or the stash cannot be described within the
-/// record's bounds. Nothing is recorded in any of those cases.
+/// changes a file with an edit that Git was told to ignore, when it adds one that is staged here but
+/// missing on disk, or when it changes more files than the record holds, with `INVALID_REQUEST` when
+/// it names a path inside a `.git` directory, and with an internal error when Git fails. Nothing is
+/// recorded in any of those cases.
 pub async fn begin_stash_application(
     runner: &dyn GitRun,
     cwd: &Path,
@@ -315,6 +316,8 @@ pub async fn begin_stash_application(
         ));
     }
     let options = options(cwd, BEGIN_TIMEOUT_MS);
+    // A repository of any size lists its files here.
+    let listing = options.clone().max_output_bytes(HIDDEN_LISTING_LIMIT);
     let head = runner
         .run(&git_args!["rev-parse", "--verify", "HEAD"], options.clone())
         .await?
@@ -322,11 +325,11 @@ pub async fn begin_stash_application(
         .trim()
         .to_owned();
     refuse_hidden_edits_in_stash(runner, cwd, source).await?;
-    let changed = stash_paths(runner, source, &options).await?;
+    let changed = stash_paths(runner, source, &listing).await?;
     let head_tree = runner
         .run(
             &git_args!["ls-tree", "-r", "--name-only", "-z", head.as_str()],
-            options.clone(),
+            listing.clone(),
         )
         .await?;
     let head_paths: HashSet<String> = nul_separated(&head_tree.stdout).collect();
@@ -352,7 +355,6 @@ pub async fn begin_stash_application(
     if !created_paths.is_empty() {
         // A rollback removes these paths. One that is staged without its file would lose the only
         // place its content is in.
-        let listing = options.clone().max_output_bytes(HIDDEN_LISTING_LIMIT);
         let index = runner.run(&git_args!["ls-files", "-z"], listing).await?;
         let index: HashSet<String> = nul_separated(&index.stdout).collect();
         let staged: Vec<String> = created_paths
@@ -390,11 +392,22 @@ pub async fn begin_stash_application(
 }
 
 async fn save_journal(git_dir: &Path, journal: &StashApplication) -> Result<()> {
+    let contents = serde_json::to_vec(&Document::from(journal))?;
+    // The record is read back before anything is undone, so it has to stay within what is read.
+    if journal.paths.len() > PATH_LIMIT
+        || journal.created_paths.len() > PATH_LIMIT
+        || contents.len() as u64 > JOURNAL_SIZE_LIMIT
+    {
+        return Err(Error::operation_failed(
+            "These saved changes touch more files than can be put back safely, so they were not applied. Apply them \
+             with git stash apply instead.",
+        ));
+    }
     if !journal.is_valid() {
         return Err(Error::internal("The stash application could not be recorded."));
     }
     let temporary = temporary_sibling(git_dir, STASH_APPLICATION_FILE);
-    write_new_private_file(&temporary, &serde_json::to_vec(&Document::from(journal))?).await?;
+    write_new_private_file(&temporary, &contents).await?;
     tokio::fs::rename(&temporary, git_dir.join(STASH_APPLICATION_FILE)).await?;
     Ok(())
 }
