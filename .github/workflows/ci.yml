@@ -333,6 +333,10 @@ jobs:
       - name: Test Rust
         id: rust-test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          # Thousands of small repositories: the work drive of the Windows runner is the faster one.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: npm run ci:step -- rust-test
       - name: Build installer
         id: package
