@@ -343,8 +343,9 @@ async fn import(repository: &TempRepo, stream: String) {
 #[tokio::test]
 async fn a_repository_with_many_long_file_names_takes_a_stash() {
     let repository = TempRepo::with_commit().await;
-    let name = "n".repeat(230);
-    let files: String = (0..20_000)
+    // Not longer: Git for Windows opens no path beyond 260 characters.
+    let name = "n".repeat(165);
+    let files: String = (0..30_000)
         .map(|index| format!("M 100644 inline {name}{index}\ndata 0\n"))
         .collect();
     let base = repository.head().await;
@@ -643,25 +644,31 @@ async fn aborting_restores_exactly_the_recorded_paths() {
 
 #[tokio::test]
 async fn aborting_treats_recorded_paths_literally() {
+    // Windows has no file with the second name.
+    let names = &["[ab].txt", ":(top)odd"][..if cfg!(windows) { 1 } else { 2 }];
     let repository = TempRepo::init().await;
-    repository.write("*.txt", "star\n");
+    for name in names {
+        repository.write(name, "base\n");
+    }
     repository.write("a.txt", "a\n");
-    repository.write(":(top)odd", "magic\n");
-    repository
-        .git(&["--literal-pathspecs", "add", "--", "*.txt", "a.txt", ":(top)odd"])
-        .await;
+    let add = [&["--literal-pathspecs", "add", "--", "a.txt"], names].concat();
+    repository.git(&add).await;
     repository.git(&["commit", "--quiet", "-m", "base"]).await;
-    repository.write("*.txt", "star changed\n");
-    repository.write(":(top)odd", "magic changed\n");
+    for name in names {
+        repository.write(name, "changed\n");
+    }
     let source = stash_everything(&repository).await;
     begin(&repository, &source, None).await.unwrap();
-    assert_eq!(journal(&repository).await.paths, ["*.txt", ":(top)odd"]);
+    let mut recorded = journal(&repository).await.paths;
+    recorded.sort_by_key(|path| path.starts_with(':'));
+    assert_eq!(recorded, names);
     repository.git(&["stash", "apply", "--index", &source]).await;
-    // `a.txt` is not part of the stash although the recorded name `*.txt` would match it.
+    // `a.txt` is not part of the stash although the recorded name `[ab].txt` would match it.
     repository.write("a.txt", "mine\n");
     abort(&repository).await.unwrap();
-    assert_eq!(repository.read("*.txt"), "star\n");
-    assert_eq!(repository.read(":(top)odd"), "magic\n");
+    for name in names {
+        assert_eq!(repository.read(name), "base\n", "{name}");
+    }
     assert_eq!(repository.read("a.txt"), "mine\n");
 }
 
