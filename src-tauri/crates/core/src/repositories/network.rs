@@ -472,6 +472,21 @@ pub fn plan_network_operation(
     }
 }
 
+/// Refuses `name` as a branch with `message` when Git does not accept it.
+pub(crate) async fn check_branch_name(
+    runner: &dyn GitRun,
+    options: RunOptions,
+    name: &str,
+    message: &str,
+) -> Result<()> {
+    let args = git_args!["check-ref-format", format!("{LOCAL_BRANCH_PREFIX}{name}")];
+    match runner.run(&args, options).await {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_git_command() => Err(Error::invalid_request(message)),
+        Err(error) => Err(error),
+    }
+}
+
 /// The commit a remote-tracking branch points at, or `None` when it does not exist. It is the last
 /// state of the branch on the remote that anybody could see here.
 pub(crate) async fn last_fetched_commit(runner: &dyn GitRun, cwd: &Path, full_name: &str) -> Result<Option<String>> {

@@ -20,10 +20,11 @@ use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
 use crate::repositories::network::{
-    last_fetched_commit, plan_network_operation, run_network_operation, run_pull, NetworkFastForwardRequest,
-    NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce, RepositoryNetworkRequest,
-    RepositoryNetworkRequestEnvelope,
+    check_branch_name, last_fetched_commit, plan_network_operation, run_network_operation, run_pull,
+    NetworkFastForwardRequest, NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce,
+    RepositoryNetworkRequest, RepositoryNetworkRequestEnvelope,
 };
+use crate::repositories::push_preview::INVALID_DESTINATION;
 use crate::repositories::recovery::{
     read_recovery, with_local_changes, ChangesKeptInRecovery, CheckoutRecovery, LocalChangesInput, RecoveryContext,
     RepositoryLocalChangesPolicy,
@@ -217,10 +218,13 @@ impl Job {
         match &request {
             RepositoryNetworkRequest::Push(action) => self.prepare_push(&current, action, &handle).await?,
             RepositoryNetworkRequest::DeleteRemoteBranch(action) => {
-                let name = format!("{LOCAL_BRANCH_PREFIX}{}", action.remote_branch);
-                runner
-                    .run(&git_args!["check-ref-format", name], RunOptions::new(&cwd))
-                    .await?;
+                check_branch_name(
+                    runner.as_ref(),
+                    RunOptions::new(&cwd),
+                    &action.remote_branch,
+                    &format!("Git does not accept '{}' as a branch name.", action.remote_branch),
+                )
+                .await?;
                 // The user saw the branch where the last fetch found it. Commits that somebody else
                 // pushed since then are nowhere here, so the deletion holds for that commit only.
                 let tracked = format!("refs/remotes/{}/{}", action.remote, action.remote_branch);
@@ -293,19 +297,13 @@ impl Job {
             {
                 return Err(Error::invalid_request("The selected local branch no longer exists."));
             }
-            let name = format!("{LOCAL_BRANCH_PREFIX}{}", target.remote_branch);
-            match runner
-                .run(&git_args!["check-ref-format", name], RunOptions::new(cwd))
-                .await
-            {
-                Ok(_) => {}
-                Err(error) if error.is_git_command() => {
-                    return Err(Error::invalid_request(
-                        "Enter a valid destination branch name before pushing.",
-                    ));
-                }
-                Err(error) => return Err(error),
-            }
+            check_branch_name(
+                runner.as_ref(),
+                RunOptions::new(cwd),
+                &target.remote_branch,
+                INVALID_DESTINATION,
+            )
+            .await?;
         }
         let destinations: HashSet<&str> = action
             .targets
@@ -380,10 +378,13 @@ impl Job {
             ));
         }
         if let Some(branch) = action.branch.as_deref().filter(|branch| !branch.is_empty()) {
-            let name = format!("{LOCAL_BRANCH_PREFIX}{branch}");
-            runner
-                .run(&git_args!["check-ref-format", name], RunOptions::new(cwd))
-                .await?;
+            check_branch_name(
+                runner.as_ref(),
+                RunOptions::new(cwd),
+                branch,
+                &format!("Git does not accept '{branch}' as a branch name."),
+            )
+            .await?;
         }
         // A remote the request names was checked with the others; this is the upstream's.
         let named = action.remote.as_deref().is_some_and(|remote| !remote.is_empty());

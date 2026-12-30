@@ -321,15 +321,24 @@ async fn refuses_selections_it_cannot_review() {
     assert_eq!(twice.to_string(), "Choose each destination branch once.");
     let not_a_branch = review_of(vec![target("refs/tags/v1", "main")]).await.unwrap_err();
     assert_eq!(not_a_branch.to_string(), "Choose each destination branch once.");
-    // Git's own answer to a name it does not accept, or to a branch that is gone, is not dressed up.
-    assert!(review_of(vec![target("refs/heads/main", "bad..name")])
-        .await
-        .unwrap_err()
-        .is_git_command());
-    assert!(review_of(vec![target("refs/heads/missing", "main")])
-        .await
-        .unwrap_err()
-        .is_git_command());
+    for (refused, expected) in [
+        (
+            target("refs/heads/main", "bad..name"),
+            "Enter a valid destination branch name before pushing.",
+        ),
+        (
+            target("refs/heads/missing", "main"),
+            "The selected local branch no longer exists.",
+        ),
+        (
+            target("refs/heads/main~0", "main"),
+            "The selected local branch no longer exists.",
+        ),
+    ] {
+        let error = review_of(vec![refused]).await.unwrap_err();
+        assert_eq!(code(&error), Some(ErrorCode::InvalidRequest));
+        assert_eq!(error.to_string(), expected);
+    }
 
     // The selection itself is reviewed: another destination or remote needs its own review.
     let preview = review(&store, &f).await;

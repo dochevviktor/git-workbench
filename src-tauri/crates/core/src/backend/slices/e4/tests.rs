@@ -825,6 +825,36 @@ async fn deletes_a_remote_branch_only_at_the_commit_the_last_fetch_brought() {
 }
 
 #[tokio::test]
+async fn says_that_a_branch_name_is_not_one_git_accepts() {
+    let site = Site::published().await;
+    let head = site.git(&["rev-parse", "HEAD"]).await;
+    let mut push = push_main(false);
+    push["targets"][0]["remoteBranch"] = json!("bad..name");
+    for (request, expected) in [
+        (
+            json!({ "kind": "delete-remote-branch", "remote": "origin", "remoteBranch": "bad..name" }),
+            "Git does not accept 'bad..name' as a branch name.",
+        ),
+        (
+            json!({
+                "kind": "pull",
+                "remote": "origin",
+                "branch": "bad..name",
+                "into": "refs/heads/main",
+                "expectedHead": head,
+                "prune": false,
+            }),
+            "Git does not accept 'bad..name' as a branch name.",
+        ),
+        (push, "Enter a valid destination branch name before pushing."),
+    ] {
+        let refused = site.network(request).await;
+        assert_eq!(refused.status, OperationStatus::Failed, "{refused:?}");
+        assert_eq!(refused.message, expected);
+    }
+}
+
+#[tokio::test]
 async fn forgets_a_push_review_when_its_tab_closes() {
     let site = Site::published().await;
     let preview: RepositoryPushPreview = site

@@ -14,7 +14,7 @@ use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::network::{NetworkPushRequest, RepositoryPushTarget};
+use super::network::{check_branch_name, NetworkPushRequest, RepositoryPushTarget};
 use crate::clock::{system_clock, Clock};
 use crate::git::{GitRun, RunOptions};
 use crate::ipc::validate::{
@@ -33,6 +33,9 @@ const PREVIEW_LIMIT: usize = 64;
 const TAG_LIMIT: usize = 1_000;
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
+
+pub(crate) const MISSING_BRANCH: &str = "The selected local branch no longer exists.";
+pub(crate) const INVALID_DESTINATION: &str = "Enter a valid destination branch name before pushing.";
 
 /// `repositoryPushPreviewRequestSchema`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,24 +170,26 @@ impl PushPreviewStore {
                 return Err(Error::invalid_request("Choose each destination branch once."));
             }
             destinations.push(&target.remote_branch);
-            runner
-                .run(&git_args!["check-ref-format", &target.full_name], options())
-                .await?;
-            runner
+            let branch = &target.full_name[LOCAL_BRANCH_PREFIX.len()..];
+            check_branch_name(runner, options(), branch, MISSING_BRANCH).await?;
+            check_branch_name(runner, options(), &target.remote_branch, INVALID_DESTINATION).await?;
+            let local_id = runner
                 .run(
                     &git_args![
-                        "check-ref-format",
-                        format!("{LOCAL_BRANCH_PREFIX}{}", target.remote_branch)
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        "--end-of-options",
+                        &target.full_name
                     ],
                     options(),
                 )
-                .await?;
-            let local_id = runner
-                .run(
-                    &git_args!["rev-parse", "--verify", "--end-of-options", &target.full_name],
-                    options(),
-                )
-                .await?
+                .await
+                .map_err(|error| match error.git_command() {
+                    // What `--quiet` answers for a name that is not there.
+                    Some(command) if command.exit_code == Some(1) => Error::invalid_request(MISSING_BRANCH),
+                    _ => error,
+                })?
                 .text();
             let local_id = trimmed(&local_id).to_owned();
             let tracking = format!("refs/remotes/{}/{}", request.remote, target.remote_branch);
