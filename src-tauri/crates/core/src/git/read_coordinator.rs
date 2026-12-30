@@ -58,7 +58,7 @@ fn is_read(args: &[String]) -> bool {
                 .iter()
                 .all(|argument| argument == "--quiet" || argument == "--short"))
         || (at(0) == Some("remote") && (args.len() == 1 || at(1) == Some("get-url")))
-        || (at(0) == Some("worktree") && at(1) == Some("list"))
+        || (matches!(at(0), Some("worktree" | "stash")) && at(1) == Some("list"))
         || (at(0) == Some("config")
             && args
                 .iter()
@@ -807,6 +807,7 @@ mod tests {
             git_args!["remote"],
             git_args!["remote", "get-url", "origin"],
             git_args!["worktree", "list", "--porcelain"],
+            git_args!["stash", "list", "-z", "--format=%H"],
             git_args!["config", "--get", "user.name"],
             git_args!["config", "--local", "--get-regexp", "^remote\\."],
             git_args!["config", "--get-all", "remote.origin.fetch"],
@@ -826,7 +827,8 @@ mod tests {
             git_args!["worktree", "add", "path"],
             git_args!["config", "user.name", "Name"],
             git_args!["config", "--list"],
-            git_args!["stash", "list"],
+            git_args!["stash"],
+            git_args!["stash", "drop", "stash@{0}"],
             git_args!["fetch", "origin"],
         ] {
             assert!(!is_read(&write), "{write:?}");
