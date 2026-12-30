@@ -3,46 +3,11 @@
 What is known to be wrong, different or unverified after the move from Electron to Tauri, compiled from the work packages' reports.
 "Seen" means observed in the running original or the port, "by reading" means not reproduced; "e2" and the like name the work package whose report the item comes from (table at the end).
 
-## Known defects kept from the original
+## Open defects
 
-Items without "seen" or "by reading" are those where the report does not say. A few lines are limits that remain in the port itself, not faults taken over from the original.
-
-### Hosting accounts and pull requests
-
-- A browser that does not open for a pull request shows only the generic internal error (e7, by reading).
-- A failure to read the remote's URL for a pull request shows only the generic internal error (e7, by reading).
-- A pull request for a branch beyond the branch list's limit is refused as if the branch did not exist (e7, by reading).
-- A token renewal that takes longer than five seconds at quit is stopped, and the account needs a new authorization (b7).
-- Replacing a credential during a notification check can pause the account's checks until a manual refresh (b7, by reading).
-- After 20 remembered credentials, an invalid request for a later page makes another browsing session start over (a7, seen).
-- A Bitbucket workspace named `.` or `..` is accepted and changes the request's path; no token leaks (a7, by reading).
-
-### AI
-
-- Configuring or disabling AI is not announced, so other windows show the old state (e6, by reading).
-- An AI preview or send is refused while any operation runs in the repository, although neither changes it (e6, by reading).
-- If an AI preview or send is the window's first request, the answer can be "The owning window has closed." (e6, by reading).
-- After a setup is cancelled while its file dialog is open, new AI setups in every window are refused until the dialog is answered (b8).
-- An Ollama catalogue with more than 1,000 models is refused as a whole (a8, by reading).
-
-### Custom commands and external tools
-
-- A text conflict that is not UTF-8 is refused for a merge tool as "binary or submodule" (d6, seen); so is one over the size limit (by reading).
-- A tool name without `/` in a hand-edited settings file is checked in the working directory but started through `PATH` (d6, seen).
-- The folders for each side of a comparison are created with the default mode; only the 0700 parent protects them (d6).
-- A terminal tool cannot be asked for Git credentials, and `XAUTHORITY` is not passed on to tools (d6, by reading).
-- The repository name and text the user typed can begin with `-` and reach a custom command's program as an option (b9).
-- Inside a Bash custom command, programs are found through `PATH` as it is, relative entries included (b9).
-- Stopping a command could in theory signal another process that has since received the same process or group number (b9, by reading).
-- A command that is not waited for stays in the application's session, so systemd may end it with the application's unit (b9).
-
-### Git LFS
-
-- The message asks for Git LFS 3.8 or newer although 3.7.1 works (b2, b10 and e6, seen).
-- Any LFS initialization failure whose output contains "not found" is reported as "Git LFS is not installed." (e6, by reading).
-- Saving LFS content to a file blocks all other changes to the repository for the whole download (e6, by reading).
-- The LFS save dialog opens before the repository is checked, so the user can choose a file and then be refused (e6, by reading).
-- A link inside the working tree, or a folder, in place of an LFS file is shown as "missing" (b2).
+None is open. All 204 defects that came over from the original backend were examined again by 2026-12-30: they are
+corrected, were gone already, or are under "Known limits that stay" with the reason. A defect that is found from
+here on is added below this line.
 
 ## Fixed after the port
 
@@ -279,6 +244,47 @@ Defects taken over from the original and corrected since, with the commit that e
 - The reason of a failed network operation is not taken from the name of a file in Git's output (3b2ef8e).
 - The checked-out branch can be pulled and fast-forwarded however many branches there are (e969205).
 - The URL of a nested submodule that would run a program does not stay in the configuration (304358a).
+- Up to 10,000 selected files can be stashed or saved as a patch, and a patch of as many files can be applied (5a10672).
+- "Save as Patch" of a renamed file also removes the old file (e0ede7e).
+- The blame of a file with more than 2,000 lines opens without a wait (bc48c8a).
+- Damaged settings of the automatic fetch are listed in Workspace Recovery (2d7f5a2).
+- Closing the selected tab saves the tab and the new selection together, or neither (56d78aa).
+
+### Custom commands and external tools
+
+- A text conflict that is not UTF-8, or is up to 64 MiB large, can be given to a merge tool, which then merges in the working file as with `git mergetool`. A binary file, a link and a submodule are refused, each with its own reason (ed308aa).
+- A tool named without a folder in a hand-edited settings file is looked up on the search path both in the check and at the start; a relative path is refused with what to do (623612a).
+- The folders for the sides of a comparison are readable by the user only (771f515).
+- Git may ask for credentials in a terminal opened from the window, and every program that gets `DISPLAY` gets `XAUTHORITY` too (cda6fdf).
+- A custom command that uses the name of the repository's folder is refused when that name begins with a dash and would be read as an option. What the user typed is passed on as typed (d744e72).
+- A custom command and what it starts see only the absolute folders of the search path, so never a program the repository brought along (136cb9b).
+- A process group is signalled only while its leader has not been collected, so its number cannot belong to anybody else (71ea3cd).
+
+### Git LFS
+
+- An old Git LFS is named with the version that is needed, 3.2 or newer (e37b66e).
+- When Git LFS cannot be initialized, only Git's own answer that there is no `lfs` command is taken for a missing Git LFS; every other failure is shown (84f5181).
+- Other operations of the repository run while the content of an LFS file is downloaded and saved (a9c5c1e).
+- An LFS file that cannot be saved is refused before the save dialog opens (265da20).
+- A link or a folder in the place of an LFS file is no longer called missing (bff45ab).
+
+### AI
+
+- Every window hears of a change of the AI settings; an open dialog follows, except for what is being typed (6e45aa5).
+- An AI preview is written and sent also while an operation runs in the repository (4af7f66).
+- An AI or command preview can be the first request of a window: its saved tabs are restored first (d117f92).
+- A cancelled AI setup ends at once, so another can begin; a late answer of its file dialog is ignored (d565a07).
+- Of a larger number of local models the first 1,000 are listed, and the dialog says how many more there are (7736b40).
+
+### Hosting accounts and pull requests
+
+- When the browser does not open for a pull request, the message says so (d1a7319).
+- When the address of a remote cannot be read for a pull request, the message says so, and why (c611b33).
+- A pull request can be opened for any branch, however many there are (46c4bf5).
+- After the last window is closed, a token renewal that has asked GitHub gets up to 15 seconds to end, so its answer is not lost (5f9a10c).
+- A check of the notifications always uses the present credential of the account (9d29bc5).
+- An invalid request for a page of repositories does not make another list start over (41a94f0).
+- A Bitbucket workspace named `.` or `..` is refused (0484bd4).
 
 ## Defects of the original that the port no longer has
 
@@ -672,6 +678,8 @@ Points of the original list that were examined and left as they are, with the re
 - Continuing or aborting a stopped operation can replace an ignored file that was created during the stop, and a checkout with `submodule.recurse` one inside a submodule. **Stays:** both happen inside one Git command.
 - When a rebase is stopped while writing a file that the original branch also has, the abort refuses because of that file. **Stays:** the message shows Git's output with the name; after moving the file the abort works.
 - Pull is not offered on a branch without commits, such as after cloning an empty repository. **Stays:** fetching and checking out the remote branch does the same.
+- A command that is not waited for stays in the application's session, so systemd may end it with the application's unit (b9). **Stays:** the command outlives the application when that ends normally. Only systemd's own clean-up of the unit ends it, and a session of its own does not prevent that (tried); leaving the unit would need `systemd-run`.
+- Quitting from the menu while GitHub renews a token waits five seconds, not fifteen; when GitHub takes longer, the account needs a new authorization. **Stays:** the windows close only after the shutdown and would seem to hang.
 
 ## Packages
 

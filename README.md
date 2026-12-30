@@ -84,7 +84,7 @@ sole source of the application release version.
 
 The application was an Electron one until December 2026. See the
 [migration record](docs/reviews/tauri-migration.md) for what is left of the move, and the
-[list of known defects](docs/reviews/tauri-migration-defects.md).
+[record of defects, limits and differences](docs/reviews/tauri-migration-defects.md).
 
 End-to-end tests run on a private headless desktop and never open a window on yours. Run
 `npm run test:capabilities` to inspect available test tools.

@@ -111,8 +111,9 @@ took a median of 16 ms, so splitting it would not be noticed at start-up.
 [The defect list](tauri-migration-defects.md) started with 204 defects taken over from the original
 backend (18 of them could lose or overwrite a user's work), 136 the port no longer has, 100 deliberate
 differences, 88 items that were not ported, tested or verified, and 34 requests for later. What was
-corrected since is in its section "Fixed after the port", with the commit of each. The later packages
-ported the original as it was and only listed what they found.
+corrected since is in its section "Fixed after the port", with the commit of each; what stays is under
+"Known limits that stay", with the reason. No defect is open. The later packages ported the original as it
+was and only listed what they found.
 
 ## Remaining work
 
@@ -178,10 +179,10 @@ Ordered by what blocks a release first.
       decides whether a merge result is used.
 - [x] A stash is dropped, popped and renamed by its commit, not by its position in a list read earlier.
 - [x] The requests for later in that list. All are done or decided against; the list says why.
-- [ ] The defects that are still in the list. None is marked as data loss, but three narrow cases can still
-      cost an edit: one saved while Git already deletes a worktree, a file written into a submodule in the
-      moment before its checkout, and an octopus merge inside `rebase --rebase-merges` with files marked
-      assume-unchanged.
+- [x] The other 155 defects that were still in the list. Each was checked again and corrected, with a commit
+      of its own; a few stay as limits, with the reason. Two narrow cases can still cost an edit, both inside
+      one Git command: one saved while Git already deletes a worktree, and a file written into a submodule in
+      the moment before its checkout.
 
 ### Packaging and release
 
