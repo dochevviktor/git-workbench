@@ -820,6 +820,14 @@ async fn program_on_search_path(name: &str, search_path: Option<&OsStr>) -> Opti
     None
 }
 
+/// Whether [`run_interactive_program`] finds a program under this bare name.
+pub(crate) async fn is_on_search_path(name: &str) -> bool {
+    let mut environment = selected_environment(&["PATH"]);
+    keep_absolute_search_path(&mut environment);
+    let search_path = environment.first().map(|(_, value)| value.as_os_str());
+    program_on_search_path(name, search_path).await.is_some()
+}
+
 /// Starts a program on its own and does not follow it.
 ///
 /// The program leads its own process group, reads no input and has its output discarded. Nothing

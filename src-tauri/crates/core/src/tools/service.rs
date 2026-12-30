@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::commands::service::{run_interactive_program, shown_status, InteractiveEnd, InteractiveRun};
+use crate::commands::service::{
+    is_on_search_path, run_interactive_program, shown_status, InteractiveEnd, InteractiveRun,
+};
 use crate::dto::{FailureReason, OperationResult, RepositorySummary};
 use crate::error::{Error, GitError, Result};
 use crate::git::{GitRun, RunOptions, SharedRunner};
@@ -61,6 +63,10 @@ const MOMENT: Duration = Duration::from_secs(5);
 
 const OUTPUT_CUT: &str = " Only the first 64 KiB of its output are kept.";
 const PROGRAM_MISSING: &str = "There is no file at the configured tool's path. Update External Tools settings.";
+const PROGRAM_NOT_FOUND: &str =
+    "The configured tool was not found on the search path. Select the program itself in External Tools settings.";
+const PROGRAM_PATH_RELATIVE: &str =
+    "The path of the configured tool is not absolute. Select the program itself in External Tools settings.";
 const PROGRAM_IS_FOLDER: &str =
     "The configured tool is a folder. Select the program itself in External Tools settings.";
 const PROGRAM_NOT_EXECUTABLE: &str =
@@ -900,8 +906,17 @@ async fn stopped_merge(conflict: &GivenConflict, run: InteractiveRun) -> Result<
 }
 
 /// Why `executable` cannot be started, as far as its file tells, in words the user can act on.
+///
+/// The settings only accept an absolute path, but their file can be edited by hand. A bare name is
+/// looked up like the start does it, and any other relative path would lead into the repository.
 async fn program_problem(executable: &str) -> Option<&'static str> {
     let path = PathBuf::from(executable);
+    if !path.is_absolute() {
+        if path.file_name() != Some(path.as_os_str()) {
+            return Some(PROGRAM_PATH_RELATIVE);
+        }
+        return (!is_on_search_path(executable).await).then_some(PROGRAM_NOT_FOUND);
+    }
     let looked = tokio::task::spawn_blocking(move || match std::fs::metadata(&path) {
         Ok(details) if details.is_dir() => Some(PROGRAM_IS_FOLDER),
         Ok(details) if !details.is_file() || !may_execute(&path) => Some(PROGRAM_NOT_EXECUTABLE),

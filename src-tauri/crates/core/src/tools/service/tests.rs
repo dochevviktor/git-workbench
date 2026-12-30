@@ -983,6 +983,42 @@ async fn refuses_a_tool_whose_settings_changed_and_validates_the_ipc_surface() {
     }
 }
 
+/// The settings only save an absolute path; whoever edits their file by hand can write anything. The
+/// check and the start look a name up in the same places, and neither is the repository.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tool_without_an_absolute_path_is_looked_up_like_it_is_started() {
+    let f = Fixture::new("file.txt").await;
+    let saved = f.save(tool(ExternalToolKind::Terminal, "printf ran", &[])).await;
+    let document = f
+        .repository
+        .root
+        .path()
+        .join("profile")
+        .join("recent.json.external-tools");
+    let written = std::fs::read_to_string(&document).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", f.repository.path.join("gw-planted")).unwrap();
+    for (executable, message) in [
+        ("sh", "Command completed."),
+        (
+            "gw-planted",
+            "The configured tool was not found on the search path. Select the program itself in External Tools \
+             settings.",
+        ),
+        (
+            "./gw-planted",
+            "The path of the configured tool is not absolute. Select the program itself in External Tools settings.",
+        ),
+    ] {
+        let edited = written.replace("\"/bin/sh\"", &format!("\"{executable}\""));
+        assert_ne!(edited, written);
+        std::fs::write(&document, edited).unwrap();
+        let run = f.start(saved.clone(), ExternalTarget::Repository {}).finish().await;
+        assert_eq!(run.record.message, message, "{executable}");
+        assert_eq!(run.record.output.contains("ran"), executable == "sh", "{executable}");
+    }
+}
+
 /// In a terminal the person types Git commands, so Git may ask there. A diff or merge tool has nobody
 /// who could answer.
 #[cfg(unix)]
