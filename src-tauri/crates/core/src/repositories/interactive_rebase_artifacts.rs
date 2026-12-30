@@ -29,6 +29,7 @@ pub const INTERACTIVE_REBASE_ARTIFACT_ROOT: &str = "git-workbench-interactive-re
 pub const REBASE_PLAN_FILE: &str = "plan.json";
 
 const BACKUP_FILE: &str = "backup.json";
+const UNFINISHED_BACKUP_FILE: &str = "backup.json.tmp";
 const BACKUP_FILE_LIMIT: u64 = 65_536;
 const BACKUP_LIMIT: usize = 100;
 
@@ -226,7 +227,7 @@ pub async fn create_interactive_rebase_artifacts_with(
         backup_branch: backup.backup_branch.as_deref(),
         created_at: &backup.created_at,
     })?;
-    let unfinished = directory.join(format!("{BACKUP_FILE}.tmp"));
+    let unfinished = directory.join(UNFINISHED_BACKUP_FILE);
     write_private_file(&unfinished, &document).await?;
     tokio::fs::rename(&unfinished, directory.join(BACKUP_FILE)).await?;
     for (path, message) in message_paths.iter().zip(messages) {
@@ -255,16 +256,9 @@ pub async fn write_rebase_plan(artifacts: &InteractiveRebaseArtifacts, plan: &Se
     Ok(write_private_file(&artifacts.plan_file, plan.to_json()?.as_bytes()).await?)
 }
 
-/// The rebase backups recorded in `git_dir`, newest first. A Git directory without any is an
-/// empty list.
-///
-/// Only directories named by a lowercase UUID are considered, and one without `backup.json` is
-/// skipped: it predates the record and keeps its backup reference. Anything else that is not as
-/// the application wrote it is an internal error for the whole list, as are more than 100
-/// backups, so that a caller never acts on a partial view.
-pub async fn read_rebase_backups(git_dir: &Path) -> Result<Vec<RepositoryRebaseBackup>> {
-    let root = git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT);
-    let details = match tokio::fs::symlink_metadata(&root).await {
+/// The names of the directories in `root` that belong to an interactive rebase.
+async fn artifact_ids(root: &Path) -> Result<Vec<String>> {
+    let details = match tokio::fs::symlink_metadata(root).await {
         Ok(details) => details,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
@@ -273,57 +267,52 @@ pub async fn read_rebase_backups(git_dir: &Path) -> Result<Vec<RepositoryRebaseB
         return Err(Error::internal("Invalid rebase recovery directory."));
     }
     let mut ids = Vec::new();
-    match tokio::fs::read_dir(&root).await {
-        Ok(mut entries) => {
-            while let Some(entry) = entries.next_entry().await? {
-                if let Some(name) = entry.file_name().to_str().filter(|name| is_artifact_id(name)) {
-                    ids.push(name.to_owned());
-                }
+    let mut entries = tokio::fs::read_dir(root).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        if let Some(name) = entry.file_name().to_str().filter(|name| is_artifact_id(name)) {
+            // A link is not followed.
+            if entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
+                ids.push(name.to_owned());
             }
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
     }
     // The order a directory lists its entries in is not defined; the result must not depend on it.
     ids.sort();
-    let mut backups = Vec::new();
-    for id in ids {
-        if !tokio::fs::symlink_metadata(root.join(&id)).await?.is_dir() {
-            continue;
-        }
-        let path = root.join(&id).join(BACKUP_FILE);
-        let Ok(details) = tokio::fs::symlink_metadata(&path).await else {
-            // Pre-P07 artifacts retain their recovery ref.
-            continue;
-        };
-        if !details.is_file() || details.len() > BACKUP_FILE_LIMIT {
-            return Err(Error::internal("Invalid rebase recovery metadata."));
-        }
-        let text = String::from_utf8_lossy(&tokio::fs::read(&path).await?).into_owned();
-        let value: serde_json::Value =
-            serde_json::from_str(&text).map_err(|_| Error::internal("Invalid rebase recovery metadata."))?;
-        let serde_json::Value::Object(mut fields) = value else {
-            return Err(Error::internal("Unsupported rebase recovery metadata."));
-        };
-        let version = fields.remove("version");
-        if version.as_ref().and_then(serde_json::Value::as_f64) != Some(1.0) {
-            return Err(Error::internal("Unsupported rebase recovery metadata."));
-        }
-        let backup = serde_json::from_value::<RepositoryRebaseBackup>(serde_json::Value::Object(fields))
-            .ok()
-            .filter(RepositoryRebaseBackup::is_valid)
-            .ok_or_else(|| Error::internal("Invalid rebase recovery metadata."))?;
-        if backup.id != id {
-            return Err(Error::internal("Invalid rebase recovery identity."));
-        }
-        backups.push(backup);
+    Ok(ids)
+}
+
+/// The record in the directory of the rebase `id`. `None` when there is none, or it is not as the
+/// application wrote it.
+async fn read_backup(root: &Path, id: &str) -> Option<RepositoryRebaseBackup> {
+    let path = root.join(id).join(BACKUP_FILE);
+    let details = tokio::fs::symlink_metadata(&path).await.ok()?;
+    if !details.is_file() || details.len() > BACKUP_FILE_LIMIT {
+        return None;
     }
-    if backups.len() > BACKUP_LIMIT {
-        return Err(Error::internal(
-            "Too many rebase backups. Review Recovery before continuing.",
-        ));
+    let text = String::from_utf8_lossy(&tokio::fs::read(&path).await.ok()?).into_owned();
+    let mut fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).ok()?;
+    if fields.remove("version")?.as_f64() != Some(1.0) {
+        return None;
+    }
+    serde_json::from_value::<RepositoryRebaseBackup>(serde_json::Value::Object(fields))
+        .ok()
+        .filter(|backup| backup.is_valid() && backup.id == id)
+}
+
+/// The rebase backups recorded in `git_dir`, newest first, at most 100. A Git directory without any
+/// is an empty list.
+///
+/// Only directories named by a lowercase UUID are considered. One whose `backup.json` is missing or
+/// not as the application wrote it is skipped, so that it does not stand in the way of the others;
+/// its backup reference stays.
+pub async fn read_rebase_backups(git_dir: &Path) -> Result<Vec<RepositoryRebaseBackup>> {
+    let root = git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT);
+    let mut backups = Vec::new();
+    for id in artifact_ids(&root).await? {
+        backups.extend(read_backup(&root, &id).await);
     }
     backups.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    backups.truncate(BACKUP_LIMIT);
     Ok(backups)
 }
 
@@ -335,43 +324,57 @@ fn is_message_file(name: &str) -> bool {
 
 /// Completion/Abort removes executable artifacts, but retains original history until confirmation.
 ///
-/// Removes the plan and the message files of every recorded rebase. The backup records and their
-/// references stay.
+/// Removes the plan and the message files of every rebase, and the directory of one that has nothing
+/// else. The backup records and their references stay. What cannot be removed does not keep the rest;
+/// the first failure is returned.
 pub async fn cleanup_interactive_rebase_artifacts(git_dir: &Path) -> Result<()> {
-    for backup in read_rebase_backups(git_dir).await? {
-        let directory = git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT).join(&backup.id);
-        let mut entries = tokio::fs::read_dir(&directory).await?;
-        let mut removable = Vec::new();
-        while let Some(entry) = entries.next_entry().await? {
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .is_some_and(|name| name == REBASE_PLAN_FILE || is_message_file(name))
-            {
-                removable.push(entry.path());
-            }
+    let root = git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT);
+    let mut result = Ok(());
+    for id in artifact_ids(&root).await? {
+        result = result.and(clean_up(&root.join(id)).await);
+    }
+    result
+}
+
+async fn clean_up(directory: &Path) -> Result<()> {
+    let mut entries = tokio::fs::read_dir(directory).await?;
+    let (mut removable, mut is_used) = (Vec::new(), false);
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name == REBASE_PLAN_FILE || name == UNFINISHED_BACKUP_FILE || is_message_file(name))
+        {
+            removable.push(entry.path());
+        } else {
+            is_used = true;
         }
-        for path in removable {
-            remove_if_present(&path).await?;
-        }
+    }
+    for path in removable {
+        remove_if_present(&path).await?;
+    }
+    if !is_used {
+        // Only an empty directory is removed.
+        tokio::fs::remove_dir(directory).await?;
     }
     Ok(())
 }
 
 /// Gives up a rebase backup: deletes its reference, provided it still points at the recorded
 /// commit, and then its directory. A reference that is already gone counts as deleted. An `id`
-/// without a recorded backup is an internal error, and when Git refuses to delete the reference
-/// the directory is kept.
+/// without a recorded backup is refused, and when Git refuses to delete the reference the directory
+/// is kept.
 ///
 /// The reference goes first: a dismissal that stops in between leaves a record that is still
 /// listed, and dismissing it again finishes the job. The other order would leave a reference that
 /// nothing lists and that keeps the old history alive for good.
 pub async fn dismiss_rebase_backup(runner: &dyn GitRun, cwd: &Path, git_dir: &Path, id: &str) -> Result<()> {
-    let backup = read_rebase_backups(git_dir)
-        .await?
-        .into_iter()
-        .find(|backup| backup.id == id)
-        .ok_or_else(|| Error::internal("That rebase backup no longer exists."))?;
+    let root = git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT);
+    let backup = match artifact_ids(&root).await?.iter().any(|known| known == id) {
+        true => read_backup(&root, id).await,
+        false => None,
+    }
+    .ok_or_else(|| Error::operation_failed("That rebase backup no longer exists."))?;
     let options = || RunOptions::new(cwd).timeout_ms(15_000).max_output_bytes(65_536);
     let reference = rebase_backup_ref(id);
     // Lists nothing, successfully, when the reference is absent. Any failure to look is an error.
@@ -388,7 +391,7 @@ pub async fn dismiss_rebase_backup(runner: &dyn GitRun, cwd: &Path, git_dir: &Pa
             .await?;
     }
     // Only this validated, application-owned directory is removed; optional visible branches remain.
-    tokio::fs::remove_dir_all(git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT).join(id)).await?;
+    tokio::fs::remove_dir_all(root.join(id)).await?;
     Ok(())
 }
 

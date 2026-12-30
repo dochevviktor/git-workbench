@@ -361,79 +361,39 @@ async fn lists_backups_newest_first_and_skips_what_is_not_a_backup() {
 }
 
 #[tokio::test]
-async fn refuses_the_whole_list_when_one_record_cannot_be_trusted() {
+async fn a_record_that_cannot_be_trusted_does_not_keep_the_others() {
     let valid = document(FIRST, "2026-01-31T12:00:00.000Z");
     let altered = |change: &dyn Fn(&mut Value)| {
         let mut value = valid.clone();
         change(&mut value);
         value.to_string()
     };
-    let cases: Vec<(String, &str)> = vec![
-        (String::new(), "Invalid rebase recovery metadata."),
-        ("{".to_owned(), "Invalid rebase recovery metadata."),
-        ("null".to_owned(), "Unsupported rebase recovery metadata."),
-        ("[]".to_owned(), "Unsupported rebase recovery metadata."),
-        ("1".to_owned(), "Unsupported rebase recovery metadata."),
-        (
-            altered(&|value| value["version"] = json!(2)),
-            "Unsupported rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["version"] = json!("1")),
-            "Unsupported rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| {
-                value.as_object_mut().unwrap().remove("version");
-            }),
-            "Unsupported rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["extra"] = json!(1)),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| {
-                value.as_object_mut().unwrap().remove("backupBranch");
-            }),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["backupBranch"] = json!("")),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["commitId"] = json!("A".repeat(40))),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["branchName"] = json!(7)),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["createdAt"] = json!("2026-02-30T12:00:00.000Z")),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["id"] = json!("not-a-uuid")),
-            "Invalid rebase recovery metadata.",
-        ),
-        (
-            altered(&|value| value["id"] = json!(SECOND)),
-            "Invalid rebase recovery identity.",
-        ),
-        (
-            altered(&|value| value["id"] = json!(FIRST.to_uppercase())),
-            "Invalid rebase recovery identity.",
-        ),
-        (
-            format!("{}{}", valid, " ".repeat(65_536)),
-            "Invalid rebase recovery metadata.",
-        ),
+    let cases: Vec<String> = vec![
+        String::new(),
+        "{".to_owned(),
+        "null".to_owned(),
+        "[]".to_owned(),
+        "1".to_owned(),
+        altered(&|value| value["version"] = json!(2)),
+        altered(&|value| value["version"] = json!("1")),
+        altered(&|value| {
+            value.as_object_mut().unwrap().remove("version");
+        }),
+        altered(&|value| value["extra"] = json!(1)),
+        altered(&|value| {
+            value.as_object_mut().unwrap().remove("backupBranch");
+        }),
+        altered(&|value| value["backupBranch"] = json!("")),
+        altered(&|value| value["commitId"] = json!("A".repeat(40))),
+        altered(&|value| value["branchName"] = json!(7)),
+        altered(&|value| value["createdAt"] = json!("2026-02-30T12:00:00.000Z")),
+        altered(&|value| value["id"] = json!("not-a-uuid")),
+        altered(&|value| value["id"] = json!(SECOND)),
+        altered(&|value| value["id"] = json!(FIRST.to_uppercase())),
+        format!("{}{}", valid, " ".repeat(65_536)),
     ];
-    for (content, expected) in &cases {
+    for content in &cases {
         let git_dir = temporary_directory("git-workbench-rebase-");
-        // A valid neighbour does not make the list partially readable.
         plant(
             git_dir.path(),
             SECOND,
@@ -441,12 +401,20 @@ async fn refuses_the_whole_list_when_one_record_cannot_be_trusted() {
         );
         let directory = plant(git_dir.path(), FIRST, content);
         let shown: String = content.chars().take(120).collect();
-        let error = read_rebase_backups(git_dir.path()).await.unwrap_err();
-        assert_eq!(internal(&error), *expected, "{shown}");
-        // Nothing acts on a list that cannot be read, and nothing is removed.
-        std::fs::write(directory.join("plan.json"), "{}").unwrap();
-        assert!(cleanup_interactive_rebase_artifacts(git_dir.path()).await.is_err());
-        assert!(directory.join("plan.json").exists());
+        let listed = read_rebase_backups(git_dir.path()).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|backup| &backup.id).collect::<Vec<_>>(),
+            [SECOND],
+            "{shown}"
+        );
+        // Its plan and messages are removed with those of the others. What it records stays.
+        for id in [FIRST, SECOND] {
+            std::fs::write(root(git_dir.path()).join(id).join("plan.json"), "{}").unwrap();
+        }
+        cleanup_interactive_rebase_artifacts(git_dir.path()).await.unwrap();
+        for id in [FIRST, SECOND] {
+            assert_eq!(names(&root(git_dir.path()).join(id)), ["backup.json"], "{shown}");
+        }
         assert_eq!(
             std::fs::read_to_string(directory.join("backup.json")).unwrap(),
             *content
@@ -465,20 +433,14 @@ async fn refuses_the_whole_list_when_one_record_cannot_be_trusted() {
     let record = root(git_dir.path()).join(FIRST).join("backup.json");
     std::fs::remove_file(&record).unwrap();
     std::fs::create_dir(&record).unwrap();
-    assert_eq!(
-        internal(&read_rebase_backups(git_dir.path()).await.unwrap_err()),
-        "Invalid rebase recovery metadata."
-    );
+    assert_eq!(read_rebase_backups(git_dir.path()).await.unwrap(), []);
     #[cfg(unix)]
     {
         std::fs::remove_dir(&record).unwrap();
         let elsewhere = git_dir.path().join("elsewhere.json");
         std::fs::write(&elsewhere, valid.to_string()).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
-        assert_eq!(
-            internal(&read_rebase_backups(git_dir.path()).await.unwrap_err()),
-            "Invalid rebase recovery metadata."
-        );
+        assert_eq!(read_rebase_backups(git_dir.path()).await.unwrap(), []);
         // A linked directory with a backup's name is skipped like any other non-directory.
         std::fs::remove_dir_all(root(git_dir.path()).join(FIRST)).unwrap();
         let target = plant(git_dir.path(), "target", &valid.to_string());
@@ -488,7 +450,7 @@ async fn refuses_the_whole_list_when_one_record_cannot_be_trusted() {
 }
 
 #[tokio::test]
-async fn refuses_more_than_a_hundred_backups() {
+async fn lists_the_hundred_newest_backups() {
     let git_dir = temporary_directory("git-workbench-rebase-");
     let id = |index: usize| format!("00000000-0000-4000-8000-{index:012x}");
     for index in 0..100 {
@@ -507,13 +469,19 @@ async fn refuses_more_than_a_hundred_backups() {
     plant(
         git_dir.path(),
         &id(100),
-        &document(&id(100), "2026-01-31T12:00:00.000Z").to_string(),
+        &document(&id(100), "2026-02-01T12:00:00.000Z").to_string(),
     );
-    let error = read_rebase_backups(git_dir.path()).await.unwrap_err();
-    assert_eq!(
-        internal(&error),
-        "Too many rebase backups. Review Recovery before continuing."
-    );
+    let listed = read_rebase_backups(git_dir.path()).await.unwrap();
+    assert_eq!(listed.len(), 100);
+    assert_eq!((listed[0].id.as_str(), listed[99].id.as_str()), (&*id(100), &*id(98)));
+    // One that is not listed is cleaned up as well, and is shown when another is dismissed.
+    let surplus = root(git_dir.path()).join(id(99));
+    std::fs::write(surplus.join("plan.json"), "{}").unwrap();
+    cleanup_interactive_rebase_artifacts(git_dir.path()).await.unwrap();
+    assert_eq!(names(&surplus), ["backup.json"]);
+    std::fs::remove_dir_all(root(git_dir.path()).join(id(100))).unwrap();
+    let listed = read_rebase_backups(git_dir.path()).await.unwrap();
+    assert_eq!(listed[99].id, id(99));
     // A new rebase is still recorded; the caller decides before it starts one.
     create_interactive_rebase_artifacts_with(
         git_dir.path(),
@@ -557,10 +525,16 @@ async fn cleanup_removes_the_plan_and_the_messages_and_keeps_the_backup() {
     ] {
         std::fs::write(artifacts.directory.join(name), "keep").unwrap();
     }
-    // A directory without a record is not a backup and is left as it is.
-    let legacy = root(git_dir.path()).join(SECOND);
-    std::fs::create_dir(&legacy).unwrap();
-    std::fs::write(legacy.join("plan.json"), "{}").unwrap();
+    // A directory without a record is not a backup. Its plan holds commit messages all the same.
+    let unrecorded = root(git_dir.path()).join(SECOND);
+    let with_notes = root(git_dir.path()).join("00000000-0000-4000-8000-00000000000a");
+    for directory in [&unrecorded, &with_notes] {
+        std::fs::create_dir(directory).unwrap();
+        for name in ["plan.json", "message-0.txt", "backup.json.tmp"] {
+            std::fs::write(directory.join(name), "{}").unwrap();
+        }
+    }
+    std::fs::write(with_notes.join("notes.txt"), "keep").unwrap();
 
     cleanup_interactive_rebase_artifacts(git_dir.path()).await.unwrap();
     assert_eq!(
@@ -575,7 +549,8 @@ async fn cleanup_removes_the_plan_and_the_messages_and_keeps_the_backup() {
             "xmessage-1.txt",
         ]
     );
-    assert!(legacy.join("plan.json").exists());
+    assert!(!unrecorded.exists());
+    assert_eq!(names(&with_notes), ["notes.txt"]);
     assert_eq!(read_rebase_backups(git_dir.path()).await.unwrap(), [recorded]);
     // Cleaning up again, or with nothing recorded, is harmless.
     cleanup_interactive_rebase_artifacts(git_dir.path()).await.unwrap();
@@ -696,7 +671,11 @@ async fn dismissing_a_backup_deletes_its_reference_and_its_directory() {
         let error = dismiss_rebase_backup(&runner, &repository.path, &repository.git_dir(), id)
             .await
             .unwrap_err();
-        assert_eq!(internal(&error), "That rebase backup no longer exists.", "{id:?}");
+        assert_eq!(
+            error.as_expected().unwrap().message,
+            "That rebase backup no longer exists.",
+            "{id:?}"
+        );
     }
     assert_eq!(runner.calls.lock().unwrap().len(), 2);
 

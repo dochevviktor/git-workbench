@@ -1741,12 +1741,12 @@ async fn cleanup_that_fails_is_reported_with_the_completed_rebase() {
     let f = Fixture::new().await;
     let plan = f.plan(Some(&f.base)).await;
     let root = f.git_dir.join(INTERACTIVE_REBASE_ARTIFACT_ROOT);
-    let unreadable = root.join("00000000-0000-4000-8000-000000000001");
-    let created = unreadable.clone();
+    let stubborn = root.join("00000000-0000-4000-8000-000000000001");
+    let created = stubborn.clone();
     let runner = Interceptor::new(&f, move |args, _| {
         if is_rebase(args) {
-            std::fs::create_dir(&created).unwrap();
-            std::fs::write(created.join("backup.json"), "{").unwrap();
+            // A folder in the place of the plan is not removed.
+            std::fs::create_dir_all(created.join("plan.json/folder")).unwrap();
         }
         None
     });
@@ -1759,9 +1759,11 @@ async fn cleanup_that_fails_is_reported_with_the_completed_rebase() {
         outcome.message,
         "Interactive rebase completed. Recovery files were retained because they could not be cleaned up."
     );
-    std::fs::remove_dir_all(unreadable).unwrap();
+    std::fs::remove_dir_all(stubborn).unwrap();
     assert_eq!(f.git(&["rev-list", "--count", "HEAD"]).await, "6");
     assert_eq!(f.backups().await, [plan.head_commit]);
+    // That of this rebase was, although the other comes first.
+    assert_eq!(f.rebase_files(), Vec::<String>::new());
 }
 
 // Reading a plan.
