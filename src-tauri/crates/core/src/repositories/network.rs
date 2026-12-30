@@ -659,8 +659,8 @@ static UNREACHABLE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)could not resolve host|connection refused|connection timed out|failed to connect|network is unreachable|operation timed out|unable to access",
     )
 });
-static LEASE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"(?i)stale info|does not match any|remote ref is at but expected"));
+static LEASE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)stale info|remote ref is at but expected"));
+static NO_SOURCE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)src refspec .* does not match any"));
 static NON_FAST_FORWARD: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)\[rejected\](?s:.)*non-fast-forward|fetch first|updates were rejected"));
 static REMOTE_REJECTED: LazyLock<Regex> =
@@ -714,6 +714,12 @@ pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFai
             } else {
                 "The remote branch moved since it was last fetched, so the lease check refused the push. Fetch and review the new commits first."
             },
+        );
+    }
+    if NO_SOURCE.is_match(output) {
+        return plain(
+            FailureReason::NotFound,
+            "The local branch or tag to push no longer exists. Refresh the repository and choose again.",
         );
     }
     if NON_FAST_FORWARD.is_match(output) {

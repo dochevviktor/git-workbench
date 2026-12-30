@@ -306,9 +306,11 @@ fn classifies_each_remaining_reason_and_keeps_the_messages_verbatim() {
         classify("ssh: connect to host example.test port 22: Connection refused").message,
         "The remote host could not be reached. Check the remote URL and your connection, then retry."
     );
+    let gone = classify("error: src refspec main does not match any");
+    assert_eq!(gone.reason, NotFound);
     assert_eq!(
-        classify("error: src refspec main does not match any").message,
-        "The remote branch moved since it was last fetched, so the lease check refused the push. Fetch and review the new commits first."
+        gone.message,
+        "The local branch or tag to push no longer exists. Refresh the repository and choose again."
     );
     // Only a push can be completed by a lease-checked force.
     let rejected = classify("! [rejected] main -> main (fetch first)");
