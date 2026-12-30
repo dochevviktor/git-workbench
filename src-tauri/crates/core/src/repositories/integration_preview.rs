@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, GitCommandError, Result};
 use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::validate::is_object_id;
@@ -86,8 +86,8 @@ pub struct IntegrationPreviewInput<'a> {
 /// most 50 commits and only when none of them is a merge. The intermediate commits this writes are
 /// unreachable objects without any reference.
 ///
-/// Never fails: a conflict Git reports (exit status 1) is `conflicts`, anything else that goes
-/// wrong, including the eight-second deadline, is `unknown`.
+/// Never fails: a conflict Git reports is `conflicts`, anything else that goes wrong, including the
+/// eight-second deadline, is `unknown`.
 pub async fn preview_integration(
     runner: &dyn GitRun,
     cwd: &Path,
@@ -115,14 +115,18 @@ pub async fn preview_integration(
             message: format!("{name} can be done without conflicts."),
         },
         Ok(false) => unknown(),
-        Err(error) if error.git_command().is_some_and(|command| command.exit_code == Some(1)) => {
-            RepositoryIntegrationPreview {
-                state: IntegrationPreviewState::Conflicts,
-                message: format!("{name} will cause conflicts."),
-            }
-        }
+        Err(error) if error.git_command().is_some_and(is_conflict) => RepositoryIntegrationPreview {
+            state: IntegrationPreviewState::Conflicts,
+            message: format!("{name} will cause conflicts."),
+        },
         Err(_) => unknown(),
     }
+}
+
+/// Whether `git merge-tree` found conflicts. It ends with status 1 for a revision it cannot resolve
+/// too, but only a merge that took place has a tree to print.
+fn is_conflict(command: &GitCommandError) -> bool {
+    command.exit_code == Some(1) && command.stdout_text().lines().next().is_some_and(is_object_id)
 }
 
 /// `Ok(true)` when every simulated step merged cleanly, `Ok(false)` when the operation is outside

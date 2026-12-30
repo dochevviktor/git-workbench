@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 
 use super::*;
-use crate::error::{GitCommandError, GitError};
+use crate::error::GitError;
 use crate::git::{CommandResult, GitVersion};
 use crate::testing::contract::sample;
 use crate::testing::TempRepo;
@@ -291,10 +291,10 @@ async fn reports_unknown_when_git_cannot_simulate() {
         unknown("Rebase")
     );
     // `git merge-tree` reports a revision it cannot resolve with exit status 1, the status of a
-    // conflict, so a plain merge preview cannot tell the two apart.
+    // conflict. Git 2.43 does that for the cherry-pick below as well.
     assert_eq!(
         preview(&repository, IntegrationKind::Merge, &head, &missing, None).await,
-        conflicts("Merge")
+        unknown("Merge")
     );
     assert_eq!(
         preview(&repository, IntegrationKind::CherryPick, &head, &missing, Some(&head)).await,
@@ -323,6 +323,8 @@ async fn reports_unknown_when_git_cannot_simulate() {
 enum Reply {
     Output(&'static str),
     Exit(i32),
+    /// Exit status 1 with this output.
+    Conflict(&'static str),
     Fail(fn() -> Error),
     /// Finishes only when the command is cancelled, like a Git process that hangs.
     Hang,
@@ -377,6 +379,14 @@ impl GitRun for Scripted {
                 exit_code: Some(code),
                 signal: None,
                 stdout: Vec::new(),
+                stderr: String::new(),
+            }))
+            .into()),
+            Reply::Conflict(stdout) => Err(GitError::Command(Box::new(GitCommandError {
+                args: args.to_vec(),
+                exit_code: Some(1),
+                signal: None,
+                stdout: stdout.as_bytes().to_vec(),
                 stderr: String::new(),
             }))
             .into()),
@@ -560,14 +570,19 @@ async fn stops_replaying_at_a_root_or_merge_commit() {
 }
 
 #[tokio::test]
-async fn reads_exit_status_one_as_conflicts_and_every_other_failure_as_unknown() {
-    let runner = Scripted::new([Reply::Exit(1)]);
+async fn reads_exit_status_one_with_a_tree_as_conflicts_and_every_other_failure_as_unknown() {
+    let conflicted =
+        "1111111111111111111111111111111111111111\n100644 2222222222222222222222222222222222222222 1\tfile.txt\n";
+    let runner = Scripted::new([Reply::Conflict(conflicted)]);
     assert_eq!(
         scripted(&runner, IntegrationKind::Merge, None).await,
         conflicts("Merge")
     );
 
     for reply in [
+        // A revision Git cannot resolve.
+        Reply::Exit(1),
+        Reply::Conflict("not a tree\n"),
         Reply::Exit(128),
         Reply::Exit(2),
         Reply::Fail(|| GitError::Timeout.into()),
@@ -589,8 +604,12 @@ async fn reads_exit_status_one_as_conflicts_and_every_other_failure_as_unknown()
         assert_eq!(scripted(&runner, IntegrationKind::Merge, None).await, unknown("Merge"));
     }
 
-    // The status of any command in the sequence decides, as it does for the merge itself.
-    let runner = Scripted::new([Reply::Output("commit-a\n"), Reply::Output("parent-a\n"), Reply::Exit(1)]);
+    // Any step of a rebase can stop, but only its merges can conflict.
+    let runner = Scripted::new([
+        Reply::Output("commit-a\n"),
+        Reply::Output("parent-a\n"),
+        Reply::Conflict(conflicted),
+    ]);
     assert_eq!(
         scripted(&runner, IntegrationKind::Rebase, None).await,
         conflicts("Rebase")
@@ -598,7 +617,7 @@ async fn reads_exit_status_one_as_conflicts_and_every_other_failure_as_unknown()
     let runner = Scripted::new([Reply::Exit(1)]);
     assert_eq!(
         scripted(&runner, IntegrationKind::Rebase, None).await,
-        conflicts("Rebase")
+        unknown("Rebase")
     );
 }
 
