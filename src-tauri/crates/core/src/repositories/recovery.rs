@@ -930,14 +930,15 @@ async fn put_back(
 /// Preserve tracked work without moving HEAD, index entries, or working files before a discard of
 /// `paths`.
 ///
-/// Fails with `OPERATION_FAILED` when there is nothing Git can save or when 100 copies are already
-/// kept. The caller must not discard anything unless this succeeds.
+/// Returns the ID of the copy. Fails with `OPERATION_FAILED` when there is nothing Git can save or
+/// when 100 copies are already kept. The caller must not discard anything unless this succeeds, and
+/// gives the copy back to [`forget_discard_recovery`] when it then discards nothing.
 pub async fn save_discard_recovery(
     runner: &dyn GitRun,
     context: RecoveryContext<'_>,
     title: &str,
     paths: &[String],
-) -> Result<()> {
+) -> Result<String> {
     let title = cut_title(title);
     let mut copies = load(runner, context).await?;
     if copies.len() >= RECOVERY_COPY_LIMIT {
@@ -969,13 +970,42 @@ pub async fn save_discard_recovery(
         .await?;
     exact.keep(runner, context.cwd, &id, &commit_id).await?;
     copies.push(RepositoryRecoveryCopy {
-        id,
+        id: id.clone(),
         commit_id: Some(commit_id),
         title: title.to_owned(),
         created_at: now_iso(),
         pending: false,
     });
-    save(context, &copies).await
+    save(context, &copies).await?;
+    Ok(id)
+}
+
+/// Removes a copy that [`save_discard_recovery`] made for a discard that then changed nothing: the
+/// files are all still there. A copy that cannot be removed stays listed and can be dismissed.
+pub async fn forget_discard_recovery(runner: &dyn GitRun, context: RecoveryContext<'_>, id: &str) -> Result<()> {
+    let mut copies = load(runner, context).await?;
+    if let Some(position) = copies.iter().position(|copy| copy.id == id) {
+        let copy = copies.remove(position);
+        forget_references(runner, context.cwd, &copy).await?;
+        save(context, &copies).await?;
+    }
+    Ok(())
+}
+
+/// Removes what keeps the contents of a copy alive.
+async fn forget_references(runner: &dyn GitRun, cwd: &Path, copy: &RepositoryRecoveryCopy) -> Result<()> {
+    if let Some(commit_id) = &copy.commit_id {
+        let reference = recovery_ref(&copy.id);
+        if reference_exists(runner, cwd, &reference).await? {
+            runner
+                .run(
+                    &git_args!["update-ref", "-d", reference, commit_id.as_str()],
+                    options(cwd),
+                )
+                .await?;
+        }
+    }
+    exact_files::forget(runner, cwd, &copy.id).await
 }
 
 /// Applies a saved copy, index included. `Ok(None)` means it is completely back and no longer
@@ -1184,18 +1214,7 @@ pub async fn recover(
             // Dismissing the application entry never drops a potentially user-reordered Git stash.
             // The reference goes first: a dismissal that stops in between leaves an entry that is
             // still listed and can be dismissed again, never a reference that nothing lists.
-            if let Some(commit_id) = &copy.commit_id {
-                let reference = recovery_ref(&copy.id);
-                if reference_exists(runner, context.cwd, &reference).await? {
-                    runner
-                        .run(
-                            &git_args!["update-ref", "-d", reference, commit_id.as_str()],
-                            options(context.cwd),
-                        )
-                        .await?;
-                }
-            }
-            exact_files::forget(runner, context.cwd, &copy.id).await?;
+            forget_references(runner, context.cwd, copy).await?;
             let remaining: Vec<_> = state.copies.iter().filter(|item| item.id != copy.id).cloned().collect();
             save(context, &remaining).await
         }

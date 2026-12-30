@@ -20,7 +20,7 @@ use super::diff::{
     RepositoryDiffTarget,
 };
 use super::image_diff::has_image_extension;
-use super::recovery::{save_discard_recovery, RecoveryContext};
+use super::recovery::{forget_discard_recovery, save_discard_recovery, RecoveryContext};
 use super::working_snapshot::create_working_snapshot;
 use super::working_tree::{
     read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChange, RepositoryWorkingChangeArea,
@@ -931,8 +931,21 @@ fn is_binary(patch: &str) -> bool {
     })
 }
 
+/// The copy in Recovery that was made for one discard.
+struct SavedCopy {
+    git_dir: PathBuf,
+    id: String,
+}
+
+/// The discard knows files, not where `HEAD` is.
+const UNKNOWN_HEAD: RepositoryHead = RepositoryHead {
+    state: HeadState::Unknown,
+    name: None,
+    commit: None,
+};
+
 /// Saves the tracked changes to Recovery. Whatever goes wrong, nothing has been discarded.
-async fn save_before_discard(runner: &dyn GitRun, input: &ApplyWorkingChangeInput, title: &str) -> Result<()> {
+async fn save_before_discard(runner: &dyn GitRun, input: &ApplyWorkingChangeInput, title: &str) -> Result<SavedCopy> {
     let paths: Vec<String> = input.targets.iter().map(|target| target.path.clone()).collect();
     let git_dir = runner
         .run(
@@ -941,26 +954,32 @@ async fn save_before_discard(runner: &dyn GitRun, input: &ApplyWorkingChangeInpu
         )
         .await?
         .line();
-    let head = RepositoryHead {
-        state: HeadState::Unknown,
-        name: None,
-        commit: None,
-    };
+    let git_dir = PathBuf::from(git_dir);
     let context = RecoveryContext {
         id: &input.repository_id,
         cwd: &input.cwd,
-        git_dir: Path::new(&git_dir),
-        head: &head,
+        git_dir: &git_dir,
+        head: &UNKNOWN_HEAD,
     };
-    save_discard_recovery(runner, context, title, &paths)
-        .await
-        .map_err(|error| {
-            if error.is_git_command() {
-                WorkingChangeActionError::new("Git could not save a recovery copy; no changes were discarded.").into()
-            } else {
-                error
-            }
-        })
+    match save_discard_recovery(runner, context, title, &paths).await {
+        Ok(id) => Ok(SavedCopy { git_dir, id }),
+        Err(error) if error.is_git_command() => {
+            refused("Git could not save a recovery copy; no changes were discarded.")
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes the copy again after nothing was discarded. One that stays does no harm, and why nothing
+/// was discarded is what the user has to know.
+async fn forget_copy(runner: &dyn GitRun, input: &ApplyWorkingChangeInput, saved: &SavedCopy) {
+    let context = RecoveryContext {
+        id: &input.repository_id,
+        cwd: &input.cwd,
+        git_dir: &saved.git_dir,
+        head: &UNKNOWN_HEAD,
+    };
+    let _ = forget_discard_recovery(runner, context, &saved.id).await;
 }
 
 async fn discard_files(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> Result<()> {
@@ -976,8 +995,14 @@ async fn discard_files(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> 
     }
     let count = input.targets.len();
     let title = format!("Discard {count} selected file{}", if count == 1 { "" } else { "s" });
-    save_before_discard(runner, input, &title).await?;
-    let files = recheck(runner, input, &tokens).await?;
+    let saved = save_before_discard(runner, input, &title).await?;
+    let files = match recheck(runner, input, &tokens).await {
+        Ok(files) => files,
+        Err(error) => {
+            forget_copy(runner, input, &saved).await;
+            return Err(error);
+        }
+    };
     // The index already contains staged renames. Its old path may now be unrelated untracked work.
     let paths: HashSet<&str> = input.targets.iter().map(|target| target.path.as_str()).collect();
     let restored = runner
@@ -1013,6 +1038,7 @@ async fn discard_files(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> 
             return Ok(());
         }
         if remaining == paths.len() && files_are_unchanged(input, &files, &tokens).await? {
+            forget_copy(runner, input, &saved).await;
             return Err(error);
         }
         return refused(format!(
@@ -1021,6 +1047,7 @@ async fn discard_files(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> 
         ));
     }
     if files_are_unchanged(input, &files, &tokens).await? {
+        forget_copy(runner, input, &saved).await;
         return refused(
             "Discarding changed nothing: Git writes the selected files with the content they already have. Check the line-ending and filter settings for them.",
         );
@@ -1144,12 +1171,19 @@ async fn apply_selection(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -
         return Ok(());
     }
 
-    save_before_discard(runner, input, "Discard selected lines").await?;
+    let saved = save_before_discard(runner, input, "Discard selected lines").await?;
     let tokens = [current.snapshot];
-    let files = recheck(runner, input, &tokens).await?;
+    let files = match recheck(runner, input, &tokens).await {
+        Ok(files) => files,
+        Err(error) => {
+            forget_copy(runner, input, &saved).await;
+            return Err(error);
+        }
+    };
     if let Err(error) = runner.run(&args, options).await {
         // Git writes the file only after the whole patch was accepted.
         if files_are_unchanged(input, &files, &tokens).await.unwrap_or(false) {
+            forget_copy(runner, input, &saved).await;
             return Err(error);
         }
         return refused("Git could not finish discarding the selection. The file as it was is kept in Recovery.");

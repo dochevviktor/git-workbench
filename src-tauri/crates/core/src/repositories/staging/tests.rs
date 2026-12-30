@@ -15,6 +15,7 @@ use super::super::working_tree::{RepositoryWorkingChangeStatus, RepositoryWorkin
 use super::fixtures::*;
 use super::*;
 use crate::git::{GitRunner, GitRunnerOptions};
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::testing::contract::sample;
 use crate::testing::{isolated_environment, temporary_directory, TempRepo};
 
@@ -1491,6 +1492,8 @@ async fn a_discard_that_stops_half_way_says_so() {
     let result = discard(&repository, &[target(Unstaged, "a"), target(Unstaged, "locked/b")]).await;
     let alone = discard(&repository, &[target(Unstaged, "locked/b")]).await;
     mode(0o755);
+    // Only the one that did something is kept.
+    assert_eq!(recovery(&repository).await.copies.len(), 1);
     assert_eq!(
         message(result),
         "Git could not discard all selected files: 1 of 2 are still changed. The files as they were are kept in Recovery."
@@ -1518,6 +1521,40 @@ async fn a_discard_that_changes_nothing_is_not_a_success() {
     assert_eq!(paths(&unstaged), ["file.txt"]);
     let refusal = message(discard(&repository, &targets(&unstaged)).await);
     assert!(refusal.starts_with("Discarding changed nothing:"), "{refusal}");
+    assert_no_copy_is_left(&repository).await;
+}
+
+/// The files are all still there, so nobody needs a copy of them in Recovery.
+async fn assert_no_copy_is_left(repository: &TempRepo) {
+    assert!(recovery(repository).await.copies.is_empty());
+    assert_eq!(repository.git(&["for-each-ref", "refs/git-workbench"]).await, "");
+}
+
+#[tokio::test]
+async fn an_edit_while_the_copy_is_saved_stops_the_discard_and_leaves_no_copy() {
+    for selection in [FILE, hunk(0)] {
+        let repository = repository_with(&[("file.txt", "base\n")]).await;
+        repository.git(&["config", "core.autocrlf", "input"]).await;
+        repository.write("file.txt", "edited\r\n");
+        let one = target(Unstaged, "file.txt");
+        let shown = preview(&repository, std::slice::from_ref(&one), Some(selection.clone())).await;
+        let path = repository.path.join("file.txt");
+        let runner = InterferingRunner::after(repository.runner.clone(), move |args| {
+            if args[0] == "stash" {
+                fs::write(&path, "written by an editor\n").unwrap();
+            }
+        });
+        let input = request(
+            &repository.path,
+            Discard,
+            &[one],
+            Some(shown.unwrap().snapshot),
+            selection,
+        );
+        assert_stale(apply_working_change(&runner, &input).await);
+        assert_eq!(repository.read("file.txt"), "written by an editor\n");
+        assert_no_copy_is_left(&repository).await;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
