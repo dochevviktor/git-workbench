@@ -2393,20 +2393,16 @@ fn decodes_quoted_blame_paths_as_git_writes_them() {
     // Bytes that are not UTF-8 were replaced before decoding and do not join later escapes.
     assert_eq!(decode("\"\u{fffd}\\251\""), "\u{fffd}\u{fffd}");
     assert_eq!(decode("\"\\303(\""), "\u{fffd}(");
-    // An escaped character outside the Basic Multilingual Plane decodes to two replacements.
-    assert_eq!(decode("\"a\\𝄞b\""), "a\u{fffd}\u{fffd}b");
-    // The first and the last UTF-16 code unit are removed, whatever the last one is.
-    assert_eq!(decode("\""), "");
-    assert_eq!(decode("\"abc"), "ab");
-    assert_eq!(decode("\"é𝄞"), "é\u{fffd}");
-    assert_eq!(decode("\"𝄞"), "\u{fffd}");
-    assert_eq!(decode("\"\\𝄞"), "\u{fffd}");
+    // An escaped character is itself, also outside the Basic Multilingual Plane.
+    assert_eq!(decode("\"a\\𝄞b\""), "a𝄞b");
+    assert_eq!(decode("\"\\360\\235\\204\\236\""), "𝄞");
+    // Without its closing quote the name is not whole.
+    for cut in ["\"", "\"abc", "\"é𝄞", "\"\\𝄞"] {
+        assert!(decode_git_path(cut).is_err(), "{cut}");
+    }
     // A backslash with nothing after it cannot be decoded.
     let error = decode_git_path("\"abc\\\"").unwrap_err();
     assert!(!error.is_expected());
-    assert_eq!(decode("\"\\"), "");
-    assert_eq!(decode("\"\\\\\\"), "\\");
-    assert!(decode_git_path("\"\\\\\\\\").is_err());
 }
 
 #[test]

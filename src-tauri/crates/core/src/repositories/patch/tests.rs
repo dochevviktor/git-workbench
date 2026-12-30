@@ -786,7 +786,7 @@ fn reads_header_paths_plain_or_quoted() {
     // Only tab, line feed and carriage return are named escapes here; the others stand for
     // themselves.
     assert_eq!(path("\"\\a\\b\\f\\v\\q\""), "abfvq");
-    assert_eq!(path("\"a\\𝄞b\""), "a\u{fffd}\u{fffd}b");
+    assert_eq!(path("\"a\\𝄞b\""), "a𝄞b");
     assert_eq!(path("\"\" rest"), "");
     assert_eq!(path("\"multi\nline\""), "multi\nline");
     for invalid in [

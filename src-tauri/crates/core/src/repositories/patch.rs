@@ -222,8 +222,8 @@ pub(super) enum CEscapes {
 ///
 /// Octal escapes are single bytes, so a multi-byte character arrives as several of them and the
 /// result is decoded as UTF-8 only at the end; bytes that do not form UTF-8 become U+FFFD. An
-/// escape value above 255 keeps its low eight bits. An escaped character outside the Basic
-/// Multilingual Plane becomes two U+FFFD. Returns `None` when the text ends in a lone backslash.
+/// escape value above 255 keeps its low eight bits. A backslash before any other character is
+/// dropped. Returns `None` when the text ends in a lone backslash.
 pub(super) fn decode_c_string(inner: &str, escapes: CEscapes) -> Option<String> {
     fn push(bytes: &mut Vec<u8>, character: char) {
         let mut buffer = [0_u8; 4];
@@ -263,10 +263,6 @@ pub(super) fn decode_c_string(inner: &str, escapes: CEscapes) -> Option<String> 
         };
         match control {
             Some(byte) => bytes.push(byte),
-            None if escaped.len_utf16() == 2 => {
-                push(&mut bytes, char::REPLACEMENT_CHARACTER);
-                push(&mut bytes, char::REPLACEMENT_CHARACTER);
-            }
             None => push(&mut bytes, escaped),
         }
     }

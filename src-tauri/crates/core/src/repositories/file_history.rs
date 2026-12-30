@@ -1034,19 +1034,13 @@ pub fn parse_blame_porcelain(output: &str) -> Result<Vec<RepositoryBlameLine>> {
 /// A file name as blame prints it: verbatim, or as a quoted C string when it contains a control
 /// character, a quote or a backslash.
 fn decode_git_path(value: &str) -> Result<String> {
-    if !value.starts_with('"') {
+    let Some(quoted) = value.strip_prefix('"') else {
         return Ok(value.to_owned());
-    }
-    // The first and the last UTF-16 code unit are dropped, whatever the last one is. Dropping half
-    // of a character outside the Basic Multilingual Plane leaves a half that is no character.
-    let mut characters = value.chars();
-    characters.next();
-    let last = characters.next_back();
-    let mut inner = characters.as_str().to_owned();
-    if last.is_some_and(|last| last.len_utf16() == 2) {
-        inner.push(char::REPLACEMENT_CHARACTER);
-    }
-    decode_c_string(&inner, CEscapes::All).ok_or_else(|| Error::internal("Git returned an invalid quoted blame path."))
+    };
+    quoted
+        .strip_suffix('"')
+        .and_then(|inner| decode_c_string(inner, CEscapes::All))
+        .ok_or_else(|| Error::internal("Git returned an invalid quoted blame path."))
 }
 
 async fn read_commit_metadata(
