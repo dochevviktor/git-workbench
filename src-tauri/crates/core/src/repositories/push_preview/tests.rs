@@ -495,7 +495,12 @@ fn a_preview_serializes_as_the_contract_spells_it() {
     let mut empty = preview;
     empty.targets.clear();
     assert!(conforming(empty).is_err());
-    assert_eq!(parse_count("").unwrap(), 0);
+    assert_eq!(parse_count("0").unwrap(), 0);
     assert_eq!(parse_count("12").unwrap(), 12);
-    assert!(parse_count("many").is_err());
+    for answer in ["", "many"] {
+        assert_eq!(
+            parse_count(answer).unwrap_err().to_string(),
+            "Git did not say how many commits the push would replace. Review the push again."
+        );
+    }
 }

@@ -352,13 +352,11 @@ fn tag_lines(tags: &str) -> impl Iterator<Item = &str> {
     tags.split('\n').filter(|line| !line.is_empty())
 }
 
-/// Reads `rev-list --count`. An empty answer counts as zero.
+/// Reads `rev-list --count`. The number is what the user decides on, so none is no zero.
 fn parse_count(text: &str) -> Result<u64> {
-    if text.is_empty() {
-        return Ok(0);
-    }
-    text.parse()
-        .map_err(|_| Error::internal("Git reported a commit count that is not a number."))
+    text.parse().map_err(|_| {
+        Error::operation_failed("Git did not say how many commits the push would replace. Review the push again.")
+    })
 }
 
 /// Refuses a review the renderer's schema would reject, here where the cause is known.
