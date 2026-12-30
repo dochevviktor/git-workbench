@@ -108,25 +108,32 @@ impl DesktopShell {
     }
 }
 
-/// Starts a dialog in `directory`, or with `default_path` split into its directory and a suggested
-/// file name when it does not name an existing directory.
-fn start_at(
-    mut builder: FileDialogBuilder<tauri::Wry>,
-    default_path: Option<PathBuf>,
-) -> FileDialogBuilder<tauri::Wry> {
-    let Some(path) = default_path else {
-        return builder;
-    };
-    if path.is_dir() {
-        return builder.set_directory(path);
+/// Starts a dialog that opens something in the directory `default_path`, or with that file named.
+fn open_at(builder: FileDialogBuilder<tauri::Wry>, default_path: Option<PathBuf>) -> FileDialogBuilder<tauri::Wry> {
+    match default_path {
+        Some(path) if path.is_dir() => builder.set_directory(path),
+        path => suggest(builder, path),
     }
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        builder = builder.set_directory(parent);
+}
+
+/// Starts a dialog with the file `path` suggested. Nothing is looked up: a bare name is not a
+/// place, also when the directory this process runs in has a folder of that name.
+fn suggest(mut builder: FileDialogBuilder<tauri::Wry>, path: Option<PathBuf>) -> FileDialogBuilder<tauri::Wry> {
+    let (directory, name) = path.as_deref().map(directory_and_name).unwrap_or_default();
+    if let Some(directory) = directory {
+        builder = builder.set_directory(directory);
     }
-    match path.file_name() {
-        Some(name) => builder.set_file_name(name.to_string_lossy()),
-        None => builder,
+    if let Some(name) = name {
+        builder = builder.set_file_name(name);
     }
+    builder
+}
+
+fn directory_and_name(path: &Path) -> (Option<&Path>, Option<String>) {
+    (
+        path.parent().filter(|parent| !parent.as_os_str().is_empty()),
+        path.file_name().map(|name| name.to_string_lossy().into_owned()),
+    )
 }
 
 fn chosen_path(path: FilePath) -> Result<PathBuf> {
@@ -164,7 +171,7 @@ impl Shell for DesktopShell {
         if let Some(answer) = crate::e2e::open_dialog(owner_id, &dialog) {
             return answer;
         }
-        let mut builder = start_at(
+        let mut builder = open_at(
             self.file_dialog(&window, dialog.title, &dialog.filters),
             dialog.default_path,
         );
@@ -203,7 +210,7 @@ impl Shell for DesktopShell {
         if let Some(answer) = crate::e2e::save_dialog(owner_id, &dialog) {
             return answer;
         }
-        let builder = start_at(
+        let builder = suggest(
             self.file_dialog(&window, dialog.title, &dialog.filters),
             dialog.default_path,
         );
@@ -264,5 +271,22 @@ impl Shell for DesktopShell {
         #[cfg(feature = "e2e")]
         crate::e2e::clipboard_access(crate::e2e::ClipboardAccess::Write)?;
         crate::platform::write_clipboard_text(&self.app, text.to_owned()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_dialog_suggests_the_name_whatever_folders_exist() {
+        // Tests run in the folder of the package, which has a folder `src`.
+        assert!(Path::new("src").is_dir());
+        assert_eq!(directory_and_name(Path::new("src")), (None, Some("src".to_owned())));
+        let folder = std::env::current_dir().unwrap();
+        assert_eq!(
+            directory_and_name(&folder.join("src")),
+            (Some(folder.as_path()), Some("src".to_owned()))
+        );
     }
 }

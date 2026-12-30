@@ -47,7 +47,7 @@ pub struct OpenDialog {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveDialog {
     pub title: Option<String>,
-    /// A directory, or a directory with a suggested file name.
+    /// The suggested file name, with the directory to start in if there is one.
     pub default_path: Option<PathBuf>,
     pub filters: Vec<FileFilter>,
 }
