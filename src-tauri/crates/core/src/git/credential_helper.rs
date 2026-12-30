@@ -151,8 +151,9 @@ fn context(input: &str) -> Option<Value> {
 }
 
 /// Sends the request and collects the broker's one-line answer. Any failure (no broker, a closed
-/// or silent channel) yields whatever was received until then, and an answer longer than a message
-/// may be is not read to its end; neither is a credential unless it happens to be complete.
+/// or silent channel) yields whatever was received until then, which is no credential unless it
+/// happens to be complete. An answer longer than a message may be is not read to its end and yields
+/// nothing.
 fn exchange(address: OsString, request: String) -> String {
     let (received, chunks) = mpsc::channel::<Vec<u8>>();
     // The transfer blocks in the operating system, so it runs beside the idle clock.
@@ -162,7 +163,10 @@ fn exchange(address: OsString, request: String) -> String {
     let mut response = Vec::new();
     while let Ok(chunk) = chunks.recv_timeout(IDLE_TIMEOUT) {
         response.extend_from_slice(&chunk);
-        if response.contains(&b'\n') || utf16_len(&String::from_utf8_lossy(&response)) > MAX_MESSAGE_UNITS {
+        if utf16_len(&String::from_utf8_lossy(&response)) > MAX_MESSAGE_UNITS {
+            return String::new();
+        }
+        if response.contains(&b'\n') {
             break;
         }
     }
@@ -427,15 +431,21 @@ mod tests {
     #[test]
     fn an_answer_that_is_too_long_is_not_a_credential() {
         let directory = temporary_directory("gw-helper-");
-        let long: &'static str = Box::leak(
-            format!(
-                "{{\"username\":\"fixture-user\",\"password\":\"synthetic_private_git_token\",\"padding\":\"{}\"}}\n",
-                "x".repeat(2 * MAX_MESSAGE_UNITS)
-            )
-            .into_boxed_str(),
-        );
-        let (address, handle) = broker(directory.path(), long);
-        assert_eq!(helper("get", &address, GITHUB), "quit=true\n\n");
-        assert_eq!(finish(&address, handle).len(), 1);
+        let credential = r#"{"username":"fixture-user","password":"synthetic_private_git_token""#;
+        let padding = 2 * MAX_MESSAGE_UNITS;
+        for (index, long) in [
+            format!("{credential}\",\"padding\":\"{}\"}}\n", "x".repeat(padding)),
+            // The credential is complete long before the answer ends.
+            format!("{credential}\"}}{}\n", " ".repeat(padding)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let nested = directory.path().join(format!("broker-{index}"));
+            std::fs::create_dir(&nested).unwrap();
+            let (address, handle) = broker(&nested, Box::leak(long.into_boxed_str()));
+            assert_eq!(helper("get", &address, GITHUB), "quit=true\n\n", "{index}");
+            assert_eq!(finish(&address, handle).len(), 1);
+        }
     }
 }
