@@ -411,7 +411,8 @@ impl ExternalToolService {
         let args = expand_tool_arguments(tool.kind, &tool.args, &values)?;
         handle.set_command(&tool.name);
         let started = Instant::now();
-        let run = run_interactive_program(&tool.executable, &args, &summary.path, handle).await;
+        let is_terminal = tool.kind == ExternalToolKind::Terminal;
+        let run = run_interactive_program(&tool.executable, &args, &summary.path, is_terminal, handle).await;
         let ended = match (&run.end, &conflict) {
             (InteractiveEnd::NotStarted(_), _) | (InteractiveEnd::Cancelled, None) => return Ok(tool_outcome(run)),
             (InteractiveEnd::Exited(_), None) => Ended::nothing_saved(tool_outcome(run)),

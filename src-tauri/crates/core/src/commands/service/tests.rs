@@ -2420,6 +2420,14 @@ fn the_name_of_the_repository_counts_as_its_own_choice_and_what_the_user_typed_d
 }
 
 #[test]
+fn a_program_can_use_a_display_that_needs_a_cookie() {
+    let source = ["DISPLAY", "XAUTHORITY", "SECRET"].map(|name| (OsString::from(name), OsString::from("value")));
+    let inherited = crate::process::selected_environment_from(&INHERITED_ENVIRONMENT, source);
+    let names: Vec<&str> = inherited.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["DISPLAY", "XAUTHORITY"]);
+}
+
+#[test]
 fn only_a_leading_dash_makes_a_value_look_like_an_option() {
     for refused in ["-", "--", "-x", "--option=value", "-rf", "- x", "-\n", "-日本"] {
         assert_eq!(

@@ -972,6 +972,26 @@ async fn refuses_a_tool_whose_settings_changed_and_validates_the_ipc_surface() {
     }
 }
 
+/// In a terminal the person types Git commands, so Git may ask there. A diff or merge tool has nobody
+/// who could answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn git_may_ask_for_credentials_in_a_terminal_only() {
+    let f = Fixture::new("file.txt").await;
+    let asks = |kind| tool(kind, "env | grep '^GIT_TERMINAL_PROMPT=' || printf 'may ask'", &[]);
+    let terminal = f
+        .execute(asks(ExternalToolKind::Terminal), ExternalTarget::Repository {})
+        .await;
+    assert_eq!(terminal.output(), "may ask");
+    let editor = f
+        .execute(
+            asks(ExternalToolKind::Editor),
+            working(&f.path, ExternalWorkingArea::Unstaged),
+        )
+        .await;
+    assert_eq!(editor.output().trim(), "GIT_TERMINAL_PROMPT=0");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cancels_running_tools_cleans_materializations_reports_nonzero_exit_and_bounds_output() {

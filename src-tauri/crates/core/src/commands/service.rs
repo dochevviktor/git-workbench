@@ -82,7 +82,7 @@ const REPOSITORY_CHOSEN: [&str; 5] = [REPOSITORY_NAME, "file", "file:name", "sub
 const QUOTED_VALUE_LENGTH: usize = 80;
 
 /// The variables of this process a command inherits. Everything else it sees is a `GW_*` value.
-const INHERITED_ENVIRONMENT: [&str; 20] = [
+const INHERITED_ENVIRONMENT: [&str; 21] = [
     "PATH",
     "HOME",
     "USER",
@@ -93,6 +93,8 @@ const INHERITED_ENVIRONMENT: [&str; 20] = [
     "TMPDIR",
     "SSH_AUTH_SOCK",
     "DISPLAY",
+    // Without it a program cannot use a display that asks for the cookie in another file.
+    "XAUTHORITY",
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
     "XDG_CURRENT_DESKTOP",
@@ -961,10 +963,14 @@ pub struct InteractiveRun {
 /// A program can end and leave the person a window: it handed its files to one that was open, or went
 /// on in the background. What it left running is not touched, and when that still holds the output
 /// of the program, the run goes on until it lets go of it.
+///
+/// `is_terminal` says that the person types commands in it. Git may then ask there for credentials;
+/// everywhere else it has nobody to ask and must not wait for an answer.
 pub async fn run_interactive_program(
     executable: &str,
     args: &[String],
     cwd: &str,
+    is_terminal: bool,
     handle: &OperationHandle,
 ) -> InteractiveRun {
     let ended = |end| InteractiveRun {
@@ -978,7 +984,9 @@ pub async fn run_interactive_program(
         Ok(invocation) => invocation,
         Err(message) => return ended(InteractiveEnd::NotStarted(message)),
     };
-    set_environment(&mut environment, "GIT_TERMINAL_PROMPT".to_owned(), "0".into());
+    if !is_terminal {
+        set_environment(&mut environment, "GIT_TERMINAL_PROMPT".to_owned(), "0".into());
+    }
     if handle.is_cancelled() {
         return ended(InteractiveEnd::Cancelled);
     }
