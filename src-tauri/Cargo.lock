@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "git-workbench"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "arboard",
  "async-trait",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "git-workbench-core"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
