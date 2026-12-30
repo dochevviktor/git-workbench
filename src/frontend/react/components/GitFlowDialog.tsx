@@ -195,6 +195,7 @@ function InitializeGitFlowDialog({
       <dd className="dialog-inline-note">
         If the develop branch does not exist, Git Workbench creates it from the selected production branch.
       </dd>
+      <OmittedNote context={context} />
     </DialogShell>
   );
 }
@@ -255,6 +256,7 @@ function StartGitFlowDialog({
       </dd>
       <dt>Base:</dt>
       <dd>{base ?? 'Unavailable'}</dd>
+      <OmittedNote context={context} />
     </DialogShell>
   );
 }
@@ -360,7 +362,19 @@ function FinishGitFlowDialog({
           </dd>
         </>
       )}
+      <OmittedNote context={context} />
     </DialogShell>
+  );
+}
+
+/** Which branches Git-flow leaves out here, so that a missing one is not a riddle. */
+function OmittedNote({ context }: { readonly context: RepositoryGitFlowContext | undefined }) {
+  if (!context?.omitted) return null;
+  return (
+    <>
+      <dt />
+      <dd className="dialog-inline-note">{context.omitted}</dd>
+    </>
   );
 }
 

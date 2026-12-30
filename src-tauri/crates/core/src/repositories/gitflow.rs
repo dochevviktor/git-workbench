@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::dto::RepositoryHead;
 use crate::error::Error;
+use crate::ipc::strict;
 use crate::ipc::validate::{check, is_reference_name, is_repository_id, is_snapshot, max_len, Validate, Validation};
 use crate::repositories::pending_operation::RepositoryCommitPendingOperation;
 use crate::repositories::reference::CommandCallback;
@@ -164,6 +165,13 @@ pub struct RepositoryGitFlowContext {
     pub capabilities: RepositoryGitFlowCapabilities,
     pub pending_finish: Option<RepositoryGitFlowPendingFinish>,
     pub message: String,
+    /// What the lists above leave out, when they do; `message` says it as well.
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub omitted: Option<String>,
     /// Compare-and-swap token over everything above and the saved finish.
     pub snapshot: String,
 }

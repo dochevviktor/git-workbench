@@ -1788,6 +1788,8 @@ export const repositoryGitFlowContextSchema = z.strictObject({
   capabilities: repositoryGitFlowCapabilitiesSchema,
   pendingFinish: repositoryGitFlowPendingFinishSchema.nullable(),
   message: z.string().max(512),
+  // What the lists above leave out, when they do.
+  omitted: z.string().max(512).optional(),
   snapshot: repositoryDiffSnapshotSchema,
 });
 

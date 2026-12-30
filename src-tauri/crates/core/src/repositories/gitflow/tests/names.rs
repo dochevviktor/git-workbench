@@ -165,6 +165,11 @@ async fn leaves_out_branches_whose_names_cannot_be_used() {
         context.message,
         "Git-flow is ready. Not shown: 2 branches whose names cannot be used with Git-flow here."
     );
+    assert_eq!(usable.omitted, None);
+    assert_eq!(
+        context.omitted.as_deref(),
+        Some("Not shown: 2 branches whose names cannot be used with Git-flow here.")
+    );
 
     // The topic can be finished beside them, and they are not touched.
     let before = flow.state().await;

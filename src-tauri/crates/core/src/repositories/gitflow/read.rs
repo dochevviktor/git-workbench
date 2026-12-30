@@ -217,7 +217,11 @@ pub async fn read_git_flow_context(
         .iter()
         .filter(|branch| !is_reference_name(&branch.name))
         .count();
-    let message = message_with_omissions(configuration.message, unlisted + topics.unusable, topics.omitted);
+    let omitted = omissions(unlisted + topics.unusable, topics.omitted);
+    let message = match &omitted {
+        Some(omitted) => format!("{} {omitted}", configuration.message),
+        None => configuration.message.to_owned(),
+    };
     let branches = topics.listed;
     let clean = !references.dirty && references.untracked_count == 0 && references.conflicted_count == 0;
     let mut capabilities = capabilities_for(
@@ -268,6 +272,7 @@ pub async fn read_git_flow_context(
         capabilities,
         pending_finish: journal.as_ref().map(pending_finish),
         message,
+        omitted,
         snapshot,
     })
 }
@@ -308,6 +313,7 @@ fn conforming(context: RepositoryGitFlowContext) -> Result<RepositoryGitFlowCont
                 && contract_len(&finish.source_full_name) <= FULL_NAME_LIMIT
                 && short(&finish.step)
         })
+        && reason(&context.omitted)
         && short(&context.message);
     if acceptable {
         Ok(context)
@@ -487,7 +493,8 @@ fn flow_branches(branches: &[RepositoryBranch], config: &RepositoryGitFlowConfig
     topics
 }
 
-fn message_with_omissions(message: &str, unusable: usize, omitted: usize) -> String {
+/// What the context leaves out of its lists, as a sentence.
+fn omissions(unusable: usize, omitted: usize) -> Option<String> {
     let mut parts = Vec::new();
     match unusable {
         0 => {}
@@ -499,11 +506,7 @@ fn message_with_omissions(message: &str, unusable: usize, omitted: usize) -> Str
     if omitted > 0 {
         parts.push(format!("{omitted} more topics"));
     }
-    if parts.is_empty() {
-        message.to_owned()
-    } else {
-        format!("{message} Not shown: {}.", parts.join(", "))
-    }
+    (!parts.is_empty()).then(|| format!("Not shown: {}.", parts.join(", ")))
 }
 
 fn capabilities_for(
