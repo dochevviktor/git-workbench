@@ -44,6 +44,21 @@ struct Probe {
     release: Notify,
 }
 
+/// Counts a held command as cancelled when it ends before its release. A read runs several commands
+/// at once, and the first one to see the cancellation ends the others without asking them.
+struct Held<'a> {
+    cancelled: &'a Mutex<usize>,
+    released: bool,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            *self.cancelled.lock().unwrap() += 1;
+        }
+    }
+}
+
 #[async_trait]
 impl GitRun for Probe {
     fn executable(&self) -> String {
@@ -60,12 +75,13 @@ impl GitRun for Probe {
             let released = self.release.notified();
             *self.arrived.lock().unwrap() += 1;
             let token = options.cancel.clone().unwrap_or_default();
+            let mut held = Held {
+                cancelled: &self.cancelled,
+                released: false,
+            };
             tokio::select! {
-                () = token.cancelled() => {
-                    *self.cancelled.lock().unwrap() += 1;
-                    return Err(GitError::Cancelled.into());
-                }
-                () = released => {}
+                () = token.cancelled() => return Err(GitError::Cancelled.into()),
+                () = released => held.released = true,
             }
         }
         self.inner.run(args, options).await
