@@ -230,11 +230,19 @@ pub async fn read_rebase_edit_state(
     if amended.is_some_and(|amended| amended == format!("{stopped}\n{head_commit}")) {
         return Ok(RebaseEditState::ReadyToContinue);
     }
+    // Git records the commit it stopped with. Any other is an amend, whatever it changed.
+    let to_amend = read_git_dir_text(git_dir, "rebase-merge/amend").await;
+    if let Some(to_amend) = to_amend.filter(|commit| is_object_id(commit)) {
+        return Ok(if to_amend == head_commit {
+            RebaseEditState::NeedsAmend
+        } else {
+            RebaseEditState::ReadyToContinue
+        });
+    }
+    // The commit had conflicts, so it is not there to be amended before the rebase continues.
     if stopped == head_commit {
         return Ok(RebaseEditState::NeedsAmend);
     }
-    // `HEAD` also differs when Git replayed the commit onto a new parent before it stopped. Only a
-    // different tree, author or message is an edit.
     let show = |commit: &str| git_args!["show", "-s", "--format=%T%x00%an%x00%ae%x00%B", commit];
     let (original_args, current_args) = (show(&stopped), show(head_commit));
     let (original, current) = tokio::try_join!(

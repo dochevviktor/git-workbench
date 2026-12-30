@@ -303,60 +303,39 @@ async fn an_edit_stop_needs_an_amend_and_is_then_ready_to_continue() {
     assert_eq!(edit_state(&repository).await, RebaseEditState::None);
 }
 
+/// Git tells which commit it stopped with, so nothing has to be compared.
 #[tokio::test]
-async fn an_amend_that_changes_only_the_committer_counts_through_its_record() {
-    let (repository, _) = stopped_at_edit(Before::Kept).await;
-    repository
-        .git(&[
-            "-c",
-            "user.name=New Committer",
+async fn an_amend_made_outside_counts_whatever_it_changed() {
+    for amend in [
+        &["-c", "user.name=New Committer", "commit", "--amend", "--no-edit"][..],
+        &["commit", "--amend", "--no-edit", "--date=2001-01-01T00:00:00Z"],
+        &["commit", "--amend", "-m", "Another message"],
+        &[
             "commit",
-            "--quiet",
-            "--amend",
-            "--no-edit",
-        ])
-        .await;
-    assert_eq!(edit_state(&repository).await, RebaseEditState::NeedsAmend);
-    record_amend(&repository).await;
-    assert_eq!(edit_state(&repository).await, RebaseEditState::ReadyToContinue);
-    // The record is about one result: another HEAD is judged by its content again.
-    repository
-        .git(&[
-            "-c",
-            "user.name=Third Committer",
-            "commit",
-            "--quiet",
-            "--amend",
-            "--no-edit",
-        ])
-        .await;
-    assert_eq!(edit_state(&repository).await, RebaseEditState::NeedsAmend);
-}
-
-#[tokio::test]
-async fn each_part_of_the_edit_signature_counts() {
-    let (repository, _) = stopped_at_edit(Before::Kept).await;
-    repository
-        .git(&["commit", "--quiet", "--amend", "-m", "Another message"])
-        .await;
-    assert_eq!(edit_state(&repository).await, RebaseEditState::ReadyToContinue);
-    repository
-        .git(&["commit", "--quiet", "--amend", "-m", "Add Gamma"])
-        .await;
-    assert_eq!(
-        edit_state(&repository).await,
-        RebaseEditState::NeedsAmend,
-        "the original message is back"
-    );
-    repository
-        .git(&[
-            "commit",
-            "--quiet",
             "--amend",
             "--no-edit",
             "--author=Other Author <other@example.test>",
-        ])
-        .await;
+        ],
+    ] {
+        for before in [Before::Kept, Before::Dropped] {
+            let (repository, _) = stopped_at_edit(before).await;
+            assert_eq!(edit_state(&repository).await, RebaseEditState::NeedsAmend);
+            repository.git(amend).await;
+            assert_eq!(
+                edit_state(&repository).await,
+                RebaseEditState::ReadyToContinue,
+                "{amend:?}"
+            );
+        }
+    }
+}
+
+/// Within the same second an amend that changes nothing makes the same commit.
+#[tokio::test]
+async fn an_amend_that_made_the_same_commit_counts_through_its_record() {
+    let (repository, _) = stopped_at_edit(Before::Kept).await;
+    assert_eq!(edit_state(&repository).await, RebaseEditState::NeedsAmend);
+    record_amend(&repository).await;
     assert_eq!(edit_state(&repository).await, RebaseEditState::ReadyToContinue);
 }
 
@@ -368,12 +347,10 @@ async fn a_commit_replayed_onto_a_new_parent_still_needs_an_amend() {
 }
 
 #[tokio::test]
-async fn a_commit_replayed_onto_a_new_parent_with_a_new_tree_reads_as_edited() {
-    // Dropping an earlier commit changes the tree of the copy the rebase stops at, so the content
-    // comparison takes it for an amend.
+async fn a_commit_replayed_onto_a_new_parent_with_a_new_tree_still_needs_an_amend() {
     let (repository, edited) = stopped_at_edit(Before::Dropped).await;
     assert_ne!(repository.head().await, edited);
-    assert_eq!(edit_state(&repository).await, RebaseEditState::ReadyToContinue);
+    assert_eq!(edit_state(&repository).await, RebaseEditState::NeedsAmend);
 }
 
 #[tokio::test]
@@ -386,6 +363,8 @@ async fn an_edit_stop_needs_every_piece_of_its_evidence() {
     };
     assert_eq!(state(None).await.unwrap(), RebaseEditState::None);
     assert_eq!(state(Some(String::new())).await.unwrap(), RebaseEditState::None);
+    // Without the note of the commit Git stopped with, the commits are compared.
+    std::fs::remove_file(git_file(&repository, "rebase-merge/amend")).unwrap();
     // A commit Git cannot show is not taken for an amended one.
     assert_eq!(state(Some("f".repeat(40))).await.unwrap(), RebaseEditState::NeedsAmend);
 

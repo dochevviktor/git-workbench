@@ -2539,3 +2539,17 @@ async fn an_ignored_file_in_the_way_stops_the_rebase_only_when_its_commit_is_app
     assert_completed(&f.start(&request(&plan, rows)).await.unwrap());
     assert_eq!(f.repository.read("alpha.txt"), "mine\n");
 }
+
+#[tokio::test]
+async fn an_edit_after_a_dropped_commit_waits_for_the_amend() {
+    let f = Fixture::new().await;
+    let plan = f.plan(Some(&f.base)).await;
+    let actions = with_actions(&plan, &[("Alpha", Drop), ("Beta", Edit)]);
+    assert!(!f.start(&request(&plan, actions)).await.unwrap().succeeded);
+    assert_eq!(f.recovery().await.rebase_edit, RebaseEditState::NeedsAmend);
+    assert_eq!(f.commit_context().await.rebase_edit, RebaseEditState::NeedsAmend);
+    f.amend("Beta amended", "").await;
+    assert_eq!(f.recovery().await.rebase_edit, RebaseEditState::ReadyToContinue);
+    f.act(Action::Continue).await.unwrap();
+    assert_eq!(f.subjects(&format!("{}..HEAD~4", f.base)).await, "Beta amended",);
+}
