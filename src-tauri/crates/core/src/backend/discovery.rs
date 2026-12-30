@@ -385,14 +385,23 @@ impl Backend {
     }
 
     /// Why the application does not contact `remote` at its configured URL, if there is a reason.
-    /// A remote Git cannot name has no address it could use.
+    /// With `push` that is every URL Git would push to: `pushurl` and `pushInsteadOf` can name
+    /// others than the one it fetches from. A remote Git cannot name has no address it could use.
     pub async fn configured_url_problem(
         &self,
         cwd: impl AsRef<Path>,
         remote: &str,
+        push: bool,
     ) -> Result<Option<RemoteUrlProblem>> {
-        match self.run_read(&git_args!["remote", "get-url", "--", remote], cwd).await {
-            Ok(result) => Ok(remote_url_problem(trim(&result.text()))),
+        let args = if push {
+            git_args!["remote", "get-url", "--push", "--all", "--", remote]
+        } else {
+            git_args!["remote", "get-url", "--", remote]
+        };
+        match self.run_read(&args, cwd).await {
+            Ok(result) => Ok(trim(&result.text())
+                .split('\n')
+                .find_map(|url| remote_url_problem(url.trim_end_matches('\r')))),
             Err(error) if error.is_git_command() => Ok(Some(RemoteUrlProblem::Invalid)),
             Err(error) => Err(error),
         }

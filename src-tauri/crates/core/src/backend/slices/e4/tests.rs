@@ -238,6 +238,35 @@ async fn refuses_an_existing_local_command_transport_before_running_network_work
     }
 }
 
+/// The push goes to `pushurl`, or where `pushInsteadOf` sends it, not to the URL of a fetch.
+#[tokio::test]
+async fn checks_the_address_a_push_goes_to() {
+    let delete = json!({ "kind": "delete-remote-branch", "remote": "origin", "remoteBranch": "main" });
+    for by_rewriting in [false, true] {
+        let site = Site::published().await;
+        let ran = site.fixture.local.sibling("ran");
+        let command = format!("ext::touch {}", text(&ran));
+        if by_rewriting {
+            let key = format!("url.{command}.pushInsteadOf");
+            site.git(&["config", &key, text(&site.fixture.remote)]).await;
+        } else {
+            site.git(&["config", "remote.origin.pushurl", &command]).await;
+        }
+        site.git(&["config", "protocol.ext.allow", "always"]).await;
+        for request in [push_main(false), delete.clone()] {
+            let refused = site.network(request).await;
+            assert_eq!(refused.status, OperationStatus::Failed);
+            assert!(refused.message.contains("will not run"), "{}", refused.message);
+        }
+        assert!(!ran.exists());
+        // The address of a fetch is another one, and is fine.
+        let fetched = site
+            .network(json!({ "kind": "fetch", "remote": "origin", "prune": false, "tags": false }))
+            .await;
+        assert_eq!(fetched.status, OperationStatus::Succeeded, "{fetched:?}");
+    }
+}
+
 #[tokio::test]
 async fn runs_an_automatic_fetch_after_a_remote_opt_out_is_re_enabled() {
     let app = TestBackend::builder().background_fetch_interval_ms(25).build();

@@ -204,8 +204,12 @@ impl Job {
         } else {
             named.into_iter().collect()
         };
+        let pushes = matches!(
+            &request,
+            RepositoryNetworkRequest::Push(_) | RepositoryNetworkRequest::DeleteRemoteBranch(_)
+        );
         for remote in contacted {
-            if let Some(problem) = backend.configured_url_problem(&cwd, remote).await? {
+            if let Some(problem) = backend.configured_url_problem(&cwd, remote, pushes).await? {
                 return Ok(refused_url(remote, problem));
             }
         }
@@ -388,7 +392,7 @@ impl Job {
             .as_deref()
             .filter(|remote| !named && !remote.is_empty());
         if let Some(remote) = upstream {
-            if let Some(problem) = backend.configured_url_problem(cwd, remote).await? {
+            if let Some(problem) = backend.configured_url_problem(cwd, remote, false).await? {
                 return Ok(refused_url(remote, problem));
             }
         }
@@ -514,7 +518,7 @@ async fn fast_forward(
     if context.pending_operation.is_some() {
         return Err(Error::operation_failed("Finish the pending Git operation first."));
     }
-    if let Some(problem) = backend.configured_url_problem(cwd, upstream_remote).await? {
+    if let Some(problem) = backend.configured_url_problem(cwd, upstream_remote, false).await? {
         return Ok(refused_url(upstream_remote, problem));
     }
     let runner = backend.runner();
