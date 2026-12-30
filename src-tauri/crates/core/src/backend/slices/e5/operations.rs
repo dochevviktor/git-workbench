@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{recovery_context, reference_context};
 use crate::backend::{map_git_failure, Backend, MutationTrust};
-use crate::dto::{FailureReason, OperationKind, OperationSource, RepositoryOperation};
+use crate::dto::{FailureReason, OperationKind, OperationSource, RepositoryHead, RepositoryOperation};
 use crate::error::{Error, Result};
 use crate::ipc::{Caller, OwnerId};
 use crate::operations::{OperationDescriptor, OperationOutcome};
@@ -129,6 +129,16 @@ pub(super) async fn merge_rebase_preview(
         })
 }
 
+/// The title of a rebase of `head` on `source`.
+fn rebase_title(head: &RepositoryHead, source: &str) -> String {
+    let branch = head.name.as_deref().unwrap_or("current branch");
+    format!("Rebase '{branch}' on '{source}'")
+}
+
+fn reset_title(head: &RepositoryHead, mode: &str) -> String {
+    format!("Reset '{}' ({mode})", head.name.as_deref().unwrap_or("HEAD"))
+}
+
 pub(super) fn start_merge_rebase(
     backend: &Arc<Backend>,
     caller: Caller,
@@ -138,14 +148,11 @@ pub(super) fn start_merge_rebase(
     let source = short_source(request.action.source_full_name());
     let (kind, title, command) = match request.action.kind() {
         MergeRebaseKind::Merge => (OperationKind::Merge, format!("Merge '{source}'"), "git merge"),
-        MergeRebaseKind::Rebase => {
-            let branch = cached.summary.head.name.as_deref().unwrap_or("current branch");
-            (
-                OperationKind::Rebase,
-                format!("Rebase '{branch}' on '{source}'"),
-                "git rebase",
-            )
-        }
+        MergeRebaseKind::Rebase => (
+            OperationKind::Rebase,
+            rebase_title(&cached.summary.head, source),
+            "git rebase",
+        ),
     };
     let descriptor = OperationDescriptor {
         owner_id: caller.owner_id,
@@ -160,6 +167,13 @@ pub(super) fn start_merge_rebase(
         work.with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
             let session = work.worktree_session(caller.owner_id, &request.id).await?;
             let context = reference_context(&session, &request.id)?;
+            if request.action.kind() == MergeRebaseKind::Rebase {
+                // Another branch may have been checked out outside the application.
+                handle.set_title(&rebase_title(
+                    &context.head,
+                    short_source(request.action.source_full_name()),
+                ));
+            }
             run_merge_rebase(work.runner().as_ref(), &context, &request.action, &handle)
                 .await
                 .map_err(merge_rebase_failure)
@@ -198,9 +212,8 @@ pub(super) fn start_history_operation(
     let action = &request.action;
     let (kind, title) = match action.kind() {
         RepositoryHistoryOperationKind::Reset => {
-            let branch = cached.summary.head.name.as_deref().unwrap_or("HEAD");
             let mode = action.mode().map_or("", |mode| mode.as_str());
-            (OperationKind::Reset, format!("Reset '{branch}' ({mode})"))
+            (OperationKind::Reset, reset_title(&cached.summary.head, mode))
         }
         RepositoryHistoryOperationKind::CherryPick => (
             OperationKind::CherryPick,
@@ -228,6 +241,9 @@ pub(super) fn start_history_operation(
                 action: request.action.clone(),
                 handle: handle.clone(),
             };
+            if let Some(mode) = request.action.mode() {
+                handle.set_title(&reset_title(&input.context.head, mode.as_str()));
+            }
             run_history_operation(work.runner().as_ref(), &input)
                 .await
                 .map_err(|error| {

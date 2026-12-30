@@ -264,6 +264,13 @@ impl OperationHandle {
         self.inner.update(&self.id, |entry| entry.operation.command = command);
     }
 
+    /// Corrects the title once the work knows more than the request did.
+    pub fn set_title(&self, title: &str) {
+        let title = bounded(title, 512);
+        self.inner
+            .update_running(&self.id, |entry| entry.operation.title = title);
+    }
+
     pub fn set_progress(&self, progress: Option<OperationProgress>) {
         let progress = progress
             .map(|progress| OperationProgress {

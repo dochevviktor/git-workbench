@@ -444,6 +444,38 @@ async fn operations_carry_the_kind_title_and_command_of_the_original_and_end_ref
     assert_eq!(f.git(&["status", "--porcelain"]).await, "");
 }
 
+/// The request is accepted before the repository is read again, so its title can only be corrected.
+#[tokio::test]
+async fn a_title_names_the_branch_that_is_checked_out_now() {
+    let f = Fixture::over(TempRepo::with_commit().await).await;
+    let base = f.repository.head().await;
+    f.git(&["branch", "other"]).await;
+    f.git(&["checkout", "--quiet", "-b", "topic"]).await;
+    let request = json!({ "id": f.id, "kind": "reset", "targetCommitId": base, "mode": "soft" });
+    let preview = f.value(REPOSITORY_GET_HISTORY_OPERATION_PREVIEW, request).await;
+    let action = json!({
+        "kind": "reset", "targetCommitId": base, "mode": "soft", "snapshot": preview["snapshot"],
+        "confirmDiscard": false,
+    });
+    f.git(&["checkout", "--quiet", "main"]).await;
+    let reset = f
+        .operation(
+            REPOSITORY_START_HISTORY_OPERATION,
+            json!({ "id": f.id, "action": action }),
+        )
+        .await;
+    assert_eq!(reset.title, "Reset 'main' (soft)");
+
+    f.git(&["checkout", "--quiet", "topic"]).await;
+    let action = json!({
+        "kind": "rebase", "sourceFullName": "refs/heads/other", "snapshot": "a".repeat(64), "autostash": false,
+    });
+    let rebase = f
+        .operation(REPOSITORY_START_MERGE_REBASE, json!({ "id": f.id, "action": action }))
+        .await;
+    assert_eq!(rebase.title, "Rebase 'topic' on 'other'");
+}
+
 #[tokio::test]
 async fn a_preview_says_why_a_merge_or_a_rebase_cannot_be_predicted() {
     let f = Fixture::over(TempRepo::with_commit().await).await;
