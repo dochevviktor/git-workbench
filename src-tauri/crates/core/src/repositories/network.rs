@@ -875,6 +875,7 @@ const MISSING_ON_REMOTE: &str =
 
 /// Turns Git's transport and receive-pack messages into one actionable sentence.
 pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFailure {
+    let output = &without_file_lists(output);
     let plain = |reason, message| NetworkFailure {
         reason,
         message,

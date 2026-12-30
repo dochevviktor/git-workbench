@@ -272,6 +272,18 @@ fn classifies_the_refusals_a_remote_can_answer_with() {
     assert_eq!(reason(Fetch, "something unexpected"), Other);
 }
 
+/// Git lists the files of a refusal, one to a line that starts with a tab.
+#[test]
+fn a_file_name_does_not_decide_what_went_wrong() {
+    let output = "error: Your local changes to the following files would be overwritten by merge:\n\
+                  \tnotes/authentication failed.md\n\tconnection refused.txt\n\tPermission denied (publickey)\n\
+                  Please commit your changes or stash them before you merge.\nAborting";
+    for kind in [OperationKind::Pull, OperationKind::Fetch] {
+        let failure = classify_network_failure(kind, output);
+        assert_eq!(failure.reason, FailureReason::LocalChanges, "{}", failure.message);
+    }
+}
+
 #[test]
 fn classifies_expired_credentials_as_authentication() {
     for status in [401, 403] {
