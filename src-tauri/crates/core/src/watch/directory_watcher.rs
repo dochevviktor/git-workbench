@@ -6,10 +6,9 @@
 //! every directory is watched, every 30 seconds otherwise, 30 seconds after the start, and when the
 //! owner asks for one ([`DirectoryWatcher::refresh`]).
 //!
-//! Every directory gets its own non-recursive native watch, except on Windows. A watch is an open
-//! directory there, and Windows renames no directory in which another one is open, so one recursive
-//! watch serves a whole root ([`Hub::recursive`]) and the directories decide only what is reported.
-//! The walk that finds them is bounded, so that a very large tree costs a fixed amount instead of
+//! On Linux every directory gets its own native watch. On Windows and macOS one recursive watch
+//! serves a whole root ([`Hub::recursive`]), and the directories decide only what is reported. The
+//! walk that finds them is bounded, so that a very large tree costs a fixed amount instead of
 //! exhausting the operating system's watch limit:
 //!
 //! - on Linux, the watchers of one [`WatchHub`] together take no more than half of the user's
@@ -29,7 +28,7 @@
 //! All watchers created from one [`WatchHub`] share a single native watch instance and its one
 //! thread, however many repositories are open: on Linux a user has few such instances (128 by
 //! default, shared with every other program). A directory that several watchers want is watched
-//! once and reported to each of them.
+//! once and reported to each of them. On macOS every watcher has its own ([`WatchHub::instance`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -148,7 +147,17 @@ impl WatchHub {
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
         inotify::measure();
-        Self::of(Hub::new(cfg!(windows)))
+        Self::of(Hub::new(cfg!(any(windows, target_os = "macos"))))
+    }
+
+    /// The native instance for a new watcher. FSEvents ends its event stream and starts another one
+    /// when the watched paths change, and what it has not reported by then is lost. So that no
+    /// watcher loses events because another one starts or stops, each has its own stream on macOS.
+    fn instance(&self) -> Arc<Hub> {
+        if cfg!(target_os = "macos") {
+            return Arc::new(Hub::new(self.hub.recursive));
+        }
+        Arc::clone(&self.hub)
     }
 
     fn of(hub: Hub) -> Self {
@@ -203,7 +212,7 @@ impl DirectoryWatcher {
         changed: impl Fn(WatchMode) + Send + Sync + 'static,
         limit: Limit,
     ) -> Self {
-        let hub = Arc::clone(&hub.hub);
+        let hub = hub.instance();
         let open = move |sink| Some(Box::new(Hub::join(&hub, sink)) as Box<dyn Backend>);
         Self::start(roots, Box::new(changed), limit, Box::new(open))
     }
@@ -716,6 +725,12 @@ struct Instance {
 /// One native watcher for any number of [`DirectoryWatcher`]s.
 struct Hub {
     /// One native watch covers a root and everything below it, instead of one for each directory.
+    /// On Windows a watch is an open directory, and no directory in which another one is open can
+    /// be renamed. On macOS every new directory would end the event stream ([`WatchHub::instance`]).
+    ///
+    /// A walk applies its changes all at once then, because only the end shows what one watch has to
+    /// cover. Otherwise a watch is installed before its directory is listed, which leaves no gap
+    /// between the listing and the first event.
     recursive: bool,
     /// Held across calls into the native watcher, which wait for its thread. That thread never
     /// takes this lock.
@@ -959,14 +974,6 @@ impl Hub {
         WATCH_LIMIT
     }
 
-    /// Whether a walk applies all of its changes at once. FSEvents restarts its event stream for
-    /// every change to the set of watched paths, and what a recursive watch covers is known only at
-    /// the end. Elsewhere a watch is installed before its directory is listed, which leaves no gap
-    /// between the listing and the first event.
-    fn is_batched(&self) -> bool {
-        cfg!(target_os = "macos") || self.recursive
-    }
-
     /// Fails when the operating system has no watch instance left to give.
     fn open(&self) -> Option<Instance> {
         // The routes, not the hub: the watcher's thread must never be the one to drop the watcher.
@@ -1138,6 +1145,11 @@ impl Hub {
             .collect();
         let wanted = lock(&self.routes).trees();
         let Instance { watcher, trees } = instance;
+        let is_in_line = |(path, mode): (&PathBuf, _)| trees.get(path) == Some(mode) && !named.contains(path);
+        if trees.len() == wanted.len() && wanted.iter().all(is_in_line) {
+            // The next line alone would end the event stream of FSEvents.
+            return commit;
+        }
         let mut paths = watcher.paths_mut();
         // Never watched twice, as in `carry_out`. Where a watch has its own handle, one that is not
         // wanted any more stays until the others are there, so that nothing is missed in between.
@@ -1237,7 +1249,7 @@ struct HubBackend {
 impl Backend for HubBackend {
     fn watch(&mut self, path: &Path) -> bool {
         let change = Queued::Watch(path.to_owned());
-        if self.hub.is_batched() {
+        if self.hub.recursive {
             self.queued.push(change);
             return true;
         }
@@ -1252,7 +1264,7 @@ impl Backend for HubBackend {
             path: path.to_owned(),
             replaced,
         };
-        if self.hub.is_batched() {
+        if self.hub.recursive {
             self.queued.push(change);
         } else {
             self.hub.apply(self.id, vec![change], &mut self.may_open);

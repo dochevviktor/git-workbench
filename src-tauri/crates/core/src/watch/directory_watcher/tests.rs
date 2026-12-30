@@ -174,7 +174,7 @@ fn hub() -> &'static WatchHub {
     HUB.get_or_init(WatchHub::new)
 }
 
-/// A hub that watches the way it does on Windows, on every system.
+/// A hub that watches the way it does on Windows and macOS, on every system.
 fn recursive_hub() -> &'static WatchHub {
     static HUB: std::sync::OnceLock<WatchHub> = std::sync::OnceLock::new();
     HUB.get_or_init(new_recursive_hub)
@@ -187,7 +187,7 @@ fn new_recursive_hub() -> WatchHub {
 /// Runs tests with a watch for each directory, and with one for each root.
 macro_rules! with_each_hub {
     ($($name:ident,)*) => {
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         mod by_directory {
             $(#[tokio::test]
             async fn $name() {
@@ -215,6 +215,7 @@ with_each_hub! {
 }
 
 /// What the hub watches natively.
+#[cfg(not(target_os = "macos"))]
 fn trees(hub: &WatchHub) -> Vec<(PathBuf, RecursiveMode)> {
     let native = lock(&hub.hub.native);
     let trees = native.iter().flat_map(|instance| &instance.trees);
@@ -754,7 +755,9 @@ async fn watchers_of_one_hub_share_the_native_watch_of_a_directory() {
     assert!(lock(&hub.hub.routes).paths.is_empty());
 }
 
-// Windows renames no directory in which another one is open.
+// Windows renames no directory in which another one is open. On macOS the watchers of a hub have
+// nothing in common.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn one_recursive_watch_serves_everything_below_a_root() {
     use RecursiveMode::{NonRecursive, Recursive};
@@ -801,6 +804,7 @@ async fn one_recursive_watch_serves_everything_below_a_root() {
 }
 
 /// Windows reports a change of an entry for the directory it is in as well.
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn a_directory_whose_entries_changed_is_not_a_change_of_its_own() {
     let root = temporary_directory("workbench-watcher-entries-");
