@@ -114,13 +114,12 @@ async fn read_history_page(
             mode: request.mode,
             sort_order: request.sort_order,
         };
-        let page = read_repository_history(&read.runner(backend), input)
-            .await
-            .map_err(|error| map_git_failure(error, "Git could not read the selected repository history."))?;
+        let page = read_repository_history(&read.runner(backend), input).await?;
         same_tab(backend, owner_id, &request.id, generation)?;
         Ok(page)
     })
     .await
+    .map_err(|error| map_git_failure(error, "Git could not read the selected repository history."))
 }
 
 async fn read_file_history_of(

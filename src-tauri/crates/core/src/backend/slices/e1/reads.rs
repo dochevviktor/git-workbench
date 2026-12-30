@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::{Backend, Extension};
-use crate::error::{Error, Result};
+use crate::error::{Error, GitError, Result};
 use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::OwnerId;
 
@@ -180,15 +180,20 @@ impl ActiveRead {
         }
     }
 
-    /// Runs an investigation, which is cancelled when it takes too long.
+    /// Runs an investigation. One that takes too long is cancelled and fails with a timeout.
     pub(super) async fn within_limit<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::pin!(work);
         tokio::select! {
             biased;
             result = &mut work => return result,
-            () = tokio::time::sleep(INVESTIGATION_LIMIT) => self.cancel.cancel(),
+            () = tokio::time::sleep(INVESTIGATION_LIMIT) => {}
         }
-        work.await
+        let too_slow = !self.cancel.is_cancelled();
+        self.cancel.cancel();
+        match work.await {
+            Err(error) if too_slow && error.is_cancelled() => Err(GitError::Timeout.into()),
+            result => result,
+        }
     }
 }
 

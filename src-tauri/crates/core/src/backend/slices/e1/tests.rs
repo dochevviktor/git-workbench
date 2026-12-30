@@ -236,6 +236,32 @@ async fn slow_reads_of_one_tab_leave_the_other_tabs_their_places() {
 }
 
 #[tokio::test]
+async fn an_investigation_that_takes_too_long_is_not_called_cancelled() {
+    for (channel, request) in [
+        (REPOSITORY_GET_HISTORY, None),
+        (REPOSITORY_GET_FILE_HISTORY, Some("file.txt")),
+        (REPOSITORY_GET_BLAME, Some("file.txt")),
+    ] {
+        let f = Fixture::new().await;
+        let commit = f.repository.head().await;
+        f.hold(Some(if request.is_some() { "file.txt" } else { "for-each-ref" }));
+        let request = request.map_or_else(|| f.history(), |path| f.at(&commit, path));
+        let slow = f.send(channel, request);
+        f.arrived(1).await;
+        // The clock stands still for everything but this limit.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(21)).await;
+        tokio::time::resume();
+        refused(
+            slow.await.unwrap(),
+            ErrorCode::OperationFailed,
+            "Git took too long to respond.",
+        );
+        assert!(f.cancelled() > 0, "{channel}");
+    }
+}
+
+#[tokio::test]
 async fn an_expired_reflog_invents_no_lost_revision() {
     let f = Fixture::new().await;
     let base = f.repository.head().await;
