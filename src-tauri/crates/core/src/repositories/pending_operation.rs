@@ -365,15 +365,29 @@ pub async fn read_operation_info(runner: &dyn GitRun, cwd: &Path, git_dir: &Path
 }
 
 /// The commit a pseudo-reference file names: by reference when one leads to it, otherwise by its
-/// abbreviated ID.
+/// abbreviated ID. Without that file, as in a `--no-commit` operation, it is the commit the
+/// sequencer stopped at.
 async fn selected_commit_label(runner: &dyn GitRun, cwd: &Path, git_dir: &Path, file: &str) -> Result<String> {
-    Ok(match name_text(git_dir, file).await {
+    let commit = match name_text(git_dir, file).await {
+        Some(commit) => Some(commit),
+        None => current_sequencer_commit(git_dir).await,
+    };
+    Ok(match commit {
         Some(commit) => match name_revision(runner, cwd, &commit).await? {
             Some(name) => name,
             None => truncate_utf16(&commit, 7).to_owned(),
         },
         None => String::from("selected commit"),
     })
+}
+
+/// The commit of the first step the sequencer has not finished, as Git abbreviated it.
+async fn current_sequencer_commit(git_dir: &Path) -> Option<String> {
+    let todo = read_git_dir_text(git_dir, "sequencer/todo").await?;
+    let step = todo.lines().find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let commit = step.split(' ').nth(1)?;
+    let is_commit = (4..=64).contains(&commit.len()) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    is_commit.then(|| commit.to_owned())
 }
 
 async fn name_revision(runner: &dyn GitRun, cwd: &Path, revision: &str) -> Result<Option<String>> {

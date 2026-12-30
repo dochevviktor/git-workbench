@@ -443,8 +443,14 @@ async fn a_no_commit_cherry_pick_conflict_is_one_operation_until_it_is_quit() {
     assert!(!path_exists(&git_file(&repository, "CHERRY_PICK_HEAD")).await);
     assert_eq!(pending(&repository).await, Some(Pending::CherryPick));
     assert_eq!(single_no_commit(&repository).await, Some(Pending::CherryPick));
-    // Git names no picked commit in this state.
-    assert_eq!(info(&repository).await.theirs_label, "Cherry-picked 'selected commit'");
+    // Only the sequencer's list names the commit in this state.
+    assert_eq!(info(&repository).await.theirs_label, "Cherry-picked 'feature'");
+    let commit = repository.git(&["rev-parse", "feature"]).await;
+    repository.git(&["branch", "--quiet", "-m", "feature", "topic"]).await;
+    assert_eq!(info(&repository).await.theirs_label, "Cherry-picked 'topic'");
+    repository.git(&["branch", "--quiet", "-D", "topic"]).await;
+    let label = format!("Cherry-picked '{}'", &commit[..7]);
+    assert_eq!(info(&repository).await.theirs_label, label);
 
     repository.write("file.txt", "resolved\n");
     repository.git(&["add", "--", "file.txt"]).await;
@@ -537,6 +543,8 @@ async fn a_series_of_reverts_stays_pending_between_its_commits() {
     stops(&repository, &["revert", "--no-edit", "HEAD~1", "HEAD~2"]).await;
     std::fs::remove_file(git_file(&repository, "REVERT_HEAD")).unwrap();
     assert_eq!(pending(&repository).await, Some(Pending::Revert));
+    assert_eq!(info(&repository).await.theirs_label, "Reverted 'main~1'");
+    write_git_file(&repository, "sequencer/todo", "revert --help\n");
     assert_eq!(info(&repository).await.theirs_label, "Reverted 'selected commit'");
 }
 
