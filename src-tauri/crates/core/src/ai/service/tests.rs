@@ -562,16 +562,19 @@ async fn rejects_invalid_key_files_cancels_a_late_native_chooser_and_never_persi
     });
     tokio::pin!(pending);
     assert!(poll!(&mut pending).is_pending());
-    f.service.disable();
-    // The chooser is still on screen, so its setup is still open.
     assert_eq!(
         unavailable(without_files(&f.service, 2, ollama("m")).await),
         "Finish or cancel the open AI setup first."
     );
-    choose_late.send(f.key_path.clone()).unwrap();
+    f.service.disable();
+    // The chooser is still on screen, but its setup is over, and another window can set up AI.
     assert_eq!(unavailable(pending.await), ABORTED);
     assert!(!f.service.settings().enabled);
-    without_files(&f.service, 2, ollama("m")).await.unwrap();
+    let settings = without_files(&f.service, 2, ollama("m")).await.unwrap();
+    // The answer comes too late and changes nothing.
+    let _ = choose_late.send(f.key_path.clone());
+    assert_eq!(f.service.settings(), settings);
+    assert!(f.service.state().pending.is_empty());
 
     let fresh = service_with(&f.generate).settings();
     assert_eq!(

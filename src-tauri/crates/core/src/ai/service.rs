@@ -361,8 +361,8 @@ impl AiService {
     /// Sets up and enables a provider. `pick_file` shows a native file chooser and answers `None`
     /// when the user dismissed it, which leaves the previous configuration as it was.
     ///
-    /// Only one setup is open at a time. A setup that was cancelled while its chooser is on screen
-    /// stays open until the chooser answers.
+    /// Only one setup is open at a time. One that is cancelled while its chooser is on screen ends
+    /// then, and whatever the chooser answers later is ignored.
     ///
     /// Success ends every preview and generation in progress under the previous configuration, in
     /// every window, and invalidates its previews. Model discoveries go on.
@@ -411,8 +411,7 @@ impl AiService {
             }
         };
         if is_agent && (executable.as_deref().is_none_or(str::is_empty) || request.select_executable) {
-            let selected = pick_file(AiFileKind::Executable).await?;
-            still_wanted(cancel)?;
+            let selected = unless_cancelled(cancel, pick_file(AiFileKind::Executable)).await?;
             let Some(selected) = selected else {
                 return Ok(self.settings());
             };
@@ -420,8 +419,7 @@ impl AiService {
         }
         if matches!(provider, AiProviderId::OpenAi | AiProviderId::Cursor) {
             if key.is_none() || request.replace_key {
-                let selected = pick_file(AiFileKind::Key).await?;
-                still_wanted(cancel)?;
+                let selected = unless_cancelled(cancel, pick_file(AiFileKind::Key)).await?;
                 let Some(selected) = selected else {
                     return Ok(self.settings());
                 };
@@ -670,6 +668,18 @@ fn still_wanted(cancel: &CancellationToken) -> Result<()> {
         return Err(Error::unavailable("The AI request was cancelled or timed out."));
     }
     Ok(())
+}
+
+/// The answer of a file chooser, or an error as soon as the setup is cancelled: a chooser stays on
+/// screen until the user closes it, and nobody else could set up AI until then.
+async fn unless_cancelled<T>(cancel: &CancellationToken, chosen: impl Future<Output = Result<T>>) -> Result<T> {
+    let chosen = tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        chosen = chosen => Some(chosen?),
+    };
+    still_wanted(cancel)?;
+    chosen.ok_or_else(|| Error::internal("The file chooser gave no answer."))
 }
 
 /// Awaits `work` to its end. When `timeout` passes first, `cancel` is cancelled and the work is
