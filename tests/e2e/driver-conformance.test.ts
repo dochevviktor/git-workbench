@@ -470,6 +470,20 @@ test('pointer actions are real input and wait for the element', async () => {
     await application.desktop.setZoom(1);
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
 
+    // The layout moves while the button is held: no click reaches the element, so it is repeated.
+    await clearEvents(page);
+    await target.evaluate((element) =>
+      element.addEventListener('mousedown', () => ((element as HTMLElement).style.marginTop = '90px'), {
+        once: true,
+      }),
+    );
+    await target.click();
+    expect((await events(page)).filter((event) => /^(?:mousedown|click):target:/u.test(event))).toEqual([
+      'mousedown:target:trusted:button0:detail1',
+      'mousedown:target:trusted:button0:detail1',
+      'click:target:trusted:button0:detail1',
+    ]);
+
     // HTML drag and drop of a draggable element.
     await clearEvents(page);
     await root.locator('#drag-a').dragTo(root.locator('#drop-b'));

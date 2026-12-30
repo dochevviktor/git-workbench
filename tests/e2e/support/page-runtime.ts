@@ -240,22 +240,50 @@ export function installRuntime(InjectedScript: any, name: string): void {
     if (typeof located === 'string') return { status: located, log };
     const point = { x: Math.round(located.point.x), y: Math.round(located.point.y) };
     if (!options.force) {
-      interceptor?.stop();
-      interceptor = undefined;
+      finish();
       const handle = injected.setupHitTargetInterceptor(element, options.action, point, !!options.trial);
       if (handle === 'error:notconnected') return { status: handle, log };
       if (typeof handle === 'string') return { status: 'intercepted', by: handle, log };
       interceptor = handle;
+      if (options.action === 'mouse' && !options.trial) released = watchRelease(element, point);
     }
     return { status: 'ready', point, box: located.box, log };
+  };
+
+  /**
+   * The interceptor looks only at where the pointer was pressed. When the layout moves before it is
+   * released, the browser sends the click to an element around both places, and nothing happens.
+   */
+  let released: (() => boolean) | undefined;
+  const watchRelease = (element: Element, point: { x: number; y: number }): (() => boolean) => {
+    let hit = false;
+    let missed = false;
+    const listener = (event: MouseEvent) => {
+      if (!event.isTrusted || !element.isConnected) return;
+      const box = element.getBoundingClientRect();
+      const inside =
+        point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom;
+      if (inside || element.contains(event.composedPath()[0] as Node)) hit = true;
+      else missed = true;
+    };
+    window.addEventListener('click', listener, { capture: true });
+    return () => {
+      window.removeEventListener('click', listener, { capture: true });
+      return missed && !hit;
+    };
   };
 
   /** What the page saw of the pointer action: `done`, or what took the events instead. */
   const finish = (): any => {
     const result = interceptor ? interceptor.stop() : 'done';
+    const missed = released?.() ?? false;
     interceptor = undefined;
-    if (result === 'done') return { status: 'done' };
-    return { status: 'intercepted', by: result.hitTargetDescription ?? String(result) };
+    released = undefined;
+    if (result !== 'done')
+      return { status: 'intercepted', by: result.hitTargetDescription ?? String(result) };
+    return missed
+      ? { status: 'intercepted', by: 'the element moved during the click, which' }
+      : { status: 'done' };
   };
 
   // Other actions -------------------------------------------------------------------------------
