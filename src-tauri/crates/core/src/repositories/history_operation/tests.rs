@@ -2769,3 +2769,30 @@ async fn a_hard_reset_names_the_staged_commit_of_a_submodule() {
     assert!(outcome.output.contains(&format!("libs/module: {staged} was staged")));
     assert!(repository.path.join("libs/module").is_dir());
 }
+
+#[tokio::test]
+async fn a_pick_that_stops_at_conflicts_git_resolved_itself_says_so() {
+    let repository = TempRepo::init().await;
+    repository.commit_file("value.txt", "base\n", "Base").await;
+    repository.git(&["checkout", "--quiet", "-b", "feature"]).await;
+    let source = repository.commit_file("value.txt", "feature\n", "Feature").await;
+    repository.git(&["checkout", "--quiet", "main"]).await;
+    let before = repository.commit_file("value.txt", "main\n", "Main").await;
+    repository.git(&["config", "rerere.enabled", "true"]).await;
+    repository.git(&["config", "rerere.autoUpdate", "true"]).await;
+    assert!(repository.try_git(&["cherry-pick", &source]).await.is_err());
+    repository.write("value.txt", "both\n");
+    repository.git(&["add", "value.txt"]).await;
+    repository.git(&["commit", "--quiet", "--message", "Picked"]).await;
+    repository.git(&["reset", "--quiet", "--hard", &before]).await;
+    let bench = Bench::new(repository);
+    let outcome = bench.perform(&pick(&source), COMMIT).await;
+    assert_failed(
+        &outcome,
+        FailureReason::Conflict,
+        "Cherry-pick stopped. Git resolved and staged the conflicts as they were resolved before. Review them in Local \
+         Changes, then continue or abort from Recovery.",
+    );
+    bench.recover(RepositoryRecoveryAction::Continue, None).await;
+    assert_eq!(bench.repository.read("value.txt"), "both\n");
+}

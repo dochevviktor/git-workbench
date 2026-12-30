@@ -1931,3 +1931,67 @@ fn the_operation_can_run_on_any_thread() {
         }));
     }
 }
+
+/// `base.txt` conflicts, and the way it was resolved once is recorded.
+async fn resolved_before() -> Bench {
+    let bench = Bench::conflicting().await;
+    let repository = &bench.repository;
+    repository.git(&["config", "rerere.enabled", "true"]).await;
+    repository.git(&["config", "rerere.autoUpdate", "true"]).await;
+    assert!(repository.try_git(&["merge", "feature"]).await.is_err());
+    repository.write("base.txt", "both\n");
+    repository.git(&["add", "base.txt"]).await;
+    repository.git(&["commit", "--quiet", "--message", "merged"]).await;
+    repository.git(&["reset", "--quiet", "--hard", &bench.before]).await;
+    bench
+}
+
+#[tokio::test]
+async fn a_stop_at_conflicts_git_resolved_itself_says_so() {
+    for (change, message) in [
+        (
+            merge("default"),
+            "Merge stopped. Git resolved and staged the conflicts as they were resolved before. Review them in Local \
+             Changes, then continue or abort from Recovery.",
+        ),
+        (
+            rebase(),
+            "Rebase stopped. Git resolved and staged the conflicts as they were resolved before. Review them in Local \
+             Changes, then continue or abort from Recovery.",
+        ),
+    ] {
+        let bench = resolved_before().await;
+        let outcome = assert_failed(bench.run(change).await, FailureReason::Conflict, message);
+        assert!(outcome.output.contains("base.txt"), "{}", outcome.output);
+        assert_eq!(bench.state().await.status, "M  base.txt");
+        bench.worktree().recover(Action::Continue).await.unwrap();
+        assert_eq!(bench.repository.read("base.txt"), "both\n");
+        assert_eq!(bench.state().await.pending, None);
+    }
+}
+
+/// A hook that refuses the merge commit stops at a merge without conflicts.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_merge_without_conflicts_is_not_said_to_have_had_any() {
+    let bench = resolved_before().await;
+    bench
+        .repository
+        .git(&["checkout", "--quiet", "-b", "other", "main~1"])
+        .await;
+    bench.repository.commit_file("more.txt", "more\n", "more").await;
+    bench.repository.git(&["checkout", "--quiet", "main"]).await;
+    bench
+        .repository
+        .git(&["branch", "--quiet", "--force", "feature", "other"])
+        .await;
+    super::fixtures::hook(&bench.repository, "commit-msg", "exit 1");
+    let outcome = bench.run(merge("default")).await.unwrap();
+    assert!(!outcome.succeeded);
+    assert_eq!(
+        outcome.failure_reason,
+        Some(FailureReason::Other),
+        "{}",
+        outcome.message
+    );
+}

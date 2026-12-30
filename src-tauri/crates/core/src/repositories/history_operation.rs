@@ -31,6 +31,7 @@ use super::files_in_the_way::{refuse_overwriting_ignored, Incoming};
 use super::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, RepositoryIntegrationPreview,
 };
+use super::interactive_rebase::{conflicts_were_reused, REUSED_RESOLUTIONS};
 use super::network::display_output;
 use super::pending_operation::{detect_pending_operation, RepositoryCommitPendingOperation};
 use super::recovery::{
@@ -1534,6 +1535,16 @@ async fn pick_failure(
         return Err(error);
     };
     let output = display_output(&failure.stdout, &failure.stderr);
+    if pending && !conflicted && conflicts_were_reused(runner, &context.cwd).await {
+        return Ok(OperationOutcome::failed(
+            format!(
+                "{} stopped. {REUSED_RESOLUTIONS} Review them in Local Changes, then continue or abort from Recovery.",
+                command.name()
+            ),
+            output,
+        )
+        .reason(FailureReason::Conflict));
+    }
     Ok(if conflicted {
         OperationOutcome::failed(
             format!(

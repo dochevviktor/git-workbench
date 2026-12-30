@@ -15,9 +15,10 @@ use crate::repositories::history_operation::{
     RepositoryHistoryOperationRequest, StaleHistoryOperationError,
 };
 use crate::repositories::interactive_rebase::{
-    has_conflicts, read_interactive_rebase_plan, run_interactive_rebase, InteractiveRebaseContext,
-    InteractiveRebaseRequestError, RepositoryInteractiveRebasePlan, RepositoryInteractiveRebasePlanRequest,
-    RepositoryInteractiveRebaseRequest, StaleInteractiveRebasePlanError,
+    conflicts_were_reused, has_conflicts, read_interactive_rebase_plan, run_interactive_rebase,
+    InteractiveRebaseContext, InteractiveRebaseRequestError, RepositoryInteractiveRebasePlan,
+    RepositoryInteractiveRebasePlanRequest, RepositoryInteractiveRebaseRequest, StaleInteractiveRebasePlanError,
+    REUSED_RESOLUTIONS,
 };
 use crate::repositories::merge_rebase::{
     read_merge_rebase_preview, run_merge_rebase, MergeRebaseKind, MergeRebaseRequestError,
@@ -99,6 +100,16 @@ pub(super) fn start_recovery(
                         request.action,
                         RepositoryRecoveryAction::Continue | RepositoryRecoveryAction::Skip
                     );
+                    if goes_on && conflicts_were_reused(work.runner().as_ref(), context.cwd).await {
+                        return Ok(OperationOutcome::failed(
+                            format!(
+                                "The next commit stopped. {REUSED_RESOLUTIONS} Review them in Local Changes, then \
+                                 continue, skip, or abort from Recovery."
+                            ),
+                            output,
+                        )
+                        .reason(FailureReason::Conflict));
+                    }
                     if goes_on
                         && has_conflicts(work.runner().as_ref(), context.cwd)
                             .await

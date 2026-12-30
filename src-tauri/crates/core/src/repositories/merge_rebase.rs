@@ -31,7 +31,9 @@ use crate::repositories::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, IntegrationPreviewState,
     RepositoryIntegrationPreview,
 };
-use crate::repositories::interactive_rebase::finish_without_dependent_branches;
+use crate::repositories::interactive_rebase::{
+    conflicts_were_reused, finish_without_dependent_branches, REUSED_RESOLUTIONS,
+};
 use crate::repositories::network::display_output;
 use crate::repositories::pending_operation::{detect_pending_operation, RepositoryCommitPendingOperation};
 use crate::repositories::recovery::{
@@ -793,6 +795,16 @@ async fn command_failure(
                 let message = format!("Rebased '{}' on '{}'. {note}", plan.current_label, plan.source_label);
                 return Ok(OperationOutcome::succeeded(message, output));
             }
+        }
+        if conflicts_were_reused(runner, &input.cwd).await {
+            let what = match action.kind() {
+                MergeRebaseKind::Merge => "Merge",
+                MergeRebaseKind::Rebase => "Rebase",
+            };
+            let message = format!(
+                "{what} stopped. {REUSED_RESOLUTIONS} Review them in Local Changes, then continue or abort from Recovery."
+            );
+            return Ok(OperationOutcome::failed(message, output).reason(FailureReason::Conflict));
         }
     }
     // A rebase records its state before it touches anything, so Recovery can always abort it.

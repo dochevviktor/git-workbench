@@ -1110,6 +1110,31 @@ pub(crate) async fn has_conflicts(runner: &dyn GitRun, cwd: &Path) -> Result<boo
     }
 }
 
+/// What to say when [`conflicts_were_reused`].
+pub(crate) const REUSED_RESOLUTIONS: &str = "Git resolved and staged the conflicts as they were resolved before.";
+
+/// Whether the operation stopped at conflicts that Git then resolved and staged itself, as they were
+/// resolved before (`rerere.autoUpdate`). Nothing is unmerged then, and Git still waits for the user.
+pub(crate) async fn conflicts_were_reused(runner: &dyn GitRun, cwd: &Path) -> bool {
+    let setting = git_args!["config", "--type=bool", "--get", "rerere.autoUpdate"];
+    let resolved = git_args!["ls-files", "--resolve-undo", "-z"];
+    let staged = git_args!["diff-index", "--cached", "--quiet", "HEAD", "--"];
+    let is_set = runner.run(&setting, small_options(cwd)).await;
+    if !is_set.is_ok_and(|result| result.line() == "true") {
+        return false;
+    }
+    let has_resolved = match runner.run(&resolved, read_options(cwd)).await {
+        Ok(result) => !result.stdout.is_empty(),
+        Err(error) => error.is_output_limit(),
+    };
+    // What was resolved for an earlier commit is still listed until Git writes the files anew.
+    has_resolved
+        && runner
+            .run(&staged, read_options(cwd))
+            .await
+            .is_err_and(|error| error.git_command().is_some_and(|command| command.exit_code == Some(1)))
+}
+
 /// Ends a rebase of which only the branches that depend on the rewritten one are left to be moved.
 ///
 /// Git rewrites the checked-out branch first. When it then cannot move another one along
@@ -1192,6 +1217,12 @@ async fn rebase_outcome(
             .reason(FailureReason::Conflict)
         } else if let Some(note) = finish_without_dependent_branches(runner, context.cwd, context.git_dir).await {
             OperationOutcome::succeeded(format!("Interactive rebase completed. {note}"), output)
+        } else if conflicts_were_reused(runner, context.cwd).await {
+            OperationOutcome::failed(
+                format!("Interactive rebase stopped. {REUSED_RESOLUTIONS} Review them in Local Changes, then continue or abort from Recovery."),
+                output,
+            )
+            .reason(FailureReason::Conflict)
         } else {
             OperationOutcome::failed(
                 "Interactive rebase paused. Review the repository state and continue or abort from Recovery.",
