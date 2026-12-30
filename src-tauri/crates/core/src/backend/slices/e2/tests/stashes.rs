@@ -778,6 +778,31 @@ async fn acts_on_a_stash_beyond_the_ones_listed() {
     assert_eq!(f.repository.read("a.txt"), "the oldest\n");
 }
 
+/// A pop asked for again would apply the changes twice.
+#[tokio::test]
+async fn a_pop_whose_stash_cannot_be_deleted_is_done() {
+    let repository = TempRepo::init().await;
+    repository.commit_file("a.txt", "a base\n", "base").await;
+    let runner = InterferingRunner::answering(repository.runner.clone(), |args| {
+        (args[0] == "stash" && args[1] == "drop").then(|| Err(GitError::Timeout.into()))
+    });
+    let app = TestBackend::builder().runner(Arc::new(runner)).build();
+    let f = Fixture::over(repository, app).await;
+    f.repository.write("a.txt", "changed\n");
+    succeeded(&f.save_all("kept").await);
+    let entry = f.stashes().await.remove(0);
+    let popped = f
+        .stash_action(json!({ "kind": "pop", "stashId": entry.commit_id }))
+        .await;
+    succeeded(&popped);
+    assert_eq!(
+        popped.message,
+        "Applied stash@{0}, but it could not be deleted. If it is still in the list, delete it there."
+    );
+    assert_eq!(f.repository.read("a.txt"), "changed\n");
+    assert_eq!(f.stashes().await, [entry]);
+}
+
 /// When a [`Stopping`] runner ends the command it was told to stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stop {

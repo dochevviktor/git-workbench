@@ -533,25 +533,29 @@ async fn act_on_stash(
             entry.selector
         )));
     }
-    Ok(match drop_stash(runner, cwd, &entry.commit_id).await {
-        Ok(Some(StashDrop::Dropped)) => succeeded(format!("Applied and deleted {}.", entry.selector)),
-        Ok(None) => succeeded(format!(
+    // The changes are back, whatever becomes of the entry. A failure would ask for a second try,
+    // which would apply them twice.
+    Ok(succeeded(match drop_stash(runner, cwd, &entry.commit_id).await {
+        Ok(Some(StashDrop::Dropped)) => format!("Applied and deleted {}.", entry.selector),
+        Ok(None) => format!(
             "Applied {}. Another program had already deleted it from the list.",
             entry.selector
-        )),
-        Ok(Some(StashDrop::AnotherPutBack { message })) => failed(
-            FailureReason::Other,
-            format!("The stash was applied but not deleted. {}", put_back(&message)),
         ),
-        Err(error) => {
-            let mut failure = stash_command_failure(
-                &error,
-                "The stash was applied but could not be deleted; it was retained.",
-            );
-            failure.message.push_str(" The saved stash remains available.");
-            failure
-        }
-    })
+        Ok(Some(StashDrop::AnotherPutBack { message })) => format!(
+            "Applied {}, but it is still in the list: delete it there. {}",
+            entry.selector,
+            put_back(&message)
+        ),
+        Err(error) => format!(
+            "Applied {}, but it could not be deleted. {}",
+            entry.selector,
+            error
+                .as_expected()
+                .map(|expected| expected.message.as_str())
+                .or(error.cause())
+                .unwrap_or("If it is still in the list, delete it there.")
+        ),
+    }))
 }
 
 /// What an application left that was stopped, after what stopped it.
