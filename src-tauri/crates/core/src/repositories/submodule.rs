@@ -32,7 +32,7 @@ use crate::repositories::remote::is_remote_url;
 use crate::repositories::working_tree::is_revision_path;
 use crate::text::truncate_utf16;
 
-pub use actions::apply_submodule_action;
+pub use actions::{apply_submodule_action, apply_to_submodule_context};
 pub use comparison::read_submodule_comparison;
 pub use read::read_submodule_context;
 

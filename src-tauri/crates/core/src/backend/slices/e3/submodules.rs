@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::command_observer;
-use crate::backend::{map_git_failure, Backend, MutationTrust};
+use crate::backend::{map_git_failure, Backend, MutationTrust, Session};
 use crate::dto::{
     FailureReason, OperationKind, OperationResult, OperationSource, RepositoryOperation, RepositorySummary,
 };
@@ -13,7 +13,7 @@ use crate::error::{Error, Result};
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationOutcome};
 use crate::repositories::submodule::{
-    apply_submodule_action, read_submodule_comparison, read_submodule_context, ApplySubmoduleActionInput,
+    apply_to_submodule_context, read_submodule_comparison, read_submodule_context, ApplySubmoduleActionInput,
     ReadSubmoduleContextInput, RepositorySubmoduleAction, RepositorySubmoduleActionRequest,
     RepositorySubmoduleActionResult, RepositorySubmoduleComparison, RepositorySubmoduleComparisonRequest,
     RepositorySubmoduleContext, RepositorySubmoduleFailureReason, StaleSubmoduleSnapshotError,
@@ -37,7 +37,11 @@ pub(super) async fn submodule_context(
     repository_id: &str,
 ) -> Result<RepositorySubmoduleContext> {
     let session = backend.worktree_session(owner_id, repository_id).await?;
-    let input = ReadSubmoduleContextInput::new(repository_id, session.require_worktree()?);
+    read_context(backend, &session).await
+}
+
+async fn read_context(backend: &Arc<Backend>, session: &Session) -> Result<RepositorySubmoduleContext> {
+    let input = ReadSubmoduleContextInput::new(session.id(), session.require_worktree()?);
     backend
         .authorized(session.common_dir(), || async {
             read_submodule_context(backend.runner().as_ref(), &input).await
@@ -54,14 +58,14 @@ pub(super) async fn submodule_comparison(
 ) -> Result<RepositorySubmoduleComparison> {
     let session = backend.worktree_session(owner_id, &request.id).await?;
     let worktree = session.require_worktree()?;
+    let context = read_context(backend, &session).await?;
+    let submodule = context
+        .submodules
+        .iter()
+        .find(|submodule| submodule.id == request.submodule_id)
+        .ok_or_else(|| Error::invalid_request(NOT_REGISTERED))?;
     backend
         .authorized(session.common_dir(), || async {
-            let context = submodule_context(backend, owner_id, &request.id).await?;
-            let submodule = context
-                .submodules
-                .iter()
-                .find(|submodule| submodule.id == request.submodule_id)
-                .ok_or_else(|| Error::invalid_request(NOT_REGISTERED))?;
             read_submodule_comparison(backend.runner().as_ref(), worktree, submodule, request.area).await
         })
         .await
@@ -154,17 +158,6 @@ pub(super) fn start_submodule_operation(
             let session = work.worktree_session(owner_id, &request.id).await?;
             let worktree = session.require_worktree()?;
             let applied = async {
-                // The child's path is read before the removal: afterwards nothing names it.
-                let removed = match &request.action {
-                    RepositorySubmoduleAction::Remove { submodule_id, .. } => {
-                        submodule_context(&work, owner_id, &request.id)
-                            .await?
-                            .submodules
-                            .into_iter()
-                            .find(|submodule| submodule.id == *submodule_id)
-                    }
-                    _ => None,
-                };
                 let (progress, output) = (handle.clone(), handle.clone());
                 let input = ApplySubmoduleActionInput {
                     repository: ReadSubmoduleContextInput::new(request.id.clone(), worktree),
@@ -175,10 +168,20 @@ pub(super) fn start_submodule_operation(
                     on_progress: Some(Arc::new(move |value| progress.set_progress(Some(value)))),
                     on_output: Some(Arc::new(move |line| output.append_output(line))),
                 };
-                let value = apply_submodule_action(work.runner().as_ref(), &input).await?;
-                if let Some(removed) = removed.filter(|_| value.is_applied()) {
+                let runner = work.runner();
+                let current = read_submodule_context(runner.as_ref(), &input.repository).await?;
+                // The child's path is taken before the removal: afterwards nothing names it.
+                let removed = match &request.action {
+                    RepositorySubmoduleAction::Remove { submodule_id, .. } => current
+                        .submodules
+                        .iter()
+                        .find(|submodule| submodule.id == *submodule_id)
+                        .map(|submodule| child_directory(worktree, &submodule.path)),
+                    _ => None,
+                };
+                let value = apply_to_submodule_context(runner.as_ref(), &input, current).await?;
+                if let Some(directory) = removed.filter(|_| value.is_applied()) {
                     // The child and everything nested in it is gone: no tab may keep reading there.
-                    let directory = child_directory(worktree, &removed.path);
                     work.close_removed_repository_tabs(&directory.to_string_lossy(), None, true)
                         .await;
                 }
@@ -216,7 +219,7 @@ pub(super) async fn open_submodule(
     submodule_id: &str,
 ) -> Result<RepositorySummary> {
     let parent = backend.worktree_session(owner_id, repository_id).await?;
-    let context = submodule_context(backend, owner_id, repository_id).await?;
+    let context = read_context(backend, &parent).await?;
     let submodule = context
         .submodules
         .iter()

@@ -88,8 +88,18 @@ pub async fn apply_submodule_action(
     runner: &dyn GitRun,
     input: &ApplySubmoduleActionInput,
 ) -> Result<RepositorySubmoduleActionResult> {
-    let root = &input.repository.cwd;
     let before = read_submodule_context(runner, &input.repository).await?;
+    apply_to_submodule_context(runner, input, before).await
+}
+
+/// [`apply_submodule_action`] for a caller that has just read the layout itself, inside the same
+/// turn of the mutation queue.
+pub async fn apply_to_submodule_context(
+    runner: &dyn GitRun,
+    input: &ApplySubmoduleActionInput,
+    before: RepositorySubmoduleContext,
+) -> Result<RepositorySubmoduleActionResult> {
+    let root = &input.repository.cwd;
     if before.snapshot != input.snapshot {
         return Err(StaleSubmoduleSnapshotError.into());
     }

@@ -11,20 +11,24 @@ use crate::git_args;
 use crate::testing::test_runner;
 
 /// The installed Git, with every command recorded.
-struct Recording {
+pub(super) struct Recording {
     inner: Arc<dyn GitRun>,
     calls: Mutex<Vec<Vec<String>>>,
 }
 
 impl Recording {
     fn new() -> Arc<Self> {
+        Self::over(test_runner())
+    }
+
+    pub(super) fn over(inner: Arc<dyn GitRun>) -> Arc<Self> {
         Arc::new(Self {
-            inner: test_runner(),
+            inner,
             calls: Mutex::new(Vec::new()),
         })
     }
 
-    fn take(&self) -> Vec<Vec<String>> {
+    pub(super) fn take(&self) -> Vec<Vec<String>> {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
 }

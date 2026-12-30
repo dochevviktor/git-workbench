@@ -168,6 +168,54 @@ async fn reads_submodule_state_opens_the_child_tab_updates_a_missing_child_and_r
     assert!(submodules(&f).await["submodules"].as_array().is_some_and(Vec::is_empty));
 }
 
+#[tokio::test]
+async fn reads_the_repository_once_for_each_request() {
+    let source = TempRepo::with_commit().await;
+    let parent = sibling_repository(&source, "parent", "parent.txt", "parent\n").await;
+    let origin = source.path.to_string_lossy().into_owned();
+    let allow = ["-c", "protocol.file.allow=always"];
+    let add = ["submodule", "--quiet", "add", "--", origin.as_str(), "demo"];
+    source.git_in(&parent, &[&allow[..], &add[..]].concat()).await;
+    source.git_in(&parent, &["commit", "--quiet", "-m", "add module"]).await;
+    let runner = super::references::Recording::over(consenting_runner(source.root.path()));
+    let app = TestBackend::builder().runner(runner.clone()).build();
+    let id = app.open_path(1, &parent).await.id;
+    app.trust(1, &id).await;
+    let f = Fixture {
+        app,
+        repository: source,
+        id,
+    };
+    let context = submodules(&f).await;
+    let submodule_id = context["submodules"][0]["id"].clone();
+    let count = |calls: &[Vec<String>], wanted: &[&str]| calls.iter().filter(|call| call.as_slice() == wanted).count();
+    let head = ["symbolic-ref", "--quiet", "HEAD"];
+
+    runner.take();
+    let compare = json!({ "id": f.id, "submoduleId": submodule_id, "area": "unstaged" });
+    f.call(REPOSITORY_GET_SUBMODULE_COMPARISON, compare)
+        .await
+        .expect("the comparison");
+    assert_eq!(count(&runner.take(), &head), 1);
+
+    let definitions = |calls: &[Vec<String>]| {
+        calls
+            .iter()
+            .filter(|call| call.iter().any(|arg| arg == ".gitmodules"))
+            .count()
+    };
+    submodules(&f).await;
+    let one_read = definitions(&runner.take());
+    let remove = json!({
+        "id": f.id,
+        "action": { "kind": "remove", "submoduleId": submodule_id, "force": false },
+        "snapshot": context["snapshot"],
+    });
+    applied(&f.operation(REPOSITORY_START_SUBMODULE_OPERATION, remove).await);
+    // The layout before the removal, and the one the window shows after it.
+    assert_eq!(definitions(&runner.take()), 2 * one_read);
+}
+
 // `p06-workflows.test.ts`: "selects a conflicted submodule gitlink without changing its dirty
 // checkout", the two reads of the submodule list; and the comparison of the gitlink afterwards.
 #[tokio::test]
