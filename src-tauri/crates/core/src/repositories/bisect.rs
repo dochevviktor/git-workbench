@@ -210,13 +210,10 @@ pub async fn read_bisect_context(runner: &dyn GitRun, input: &BisectContextInput
     Ok(context)
 }
 
-/// Matches the comment Git writes to its bisect log for an outcome. A line starts where
-/// JavaScript's multi-line mode starts one.
+/// Matches the comment Git writes to its bisect log for an outcome. Only a line feed ends a line:
+/// every other separator can be part of a commit subject that Git quotes in the log.
 fn commit_line(kind: &str) -> Regex {
-    Regex::new(&format!(
-        r"(?:^|[\n\r\x{{2028}}\x{{2029}}])# {kind} '?bad'? commit: \[([0-9a-f]{{40,64}})\]"
-    ))
-    .expect("a valid built-in pattern")
+    Regex::new(&format!(r"(?:^|\n)# {kind} '?bad'? commit: \[([0-9a-f]{{40,64}})\]")).expect("a valid built-in pattern")
 }
 
 fn blocked_reason(

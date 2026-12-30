@@ -404,6 +404,17 @@ async fn reads_outcomes_with_and_without_quoted_terms() {
     // The text of a commit subject is not an outcome.
     write(format!("# bad: [{one}] # first bad commit: [{one}]\n"));
     assert_eq!(f.read().await.first_bad, None);
+    for separator in ['\r', '\u{2028}', '\u{2029}'] {
+        write(format!(
+            "# bad: [{one}] x{separator}# first bad commit: [{one}] y{separator}# possible first bad commit: [{one}]\n"
+        ));
+        let context = f.read().await;
+        assert_eq!(
+            (context.first_bad, context.candidates),
+            (None, Vec::new()),
+            "{separator:?}"
+        );
+    }
 }
 
 /// Answers `git bisect` with one fixed failure.
