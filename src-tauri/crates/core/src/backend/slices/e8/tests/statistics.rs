@@ -15,6 +15,18 @@ use crate::testing::test_runner;
 struct HeldLog {
     inner: Arc<dyn GitRun>,
     held: AtomicBool,
+    /// A `git log` is being held.
+    waiting: AtomicBool,
+}
+
+impl HeldLog {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: test_runner(),
+            held: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+        })
+    }
 }
 
 #[async_trait]
@@ -26,6 +38,7 @@ impl GitRun for HeldLog {
     async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
         let is_log = args.get(git_command_index(args)).map(String::as_str) == Some("log");
         if is_log && self.held.load(Ordering::SeqCst) {
+            self.waiting.store(true, Ordering::SeqCst);
             options.cancel.expect("a read that can be cancelled").cancelled().await;
             return Err(GitError::Cancelled.into());
         }
@@ -40,6 +53,7 @@ impl GitRun for HeldLog {
 /// A repository whose statistics are held at the first `git log`.
 struct HeldRead {
     app: TestBackend,
+    runner: Arc<HeldLog>,
     request: Value,
     _repository: TempRepo,
 }
@@ -47,16 +61,14 @@ struct HeldRead {
 impl HeldRead {
     async fn new() -> Self {
         let repository = TempRepo::with_commit().await;
-        let runner = Arc::new(HeldLog {
-            inner: test_runner(),
-            held: AtomicBool::new(false),
-        });
+        let runner = HeldLog::new();
         let app = TestBackend::builder().runner(runner.clone()).build();
         let id = app.open_trusted(1, &repository).await.id;
         runner.held.store(true, Ordering::SeqCst);
         Self {
             request: statistics_request(&id),
             app,
+            runner,
             _repository: repository,
         }
     }
@@ -70,10 +82,7 @@ fn cancelled(answer: Answer) {
 #[tokio::test]
 async fn enforces_window_ownership_and_aborts_active_reads_on_cancel_tab_close_and_window_disposal() {
     let repository = TempRepo::with_commit().await;
-    let runner = Arc::new(HeldLog {
-        inner: test_runner(),
-        held: AtomicBool::new(false),
-    });
+    let runner = HeldLog::new();
     let app = TestBackend::builder()
         .runner(runner.clone())
         .main_windows(&[1, 2])
@@ -161,4 +170,22 @@ async fn a_repeated_read_replaces_the_first_one_when_every_place_is_taken() {
     for answer in [first, second, third, fourth] {
         cancelled(answer);
     }
+}
+
+#[tokio::test]
+async fn a_read_that_takes_too_long_is_not_called_cancelled() {
+    let f = HeldRead::new().await;
+    let (answer, ()) = tokio::join!(call(&f.app, REPOSITORY_GET_STATISTICS, f.request.clone()), async {
+        let waiting = || f.runner.waiting.load(Ordering::SeqCst).then_some(());
+        f.app.eventually(waiting).await.expect("a held read");
+        // The clock stands still for everything but this limit.
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(24)).await;
+        tokio::time::resume();
+    });
+    refused(
+        answer,
+        ErrorCode::Unavailable,
+        "Calculating the statistics took too long. Narrow the date range or increase the Computation limit.",
+    );
 }

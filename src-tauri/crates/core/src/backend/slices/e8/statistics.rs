@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::{map_git_failure, Backend, Extension};
-use crate::error::{Error, Result};
+use crate::error::{Error, GitError, Result};
 use crate::ipc::OwnerId;
 use crate::repositories::statistics::{
     statistics_limits, Statistics, StatisticsCancel, StatisticsRequest, StatisticsService,
@@ -15,6 +15,9 @@ use crate::repositories::statistics::{
 
 /// How many reads run at once, over all windows.
 const READ_LIMIT: usize = 4;
+
+const TOO_SLOW: &str =
+    "Calculating the statistics took too long. Narrow the date range or increase the Computation limit.";
 
 /// The window, the repository and the name the window gave the read.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -155,13 +158,24 @@ pub(super) async fn statistics(
     tokio::pin!(read);
     let deadline = Duration::from_millis(statistics_limits(request.limit_scale).timeout_ms);
     let result = tokio::select! {
+        biased;
         result = &mut read => result,
         () = tokio::time::sleep(deadline) => {
+            let too_slow = !guard.cancel.is_cancelled();
             guard.cancel.cancel();
-            read.await
+            match read.await {
+                Err(error) if too_slow && error.is_cancelled() => Err(GitError::Timeout.into()),
+                result => result,
+            }
         }
     };
-    result.map_err(|error| map_git_failure(error, "Git could not calculate statistics."))
+    result.map_err(|error| {
+        if error.is_timeout() {
+            Error::unavailable(TOO_SLOW)
+        } else {
+            map_git_failure(error, "Git could not calculate statistics.")
+        }
+    })
 }
 
 /// `cancelStatistics`: ends the read this window started under that name, if it is running.
