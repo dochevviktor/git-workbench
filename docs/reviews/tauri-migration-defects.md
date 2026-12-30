@@ -7,43 +7,6 @@ What is known to be wrong, different or unverified after the move from Electron 
 
 Items without "seen" or "by reading" are those where the report does not say. A few lines are limits that remain in the port itself, not faults taken over from the original.
 
-### Merge, rebase, cherry-pick, recovery and patches
-
-- The patch save does not keep the destination out of the working tree or `.git` (e5, by reading).
-- The merge or rebase preview shows the generic internal error when the source no longer exists or Git fails (e5, by reading).
-- Copying a patch shows the generic internal error for a missing commit or stash, a merge without a chosen parent or a too large patch (e5, by reading).
-- A copied patch has no size limit of its own for the clipboard (e5, by reading).
-- The patch save dialog opens before the repository is checked, so a closed tab or bare repository is refused only afterwards (e5, by reading).
-- A failed patch save can show the raw system error, with the file's path (e5, by reading).
-- Every failed `git apply` gets the same message about conflicts, whether part of the patch was applied or none (e5, by reading).
-- When applying a patch times out or is cancelled, the operation does not say what was applied (e5, by reading).
-- In Recovery, a Continue that stops at the next conflict is not reported as a conflict (e5, by reading).
-- A Recovery action that completed, but whose saved changes could not be applied again, is reported as failed (e5, by reading).
-- One patch preview refreshes the repository four times and reads the status three times (e5, by reading).
-- After a checkout made outside the application, the title of a rebase or reset names the old branch (e5, seen).
-- A merge stopped while Git is still writing files leaves some of them as unstaged or untracked changes (d2).
-- After a rebase stopped while writing files, Git's own abort leaves new files it had already written as untracked (d2).
-- With `rerere.autoUpdate`, a stop with every conflict already resolved reads as "could not complete" instead of conflicts (d2, by reasoning).
-- A cancelled hard reset is not rolled back: index and files are replaced but the branch has not moved; the Recovery copy exists (d3).
-- Files that differ only in the case of non-ASCII letters are not seen as obstacles to a reset, pick or revert (d3, by reading).
-- The path check of a patch's header does not decode all of Git's escapes; Git's own names are still checked (a5, by reading).
-- An empty line that lost its leading space makes later file headers of a patch skip the header check (a5, by reading).
-- A mailbox patch series that repeats an identical edit previews as clean; not clearly a defect (a5).
-- An octopus merge inside `rebase --rebase-merges` could still reset edits in files marked assume-unchanged (found with the data-loss fixes, by reading).
-- A hard reset with nothing but a staged submodule makes no Recovery copy, so the staged commit is not noted anywhere; the folder stays (found with the later requests, by reading).
-- Exporting a patch of many selected files puts their names on the command line, which Windows limits (found with the later requests, by reading).
-
-### Interactive rebase
-
-- Previewing autosquash after the repository changed says "Git could not read the interactive rebase plan." and not to review it again (d4 and e5, by reading).
-- If a dependent branch is locked when a rebase that updates it ends, the outcome says "paused" although the branch was rewritten (d4, checked with Git).
-- An "edit" step after a dropped or reordered commit reads as "ready to continue", so the composer blocks the amend it stopped for (b0 and d4, seen).
-- One commit with an unusual date, for example before 1970, makes the whole rebase plan fail (b3, seen).
-- With more than 100 backups, or one unreadable one, listing, cleaning up and dismissing rebase backups all fail (a3, by reading).
-- A rebase backup folder without its record is never cleaned up, so its plan and messages stay (a3, by reading).
-- Appending to a commit with an empty message produces a message that starts with two blank lines (a3, by reading).
-- An amend made outside the application that changes only the committer or dates still reads as "needs amend" (b0).
-
 ### Hosting accounts and pull requests
 
 - A browser that does not open for a pull request shows only the generic internal error (e7, by reading).
@@ -280,6 +243,42 @@ Defects taken over from the original and corrected since, with the commit that e
 - A failed save of the window position leaves no file behind (db1ba4c).
 - A saved window position that cannot be read for a moment stays; only a damaged one is set aside (e6f73cf).
 - A request waits until the subscriptions made with it are in place, so the first state a page reads includes everything sent before (f792cb9).
+
+### Merge, rebase, cherry-pick, recovery and patches
+
+- A patch cannot be saved over a file Git tracks or into `.git`. What can be refused is refused before the dialog opens, and a patch that cannot be written says so without the path (08517f0).
+- The review of a merge or rebase says that the source is gone, or what Git could not do (46023a6).
+- A patch that cannot be copied names the reason: commit or stash gone, parent not chosen, or larger than 8 MiB, which is also the most that can be imported (ede6745).
+- A patch that failed, was cancelled or took too long says whether there are conflicts to resolve, no file was changed, or some files may be (d8f08de).
+- Continue or Skip in Recovery that stops at the next commit is reported as a conflict, with how to go on (7fb860f).
+- A Recovery action that completed is reported as completed also when the saved changes could not be applied again; it says that they are kept and why (251ecc2).
+- The preview of a patch reads repository and changes once (e094948).
+- The title of a rebase or reset names the branch that is checked out when it runs (aad5b9d).
+- All of Git's escapes in the paths of a patch are decoded before a path is checked (b3c322a).
+- An empty line in a patch that lost its leading space counts as context, so every file header after it is checked (2cbef53).
+- A patch of many selected files can be exported on Windows too, and names with `[`, `*` or `?` are not read as patterns (217ad67).
+- A merge that was stopped while Git wrote files names them and says to discard them before merging again. They are not removed, because they cannot be told from the user's for certain (92fa040).
+- Aborting a rebase that was stopped while Git wrote files names the new files it leaves (eedfd7c).
+- When Git resolved every conflict itself from an earlier resolution (`rerere.autoUpdate`), the operation says so, and to review them and continue (9e460c1).
+- A hard reset that was cancelled or took too long says that nothing was changed, or is completed and says so; the Recovery copy is kept (e1fbde3).
+- An untracked or ignored file whose name differs only in the case of a letter outside ASCII is seen as in the way, too (236c22d, 7cbd303).
+- Edits in files Git was told to ignore (assume-unchanged) survive a rebase that makes merges of several branches again (428df59).
+- A hard reset that unstages a submodule names the commit that was staged for it (54e9f8a).
+
+### Interactive rebase
+
+- Previewing autosquash after the repository changed says so, and to review the plan again (b6a463b).
+- A rebase, or a pull with rebase, that cannot move a dependent branch along because it is locked ends as completed and names that branch and the commit it belongs at (aa93ad9, 0ef01b9).
+- Whether an "edit" step still waits for its amend is told by Git's own record, also after a dropped commit and after an amend made outside the application (b1c59cb).
+- One damaged rebase backup, or more than 100, no longer block the others; what an ended rebase left behind is removed (98ca597).
+- Appending to a commit with an empty message leaves no blank lines before the text (4ae260a).
+
+### Found while the list was worked off
+
+- **A file Git ignores is never replaced without a word.** A checkout, merge, pull, fast-forward, rebase, cherry-pick, revert, Git-flow step and stash application stop before anything changes when the incoming commits track a file of that name, and name it. A pull runs as a fetch and a merge or rebase for this (454e605, d2c24c2).
+- The reason of a failed network operation is not taken from the name of a file in Git's output (3b2ef8e).
+- The checked-out branch can be pulled and fast-forwarded however many branches there are (e969205).
+- The URL of a nested submodule that would run a program does not stay in the configuration (304358a).
 
 ## Defects of the original that the port no longer has
 
@@ -667,6 +666,12 @@ Points of the original list that were examined and left as they are, with the re
 - A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes). **Stays:** Both are inside one Git command: `submodule update` has no option to keep ignored files and `worktree remove` none to stop at a new edit; both scopes are examined again directly before the command, and the comment at refuse_overwriting says what remains.
 - An issue rule stored as an empty text is treated as no rule, without an error (b6, by reading). **Stays:** An empty value is Git's way to clear a setting, so "no rule" is the right reading and not an error.
 - A window could listen to events addressed to another window; all windows run the same trusted page (shell). **Stays:** Every event is already addressed to its one window (`emit_to` with the window as target), and the page listens through its own window. Only a page that asks for another target on purpose could hear more, and all windows run the same trusted page.
+- A mailbox patch series that repeats an identical edit previews as clean; not clearly a defect (a5). **Stays:** Git itself applies such a series without complaint (`git am --3way` treats an applied patch as no change), and the previewed result is the one the user gets.
+- When a rebase that makes merges again fails at a merge of more than two branches, `git rebase --continue` reports success without that merge (seen with Git 2.55). **Stays:** this is Git's own result; the backup of the rebase and the reflog keep the merge.
+- `git bisect` replaces ignored files at each checkout. **Stays:** Git has no option against it.
+- Continuing or aborting a stopped operation can replace an ignored file that was created during the stop, and a checkout with `submodule.recurse` one inside a submodule. **Stays:** both happen inside one Git command.
+- When a rebase is stopped while writing a file that the original branch also has, the abort refuses because of that file. **Stays:** the message shows Git's output with the name; after moving the file the abort works.
+- Pull is not offered on a branch without commits, such as after cloning an empty repository. **Stays:** fetching and checking out the remote branch does the same.
 
 ## Packages
 
