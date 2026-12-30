@@ -8,9 +8,9 @@ use super::operations::local_changes;
 use super::{closed_meanwhile, patches, recovery_context};
 use crate::backend::{map_git_failure, Backend, MutationTrust};
 use crate::chosen_file::write_chosen_file;
-use crate::dto::{OperationKind, OperationSource, RepositoryOperation};
+use crate::dto::{FailureReason, OperationKind, OperationSource, RepositoryOperation};
 use crate::error::{Error, Result};
-use crate::git::RunOptions;
+use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::{Caller, OwnerId};
 use crate::operations::{OperationDescriptor, OperationOutcome};
@@ -28,7 +28,8 @@ use crate::text::utf16_len;
 /// The longest destination a patch is saved to, in UTF-16 units.
 const DESTINATION_LIMIT: usize = 32_768;
 const APPLY_TIMEOUT_MS: u64 = 120_000;
-const APPLY_OUTPUT_LIMIT: usize = 64 * 1024;
+/// Git prints a line for every file it merged. It must not be stopped for that.
+const APPLY_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
 /// The patch of the request as text. The service's failures are passed on as they are.
 async fn patch_export_content(
@@ -185,18 +186,55 @@ pub(super) fn start_apply_patch(
                     "Patch applied and staged. No commit was created.",
                     applied.stderr,
                 )),
-                Err(error) => match error.git_command() {
-                    Some(command) => Ok(OperationOutcome::failed(
-                        "Patch application did not complete cleanly. Review Local Changes and resolve any conflicts \
-                         before committing.",
-                        command.stderr.clone(),
-                    )),
-                    None => Err(error),
-                },
+                Err(error) => {
+                    let context = recovery_context(&session, &request.id)?;
+                    apply_failure(runner.as_ref(), context, &current.snapshot, error).await
+                }
             }
         })
         .await
     })
+}
+
+/// What a patch that Git did not apply completely has left. Git checks all of it before it writes
+/// the first file, so mostly that is nothing; `before` is the snapshot of the local changes then.
+async fn apply_failure(
+    runner: &dyn GitRun,
+    context: RecoveryContext<'_>,
+    before: &str,
+    error: Error,
+) -> Result<OperationOutcome> {
+    let (what, reason) = if error.is_cancelled() {
+        ("Applying the patch was cancelled.", FailureReason::Cancelled)
+    } else if error.is_timeout() {
+        ("Git took too long to apply the patch.", FailureReason::Timeout)
+    } else if error.is_git_command() || error.is_output_limit() {
+        ("Git could not apply the patch.", FailureReason::Other)
+    } else {
+        return Err(error);
+    };
+    let output = error.git_command().map_or("", |command| command.stderr.as_str());
+    let conflicted = has_conflicts(runner, context.cwd).await.unwrap_or(false);
+    let unchanged = preview_local_changes(runner, context)
+        .await
+        .is_ok_and(|now| now.snapshot == before);
+    let (left, reason) = match reason {
+        _ if unchanged => ("No file was changed.", reason),
+        FailureReason::Other if conflicted => {
+            let message = "The patch was applied with conflicts. Resolve and stage the files in Local Changes, then \
+                           commit.";
+            return Ok(OperationOutcome::failed(message, output).reason(FailureReason::Conflict));
+        }
+        _ if conflicted => (
+            "It is applied with conflicts. Resolve and stage the files in Local Changes, or discard them there.",
+            reason,
+        ),
+        _ => (
+            "Some of its files may be changed already. Review Local Changes before you apply it again.",
+            reason,
+        ),
+    };
+    Ok(OperationOutcome::failed(format!("{what} {left}"), output).reason(reason))
 }
 
 /// A count with thousands separators.

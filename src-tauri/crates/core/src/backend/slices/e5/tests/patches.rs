@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{refused, succeeded, Answer, Fixture, Recording};
+use super::{failed, refused, succeeded, Answer, Fixture, Recording};
 use crate::backend::testing::TestBackend;
-use crate::dto::{OperationStatus, RepositoryOperation};
-use crate::error::ErrorCode;
+use crate::dto::{FailureReason, OperationStatus, RepositoryOperation};
+use crate::error::{ErrorCode, GitError, Result};
+use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
 use crate::shell::FileFilter;
-use crate::testing::TempRepo;
+use crate::testing::{test_runner, TempRepo};
 
 /// `patch-fixture.ts`: a baseline, and a patch that edits, adds and renames.
 struct Patch {
@@ -196,11 +197,10 @@ async fn leaves_real_three_way_conflicts_visible_for_resolution_and_does_not_cre
     let preview = p.preview().await;
     assert_eq!(preview["state"], "warning");
     let applied = p.apply(&preview).await;
-    assert_eq!(applied.status, OperationStatus::Failed);
+    failed(&applied, FailureReason::Conflict);
     assert_eq!(
         applied.message,
-        "Patch application did not complete cleanly. Review Local Changes and resolve any conflicts before \
-         committing."
+        "The patch was applied with conflicts. Resolve and stage the files in Local Changes, then commit."
     );
     assert!(p.f.git(&["ls-files", "--unmerged"]).await.contains("change.txt"));
     assert_eq!(p.f.git(&["rev-parse", "HEAD"]).await, head);
@@ -408,6 +408,87 @@ async fn inspects_and_exports_commit_stash_and_selected_working_patches() {
         .contains("Subject: [PATCH] base"));
     let suggested = f.app.shell.save_dialogs().pop().unwrap().1.default_path;
     assert_eq!(suggested, Some(PathBuf::from(format!("{}.patch", &head[..12]))));
+}
+
+#[tokio::test]
+async fn a_patch_that_cannot_be_applied_says_that_no_file_was_changed() {
+    let p = fixture().await;
+    let context = b"diff --git a/change.txt b/change.txt\nindex 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644\n--- a/change.txt\n+++ b/change.txt\n@@ -1 +1 @@\n-nothing like it\n+after\n";
+    let preview = p.preview_bytes(context).await;
+    assert_eq!(preview["state"], "warning");
+    let before = p.snapshot().await;
+    let refused = p.apply(&preview).await;
+    failed(&refused, FailureReason::Other);
+    assert_eq!(refused.message, "Git could not apply the patch. No file was changed.");
+    assert_ne!(refused.output, "");
+    assert_eq!(p.snapshot().await, before);
+}
+
+/// Git, stopped once `git apply` has done its work, or before it has begun.
+struct Stopping {
+    inner: std::sync::Arc<dyn GitRun>,
+    applies: std::sync::atomic::AtomicBool,
+    error: fn() -> GitError,
+}
+
+#[async_trait::async_trait]
+impl GitRun for Stopping {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        if args.first().is_some_and(|command| command == "apply") && args.contains(&"--3way".to_owned()) {
+            if self.applies.load(std::sync::atomic::Ordering::SeqCst) {
+                self.inner.run(args, options).await?;
+            }
+            return Err((self.error)().into());
+        }
+        self.inner.run(args, options).await
+    }
+}
+
+#[tokio::test]
+async fn a_patch_that_was_stopped_says_whether_files_were_changed() {
+    let errors: [(fn() -> GitError, FailureReason, &str); 2] = [
+        (
+            || GitError::Cancelled,
+            FailureReason::Cancelled,
+            "Applying the patch was cancelled.",
+        ),
+        (
+            || GitError::Timeout,
+            FailureReason::Timeout,
+            "Git took too long to apply the patch.",
+        ),
+    ];
+    for (error, reason, what) in errors {
+        for (applies, left) in [
+            (false, "No file was changed."),
+            (
+                true,
+                "Some of its files may be changed already. Review Local Changes before you apply it again.",
+            ),
+        ] {
+            let mut p = fixture().await;
+            let runner = std::sync::Arc::new(Stopping {
+                inner: test_runner(),
+                applies: applies.into(),
+                error,
+            });
+            let app = TestBackend::builder().runner(runner).build();
+            p.f.id = app.open_trusted(1, &p.f.repository).await.id;
+            p.f.app = app;
+            let preview = p.preview().await;
+            let stopped = p.apply(&preview).await;
+            assert_eq!(stopped.failure_reason, Some(reason), "{stopped:?}");
+            assert_eq!(stopped.message, format!("{what} {left}"));
+        }
+    }
 }
 
 #[tokio::test]
