@@ -142,9 +142,10 @@ pub(super) fn start_initialization(
 }
 
 async fn initialize(runner: &dyn GitRun, worktree: &Path, handle: &OperationHandle) -> Result<OperationOutcome> {
-    static UNAVAILABLE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("(?i)not a git command|unknown command|not found|cannot find").expect("a valid pattern")
-    });
+    // What Git says when there is no `git-lfs`. Everything else comes from Git LFS itself, or from what
+    // it runs, and would be hidden behind the advice to install what is there.
+    static NOT_INSTALLED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("(?m)^git: 'lfs' is not a git command").expect("a valid pattern"));
     let options = RunOptions::new(worktree)
         .cancel(Some(handle.cancel.clone()))
         .timeout_ms(INITIALIZE_TIMEOUT_MS)
@@ -163,7 +164,7 @@ async fn initialize(runner: &dyn GitRun, worktree: &Path, handle: &OperationHand
     };
     let shown = display_output(&failure.stdout, &failure.stderr);
     let output = truncate_utf16(&shown, 65_536);
-    let message = if UNAVAILABLE.is_match(output) {
+    let message = if NOT_INSTALLED.is_match(output) {
         "Git LFS is not installed. Install git-lfs and retry.".to_owned()
     } else if output.is_empty() {
         INITIALIZE_FAILED.to_owned()

@@ -152,6 +152,56 @@ async fn reports_a_missing_local_object_and_a_missing_commit() {
     );
 }
 
+/// Only Git itself can say that there is no Git LFS. A hook manager or a script that Git LFS runs can
+/// fail with the same words, and then the user has to see them.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_initialization_says_what_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (repository, ..) = pointer_repository(b"payload").await;
+    let programs = repository.sibling("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let mut environment = isolated_environment();
+    let inherited = environment.get("PATH").cloned().unwrap_or_default();
+    environment.set(
+        "PATH",
+        std::env::join_paths(std::iter::once(programs.clone()).chain(std::env::split_paths(&inherited))).unwrap(),
+    );
+    let runner = Arc::new(GitRunner::new(GitRunnerOptions {
+        environment: Some(environment),
+        ..GitRunnerOptions::default()
+    }));
+    let app = TestBackend::builder().main_windows(&[1, 2, 3]).runner(runner).build();
+    let id = app.open_trusted(1, &repository).await.id;
+    let f = Fixture { app, repository, id };
+    let program = programs.join("git-lfs");
+    for (script, message) in [
+        (
+            "echo 'pre-push: husky: command not found' >&2; exit 2",
+            "Git LFS could not be initialized. pre-push: husky: command not found",
+        ),
+        (
+            "echo \"git: 'lfs' is not a git command. See 'git --help'.\" >&2; exit 1",
+            "Git LFS is not installed. Install git-lfs and retry.",
+        ),
+    ] {
+        // Written by another process: a file this one has open for writing could not be executed.
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\"", "sh", script])
+            .arg(&program)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let accepted = f
+            .start(REPOSITORY_START_LFS_INITIALIZATION, json!({ "id": f.id }))
+            .await;
+        let failed = f.finish(&accepted).await;
+        assert_eq!(failed.status, OperationStatus::Failed);
+        assert_eq!(failed.message, message);
+    }
+}
+
 #[tokio::test]
 async fn a_bare_repository_has_no_lfs_working_tree() {
     let f = Fixture::over(TempRepo::init_bare().await).await;
