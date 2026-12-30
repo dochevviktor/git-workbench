@@ -510,6 +510,11 @@ async fn exports_staged_unstaged_renamed_and_untracked_paths_once_each() {
     assert!(bytes.windows(5).any(|window| window == b"+new\xff"));
     // Tracked changes come first, whatever the order of the selection.
     assert!(text.find("a changed") < text.find("new [1].txt"));
+    // The window names a renamed file by its new name only. The patch still removes the old one.
+    let bytes = patch(&repository, working(&["renamed.txt"], true)).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    assert!(text.contains("rename from b.txt\nrename to renamed.txt"), "{text}");
+    assert_eq!(text.matches("diff --git ").count(), 1);
 
     let error = patch(&repository, working(&["new [1].txt"], false)).await.unwrap_err();
     assert_eq!(

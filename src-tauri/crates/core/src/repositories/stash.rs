@@ -14,7 +14,9 @@ use time::OffsetDateTime;
 use super::file_history::js_trim;
 use super::history_operation::{read_hidden_edits, shown_hidden_edits, HIDDEN_LISTING_LIMIT};
 use super::patch::RepositoryPatchTarget;
-use super::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChanges};
+use super::working_tree::{
+    read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeStatus, RepositoryWorkingChanges,
+};
 use crate::clock::iso_timestamp;
 use crate::error::{Error, GitError, OutputStream, Result};
 use crate::git::{CommandResult, GitRun, RunOptions};
@@ -780,8 +782,21 @@ async fn read_working_patch(
             base,
             "--",
         ];
+        // A renamed file comes with its old name, or the patch would leave that file in place.
+        let renamed: HashMap<&str, &str> = changes
+            .staged
+            .iter()
+            .chain(&changes.unstaged)
+            .filter(|change| change.status == RepositoryWorkingChangeStatus::Renamed)
+            .filter_map(|change| Some((change.path.as_str(), change.previous_path.as_deref()?)))
+            .collect();
+        let mut named = HashSet::new();
+        let tracked_paths: Vec<&str> = tracked_paths
+            .into_iter()
+            .flat_map(|path| renamed.get(path).copied().into_iter().chain([path]))
+            .filter(|path| named.insert(*path))
+            .collect();
         // Git also reads what is below a path, which must not appear a second time.
-        let named: HashSet<&str> = tracked_paths.iter().copied().collect();
         let tracked_paths: Vec<&str> = tracked_paths
             .into_iter()
             .filter(|path| !path.match_indices('/').any(|(end, _)| named.contains(&path[..end])))
