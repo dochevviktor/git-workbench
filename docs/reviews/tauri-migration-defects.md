@@ -7,15 +7,6 @@ What is known to be wrong, different or unverified after the move from Electron 
 
 Items without "seen" or "by reading" are those where the report does not say. A few lines are limits that remain in the port itself, not faults taken over from the original.
 
-### Opening and sessions
-
-- Two repositories opened at the same moment can together pass the tab limit (b10, by reading).
-- When saving tab or fetch settings fails, the error is shown but the change stays and is written by the next save that works (a2, by reading).
-- The repository manager's "first commit" date is the smallest text, not the earliest moment, when time zones differ (b10, by reading).
-- Every open repository is refreshed every 30 s even when all its folders are watched; possibly intended (a6).
-- For a very large folder tree, a refresh during a scan can say "active" although not every folder is watched (a6, by reading).
-- Only the first 1,024 folders of a repository are watched; changes elsewhere are noticed only every 30 s (a6).
-
 ### Merge, rebase, cherry-pick, recovery and patches
 
 - The patch save does not keep the destination out of the working tree or `.git` (e5, by reading).
@@ -89,43 +80,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - Saving LFS content to a file blocks all other changes to the repository for the whole download (e6, by reading).
 - The LFS save dialog opens before the repository is checked, so the user can choose a file and then be refused (e6, by reading).
 - A link inside the working tree, or a folder, in place of an LFS file is shown as "missing" (b2).
-
-### Settings, signing, statistics, bisect, lean branching and Git-flow
-
-- With four statistics reads running, a repeated request for one of them is refused instead of replacing it (e8, by reading).
-- A statistics read stopped by its time limit says "The Git operation was cancelled." (e8, by reading).
-- Statistics, repository settings and signature checks are refused while an operation runs, although they only read (e8, by reading).
-- In settings and signing, a missing Git, a timeout or an existing `config.lock` shows as an internal error (e8 and b6, by reading).
-- A Git failure in a bisect is not translated into a readable message (e8, by reading).
-- A commit subject with an unusual line separator followed by Git's "first bad commit" text could be read as the bisect result (c1, by reading).
-- A bisect cannot be aborted here while there are local changes, and one with custom terms not at all; probably intended (c1).
-- A tag the user deletes while a Git-flow finish is stopped is created again on Continue (d5).
-- The note about branches left out of the Git-flow view ("Not shown: …") is not displayed (d5, by reading).
-- With an incomplete Git-flow configuration, the Initialize dialog cannot fill in the values already stored (d5, by reading).
-- The message that a signed object has a different type is never shown; the user sees an internal error (b6, by reading).
-- Saving signing settings can leave the configuration file with fewer permissions than before (b6, by reading).
-- Statistics fail with the 12,000-month message when a commit's year is outside 0000 to 9999 (b6, seen).
-- One configuration value over 4,096 characters, a long `user.name` for example, keeps the Preferences dialog from opening (b6, by reading).
-- An empty `HOME` or `XDG_CONFIG_HOME` is used as a relative path, unlike in Git (b6, by reading).
-- An issue rule stored as an empty text is treated as no rule, without an error (b6, by reading).
-
-### Credentials and security
-
-- After signing out of an account for a path on a server, its repositories get the credential of an account for the whole server (b7).
-- A folder path such as `lab/project/`, which names no repository, is still answered with the account's own credential (b7).
-- After one failed read of the trust file, nothing is trusted and no change is saved until a restart (a1, by reading).
-- The trust file may be written larger than the 2 MiB that can be read back, and the next start then refuses it (a1, by reading).
-- A damaged file with the selected Git program blocks every later save until it is deleted by hand; may be intended (a1).
-- The trust check of an unregistered folder reached through a symbolic link can look at a different folder (a1, by reading).
-- An answer over the credential helper's size limit can still be accepted if the part received is complete (a1, by reading).
-- A window could listen to events addressed to another window; all windows run the same trusted page (shell).
-
-### Application shell and windows
-
-- If the process's working directory has a folder with the suggested file name, the save dialog opens in it and suggests no name (e1, by reading).
-- A failed save of the window position leaves its temporary file behind (a2, by reading).
-- A passing read error on the saved window position sets the file aside, as if it were damaged (a2, by reading).
-- An event sent in the first moments of a page can arrive before the page listens and is then lost (shell; not seen).
 
 ## Fixed after the port
 
@@ -284,6 +238,48 @@ Defects taken over from the original and corrected since, with the commit that e
 - A line history of a file over 8 MiB names the right feature and points to the history of the whole file (b170b37).
 - A blame shows the first 100,000 lines of a longer file, with the note that the file is cut (d4f0253).
 - Escaped characters in the file names of a blame are read as they are (ab41ffd).
+
+### Settings, signing, statistics, bisect, lean branching and Git-flow
+
+- A repeated request takes the place of the running one for the same view, also when four are running (bc2f384).
+- Statistics that reach their time limit say so, and to narrow the date range or raise the Computation limit (0e0c4ea).
+- Statistics, repository settings and signature checks open while an operation runs (40711f2).
+- When settings or signatures cannot be read or saved, the message names the reason: Git is missing, it took too long, or another program holds the lock of the configuration file (cfed694).
+- A failed bisect step names its reason (8bc97f6).
+- Only a line that Git itself starts with the result ends a bisect (e83f66a).
+- A bisect can be aborted beside local changes and with custom terms whenever Git can go back without touching them; otherwise the reason is shown (36d4e70).
+- Continuing a Git-flow finish does not create a tag again that the user deleted meanwhile, and says so (3418c96).
+- The Git-flow dialogs name the branches they leave out (a9cea36).
+- With an incomplete Git-flow configuration, the Initialize dialog starts with the values already stored (412d05c).
+- When a signed object has a different type than expected, the signature window says so and to refresh (ee685b6).
+- Saving signing settings keeps the permissions of the configuration file (4445865).
+- A commit with an impossible date counts in January 1970, the date the history shows for it, and the statistics open. A range over 12,000 months is still refused with that message (ffeadb8).
+- Preferences opens with a very long configuration value; it is shown shortened and never written back shortened (2917242).
+- An empty `XDG_CONFIG_HOME` or `HOME` is read as Git reads it (87ef622).
+
+### Credentials and security
+
+- After signing out of an account for a path on a server, Git asks to log in there again; the account of the whole server is not used for its repositories. The addresses of such servers are remembered in the hosting preferences, without secrets (882ddcf).
+- No credential is given for a path that names no repository, such as `lab/project/` (5e02fd6).
+- The trust file is read again at the next use after a failed read (0747c96).
+- A list of trusted repositories that would be too long to read back is not written; the message asks to revoke one that is no longer used (4ac9376).
+- A damaged file with the selected Git program is set aside, the default Git is used, and Workspace Recovery lists the file (3c2f1fa).
+- For a folder reached through a symbolic link, the trust of the repository it leads to is checked (769a926).
+- An answer over the credential helper's size limit is refused as a whole (c09c5aa).
+
+### Opening and sessions
+
+- A tab or fetch change that cannot be saved has no effect, as the message says (4fd49fe).
+- The repository manager's "first commit" is the earliest moment, whatever the time zones (b0275f5).
+- A fully watched repository is refreshed 30 s after it is opened, then every 5 minutes and when the window gets the focus; every 30 s only while some folders are not watched (b1fb19e).
+- Until a scan is complete, the result of the last one counts. Same commit as the next point: both are the rewrite of one scan. On Linux all folders are watched, nearest first, up to half of the watches other programs leave free and at most 32,768 for all open repositories (16,384 for one). Windows and macOS keep 1,024, now nearest first: watching recursively there could not be tried on this host (63809a8).
+
+### Application shell and windows
+
+- Every save dialog suggests the file name (3fa97da).
+- A failed save of the window position leaves no file behind (db1ba4c).
+- A saved window position that cannot be read for a moment stays; only a damaged one is set aside (e6f73cf).
+- A request waits until the subscriptions made with it are in place, so the first state a page reads includes everything sent before (f792cb9).
 
 ## Defects of the original that the port no longer has
 
@@ -669,6 +665,8 @@ Points of the original list that were examined and left as they are, with the re
 
 - A clone is trusted without asking the user. **Stays:** nothing a remote sends sets configuration or hooks; those of a fresh clone come from this application, Git and the user's own template (reason and test in b99457a).
 - A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes). **Stays:** Both are inside one Git command: `submodule update` has no option to keep ignored files and `worktree remove` none to stop at a new edit; both scopes are examined again directly before the command, and the comment at refuse_overwriting says what remains.
+- An issue rule stored as an empty text is treated as no rule, without an error (b6, by reading). **Stays:** An empty value is Git's way to clear a setting, so "no rule" is the right reading and not an error.
+- A window could listen to events addressed to another window; all windows run the same trusted page (shell). **Stays:** Every event is already addressed to its one window (`emit_to` with the window as target), and the page listens through its own window. Only a page that asks for another target on purpose could hear more, and all windows run the same trusted page.
 
 ## Packages
 
