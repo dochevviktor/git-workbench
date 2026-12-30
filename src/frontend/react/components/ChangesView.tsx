@@ -279,16 +279,22 @@ function ChangePreview({
           : area === 'untracked'
             ? ['stage']
             : [];
+    // The diff of a changed type is that of two files, and no part of either is a file by itself.
+    const wholeOnly =
+      change.status === 'type-changed' ? 'The type of the file changed. Use the whole file.' : undefined;
+    const disabled = busy || wholeOnly !== undefined;
+    const disabledReason = busy ? 'Another working-tree action is in progress.' : wholeOnly;
     const result: DiffWorkingAction[] = actions.map((action) => ({
       action,
-      disabled: busy,
-      disabledReason: busy ? 'Another working-tree action is in progress.' : undefined,
+      disabled,
+      disabledReason,
       onApply: (selection) => onWorkingAction(action, selection, diff.value?.snapshot ?? undefined),
     }));
     if (area && area !== 'ignored' && change.status !== 'unmerged' && diff.value?.snapshot)
       result.push({
         action: 'stash',
-        disabled: busy,
+        disabled,
+        disabledReason,
         onApply: (selection) => {
           onStashSelection(selection, diff.value!.snapshot!);
           return Promise.resolve(false);

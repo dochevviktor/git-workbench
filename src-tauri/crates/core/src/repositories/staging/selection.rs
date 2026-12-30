@@ -84,10 +84,18 @@ pub(in crate::repositories) struct Patch<'a> {
     pub hunks: Vec<Hunk<'a>>,
 }
 
-/// Parses the diff of one file. A diff without a textual hunk is an error.
+/// Parses the diff of one file. A diff without a textual hunk is an error, and so is the diff of a
+/// file that changed its type: Git shows it as two, and no part of either is a file by itself.
 pub(in crate::repositories) fn parse_patch(content: &[u8]) -> Result<Patch<'_>> {
     let source = content.strip_suffix(b"\n").unwrap_or(content);
     let lines: Vec<&[u8]> = source.split(|byte| *byte == b'\n').collect();
+    // The lines of a hunk start with their marker.
+    if lines.iter().filter(|line| line.starts_with(b"diff --git ")).count() > 1 {
+        return Err(WorkingChangeActionError::new(
+            "This file changed its type, into a symbolic link for example. Select the whole file.",
+        )
+        .into());
+    }
     let first = lines
         .iter()
         .position(|line| line.starts_with(b"@@ -"))

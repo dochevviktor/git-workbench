@@ -36,6 +36,11 @@ export function parseUnifiedDiff(content: string): ParsedUnifiedDiff {
       current = { header: sourceLine, oldLine: header.oldStart, newLine: header.newStart, lines: [] };
       continue;
     }
+    // A file that changed its type is shown as two: one that is deleted and one that is new.
+    if (current && sourceLine.startsWith('diff --git ')) {
+      hunks.push({ key: `hunk-${hunkNumber}`, header: current.header, lines: current.lines });
+      current = undefined;
+    }
     if (!current) continue;
 
     const key = `line-${hunkNumber}-${lineNumber++}`;

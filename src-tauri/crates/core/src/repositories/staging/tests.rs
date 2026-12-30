@@ -1181,6 +1181,32 @@ async fn a_preview_of_many_files_equals_their_single_diffs() {
     assert!(recorder.calls().len() <= 9, "{:?}", recorder.names());
 }
 
+/// Git shows a file that became a link as one that is deleted and one that is new.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_type_is_staged_or_discarded_as_a_whole() {
+    for base in ["base\n", ""] {
+        let repository = repository_with(&[("file", base), ("other", "other\n")]).await;
+        fs::remove_file(repository.path.join("file")).unwrap();
+        symlink("other", repository.path.join("file")).unwrap();
+        let one = target(Unstaged, "file");
+        for action in [Stage, Discard] {
+            for selection in [hunk(0), lines(0, &[0])] {
+                assert_eq!(
+                    message(try_select(&repository, action, &one, selection).await),
+                    "This file changed its type, into a symbolic link for example. Select the whole file."
+                );
+            }
+        }
+        assert_no_copy_is_left(&repository).await;
+        apply(&repository, Stage, &one, None, FILE).await.unwrap();
+        assert_eq!(show(&repository, ":file").await, "other");
+        repository.git(&["reset", "--quiet"]).await;
+        discard(&repository, &[one]).await.unwrap();
+        assert_eq!(repository.read("file"), base);
+    }
+}
+
 /// Whole files and single lines.
 #[tokio::test]
 async fn recovery_gives_back_discarded_line_endings() {

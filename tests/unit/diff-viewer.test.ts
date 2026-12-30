@@ -68,4 +68,29 @@ describe('unified diff projection', () => {
     expect(parseUnifiedDiff('diff --git a/file.txt b/file.txt\n').hasChanges).toBe(false);
     expect(parseUnifiedDiff('').hunks).toEqual([]);
   });
+
+  it('does not show the header of a second patch as changed lines', () => {
+    const parsed = parseUnifiedDiff(
+      [
+        'diff --git a/file b/file',
+        'deleted file mode 100644',
+        '--- a/file',
+        '+++ /dev/null',
+        '@@ -1 +0,0 @@',
+        '-text',
+        'diff --git a/file b/file',
+        'new file mode 120000',
+        '--- /dev/null',
+        '+++ b/file',
+        '@@ -0,0 +1 @@',
+        '+target',
+        '\\ No newline at end of file',
+        '',
+      ].join('\n'),
+    );
+    expect(parsed.hunks.map((hunk) => hunk.lines.map((line) => line.text))).toEqual([
+      ['text'],
+      ['target', '\\ No newline at end of file'],
+    ]);
+  });
 });
