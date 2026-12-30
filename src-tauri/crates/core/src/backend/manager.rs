@@ -19,7 +19,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::git_args;
 use crate::ipc::validate::is_ecmascript_whitespace;
 use crate::ipc::OwnerId;
-use crate::repositories::person::{contract_date, RAW_DATES};
+use crate::repositories::person::{contract_date, earliest_contract_date, RAW_DATES};
 use crate::repositories::remote::read_remotes;
 use crate::stores::manager::{
     RepositoryGroup, RepositoryManagerAction, RepositoryManagerLocation, SourceDirectoryRecord,
@@ -758,7 +758,7 @@ impl Backend {
             working_tree: summary.working_tree.clone(),
             commit_count: if count.is_empty() { Some(0) } else { count.parse().ok() },
             // One line for each commit, also for one whose date Git cannot read.
-            first_commit_at: first.lines().map(contract_date).min(),
+            first_commit_at: earliest_contract_date(first.lines()),
             last_commit_at: last.lines().next().map(contract_date),
             branches,
             tags,
