@@ -4,7 +4,7 @@
 //! whenever a stash is saved or dropped, so it leaves this module only as a label, and every read
 //! that takes a stash looks its current expression up again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,14 +13,14 @@ use time::OffsetDateTime;
 use super::file_history::js_trim;
 use super::history_operation::{read_hidden_edits, shown_hidden_edits, HIDDEN_LISTING_LIMIT};
 use super::patch::RepositoryPatchTarget;
-use super::working_tree::{read_working_changes, ReadWorkingChangesInput};
+use super::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChanges};
 use crate::clock::iso_timestamp;
 use crate::error::{Error, GitError, OutputStream, Result};
 use crate::git::{CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_ecmascript_whitespace, is_object_id, is_repository_id, Validate, Validation};
-use crate::text::truncate_utf16;
+use crate::text::{truncate_utf16, utf16_len};
 
 const STASH_READ_TIMEOUT_MS: u64 = 15_000;
 const STASH_READ_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
@@ -31,6 +31,8 @@ pub(super) const LISTED_STASHES: usize = 1_000;
 const STASH_LIST_FORMAT: &str = "--format=%gd%x00%H%x00%P%x00%ct%x00%gs";
 const STASH_CHANGE_TIMEOUT_MS: u64 = 120_000;
 const PATCH_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+/// UTF-16 units that the paths of one command may take. Windows allows 32,767 for all of it.
+const PATH_ARGUMENTS_LIMIT: usize = 24_000;
 /// The last second of the year 9999. The contract's dates have four-digit years.
 const LAST_CONTRACT_SECOND: i64 = 253_402_300_799;
 const MAX_STASH_MESSAGE: usize = 16_384;
@@ -757,7 +759,8 @@ async fn read_working_patch(
         } else {
             "--cached"
         };
-        let mut args = git_args![
+        let args = git_args![
+            "--literal-pathspecs",
             "diff",
             "--no-ext-diff",
             "--src-prefix=a/",
@@ -773,8 +776,11 @@ async fn read_working_patch(
             base,
             "--",
         ];
-        args.extend(tracked_paths.into_iter().map(str::to_owned));
-        append_patch(&mut patch, run_patch(runner, cwd, &args).await?)?;
+        for paths in path_batches(tracked_paths, &changes) {
+            let mut args = args.clone();
+            args.extend(paths.into_iter().map(str::to_owned));
+            append_patch(&mut patch, run_patch(runner, cwd, &args).await?)?;
+        }
     }
     for path in untracked_paths {
         let args = git_args![
@@ -802,6 +808,34 @@ async fn read_working_patch(
 }
 
 fn append_patch(patch: &mut Vec<u8>, bytes: Vec<u8>) -> Result<()> {
+/// Divides `paths` into lists that fit on one command line. Both names of a renamed file stay in one
+/// list, because Git finds a rename only among the files of one command.
+fn path_batches<'a>(mut paths: Vec<&'a str>, changes: &'a RepositoryWorkingChanges) -> Vec<Vec<&'a str>> {
+    let former: HashMap<&str, &str> = changes
+        .staged
+        .iter()
+        .chain(&changes.unstaged)
+        .filter_map(|change| Some((change.path.as_str(), change.previous_path.as_deref()?)))
+        .collect();
+    let family = |path: &'a str| former.get(path).copied().unwrap_or(path);
+    paths.sort_by_key(|path| family(path));
+    let mut batches = Vec::new();
+    let mut batch = Vec::new();
+    let mut length = 0;
+    for relatives in paths.chunk_by(|one, other| family(one) == family(other)) {
+        // Each is followed by a space, and Windows puts it into quotes.
+        let added: usize = relatives.iter().map(|path| utf16_len(path) + 3).sum();
+        if !batch.is_empty() && length + added > PATH_ARGUMENTS_LIMIT {
+            batches.push(std::mem::take(&mut batch));
+            length = 0;
+        }
+        batch.extend_from_slice(relatives);
+        length += added;
+    }
+    batches.push(batch);
+    batches
+}
+
     if patch.len() + bytes.len() > PATCH_OUTPUT_LIMIT {
         return Err(Error::unavailable("The patch exceeds the 8 MiB export limit."));
     }

@@ -525,6 +525,48 @@ async fn exports_staged_unstaged_renamed_and_untracked_paths_once_each() {
     );
 }
 
+/// A thousand paths can be selected, more than fit on one command line of Windows.
+#[tokio::test]
+async fn exports_many_paths_with_several_commands_and_names_a_rename_in_one() {
+    let repository = fixture().await;
+    let folder = "a folder with a long name/".repeat(6);
+    let paths: Vec<String> = (0..300).map(|number| format!("{folder}{number:03}.txt")).collect();
+    for path in &paths {
+        repository.write(path, format!("content of {path}\n"));
+    }
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["commit", "--quiet", "-m", "many"]).await;
+    // A pattern would select other files as well.
+    repository.write("[ab].txt", "tracked\n");
+    repository.git(&["add", "--all"]).await;
+    repository.write("a.txt", "not selected\n");
+    let mut selected = vec!["[ab].txt".to_owned()];
+    for path in &paths {
+        let renamed = path.replace("a folder", "z folder");
+        std::fs::create_dir_all(repository.path.join(&renamed).parent().unwrap()).unwrap();
+        std::fs::rename(repository.path.join(path), repository.path.join(&renamed)).unwrap();
+        selected.extend([path.clone(), renamed]);
+    }
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["reset", "--quiet", "--", "a.txt"]).await;
+
+    let selected: Vec<&str> = selected.iter().map(String::as_str).collect();
+    let bytes = patch(&repository, working(&selected, false)).await.unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert_eq!(text.matches("\nrename from ").count(), 300, "{}", &text[..2_000]);
+    assert_eq!(text.matches("diff --git ").count(), 301);
+    assert!(!text.contains("not selected"));
+
+    // Together they are the change.
+    repository.git(&["checkout", "--quiet", "--", "a.txt"]).await;
+    let staged = repository.git(&["write-tree"]).await;
+    repository.git(&["reset", "--quiet", "--hard"]).await;
+    let file = repository.sibling("many.patch");
+    std::fs::write(&file, bytes).unwrap();
+    repository.git(&["apply", "--index", file.to_str().unwrap()]).await;
+    assert_eq!(repository.git(&["write-tree"]).await, staged);
+}
+
 #[tokio::test]
 async fn exports_the_index_before_the_first_commit() {
     let repository = TempRepo::init().await;
