@@ -37,20 +37,20 @@ Decisions and their reasons are in [architecture](../architecture.md#tauri-shell
 
 ## Verification — Linux, 2026-12-29
 
-| Check                                                          | Result                                                                                                                                       |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cargo test --workspace` (core unit tests)                     | 2354 passed, 0 failed, 6 ignored                                                                                                             |
-| core integration tests (credential helper, hosting, Git LFS)   | 11, 5 and 5 passed                                                                                                                           |
-| shell unit tests, without and with the `e2e` feature           | 68 and 93 passed                                                                                                                             |
-| `cargo clippy --workspace --all-targets -- -D warnings`        | clean, also with `e2e`, and for Windows and macOS                                                                                            |
-| `cargo fmt --all -- --check`                                   | clean                                                                                                                                        |
-| contract check                                                 | every recorded sample parses                                                                                                                 |
-| `npm run check`                                                | 178 tests passed, 1 capability skip                                                                                                          |
-| `npm run test:e2e` on Fedora 44 (WebKitGTK 2.54, Git 2.55)     | 126 passed, 3 opt-in benchmarks skipped                                                                                                      |
-| `npm run test:e2e` on Ubuntu 24.04 (WebKitGTK 2.52, Git 2.43)  | 123 passed, 3 skipped, before the last requests were merged                                                                                  |
-| `npm run test:rust` on Ubuntu 24.04 (Git 2.43, Git LFS 3.4.1)  | 2351 core unit tests passed, 3 failed (see Remaining work), 6 ignored; 68 shell tests passed; the integration tests did not start after that |
-| `npm run test:package` (deb and rpm, unpacked, headless start) | passed on an earlier build; not repeated since                                                                                               |
-| Arch recipe (`makepkg` in a container)                         | builds, dependencies resolve; the application not started                                                                                    |
+| Check                                                          | Result                                                                         |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `cargo test --workspace` (core unit tests)                     | 2354 passed, 0 failed, 6 ignored                                               |
+| core integration tests (credential helper, hosting, Git LFS)   | 11, 5 and 5 passed                                                             |
+| shell unit tests, without and with the `e2e` feature           | 68 and 93 passed                                                               |
+| `cargo clippy --workspace --all-targets -- -D warnings`        | clean, also with `e2e`, and for Windows and macOS                              |
+| `cargo fmt --all -- --check`                                   | clean                                                                          |
+| contract check                                                 | every recorded sample parses                                                   |
+| `npm run check`                                                | 178 tests passed, 1 capability skip                                            |
+| `npm run test:e2e` on Fedora 44 (WebKitGTK 2.54, Git 2.55)     | 126 passed, 3 opt-in benchmarks skipped                                        |
+| `npm run test:e2e` on Ubuntu 24.04 (WebKitGTK 2.52, Git 2.43)  | 123 passed, 3 skipped, before the last requests were merged                    |
+| `npm run test:rust` on Ubuntu 24.04 (Git 2.43, Git LFS 3.4.1)  | 2354 core unit tests passed, 6 ignored; all integration and shell tests passed |
+| `npm run test:package` (deb and rpm, unpacked, headless start) | passed on an earlier build; not repeated since                                 |
+| Arch recipe (`makepkg` in a container)                         | builds, dependencies resolve; the application not started                      |
 
 The six ignored core tests need something a routine run must not touch (the system credential
 store, for one). Git LFS tests ran against a local Git LFS (`GW_TEST_GIT_LFS_DIR`).
@@ -131,18 +131,9 @@ Ordered by what blocks a release first.
       the user namespaces the web-process sandbox needs. The deb now installs a profile that allows
       them. Tested in a virtual machine with Ubuntu 24.04.5; the web process has its sandbox. CI
       starts the installed deb with the restriction in force.
-- [ ] Make three Rust tests pass with Git 2.43, the oldest version the application supports and the one of
-      CI's Ubuntu 24.04. Until then the CI job `backend` fails there. By their output all three expect what a
-      newer Git prints, but that is not confirmed yet:
-  - `bisect::tests::the_snapshot_is_the_token_the_electron_backend_computed`: the token of a started bisect
-    was computed with Git 2.55 and differs.
-  - `integration_preview::tests::reports_unknown_when_git_cannot_simulate`: the preview of a cherry-pick of a
-    commit that does not exist says "will cause conflicts" instead of "unknown", as a merge preview does
-    with every version.
-  - `merge_rebase::tests::hooks::a_refused_fast_forward_is_rolled_back_unless_something_was_staged_before`:
-    Git says "ref updates aborted by hook" and does not name the hook. The rollback itself worked.
-- [ ] Run the three integration test files (credential helper, hosting, Git LFS) with Git 2.43 after that;
-      they did not start, because cargo stops at the first target that fails.
+- [x] Pass the Rust tests with Git 2.43, the oldest version the application supports and the one of CI's
+      Ubuntu 24.04. Three failed: two expected the wording of a newer Git, and one showed that the preview
+      of a merge, cherry-pick or rebase called a commit Git cannot find a conflict.
 - [ ] Run the CI workflow, which needs a push. The jobs `desktop` and `backend` were rehearsed in an Ubuntu
       24.04 container, without the Rust lint; `package` and `release-assets` were not.
 - [ ] Use real services once: a GitHub, GitLab and Bitbucket account (OAuth device flow, token
