@@ -8,7 +8,10 @@
 //! working file in an editor or on the working side of a diff: there the tool is given the file
 //! itself, and what it saves is the user's edit. A merge tool works on a copy of
 //! the conflicted file; what it leaves there is returned as a draft for review, and nothing is
-//! written to the working tree or staged.
+//! written to the working tree or staged. A conflict that cannot be reviewed as a draft, because it
+//! is not UTF-8 text or too large for the conflict editor, is merged in the working file, as
+//! `git mergetool` does it: the file as it was is kept beside the other versions, and nothing is
+//! staged.
 //!
 //! The tool is a saved definition named by ID and revision, never a program taken from the
 //! request. It runs without a shell, in the repository, as the operation of the caller: its output
@@ -35,8 +38,8 @@ use crate::ipc::OwnerId;
 use crate::operations::{OperationHandle, OperationOutcome};
 use crate::repositories::conflict::text::has_conflict_markers;
 use crate::repositories::conflict::{
-    read_conflict_state, ConflictContext, RepositoryConflictContent, RepositoryConflictContentState,
-    RepositoryConflictFile, RepositoryConflictKind, NO_LONGER_CONFLICTED,
+    is_binary, read_conflict_state, ConflictContext, RepositoryConflictContent, RepositoryConflictContentState,
+    RepositoryConflictFile, RepositoryConflictKind, NO_LONGER_CONFLICTED, TOOL_BINARY, TOOL_LIMIT, TOOL_TOO_LARGE,
 };
 use crate::repositories::pending_operation::ConflictRequestError;
 use crate::repositories::raw_changes::{parse_raw_changes, RepositoryCommitChangeStatus};
@@ -87,6 +90,12 @@ const MERGE_REPLACED: &str =
     "The tool put a link or a folder in the place of its output file, so there is no merge to review.";
 const MERGE_TOO_LARGE: &str = "The merge the tool saved is larger than 2 MiB, the most that can be reviewed here.";
 const MERGE_NOT_TEXT: &str = "The merge the tool saved is not UTF-8 text, so it cannot be reviewed here.";
+const MERGE_IN_PLACE: &str =
+    "The merge was saved in the working file. Check it, then choose Use working file to stage it.";
+const MERGE_IN_PLACE_MARKERS: &str = "The tool saved the working file, but it still contains conflict markers.";
+const MERGE_IN_PLACE_STOPPED: &str = "The working file was changed before the tool was stopped.";
+const MERGE_IN_PLACE_RESOLVED: &str = "The working file was changed, and it is no longer in conflict.";
+const MERGE_IN_PLACE_GONE: &str = "The working file is no longer there or can no longer be read.";
 
 fn unavailable(message: &str) -> Error {
     Error::unavailable(message)
@@ -294,8 +303,16 @@ struct Materialized<'a> {
 }
 
 impl Materialized<'_> {
-    /// Writes one side as `<directory>/<key>/<name>`, readable and writable by the user only.
+    /// Writes one side as `<directory>/<key>/<name>`, readable and writable by the user only, and
+    /// gives it to the tool as `$key`.
     async fn write(&mut self, key: &'static str, bytes: &[u8]) -> Result<PathBuf> {
+        let file = self.keep(key, bytes).await?;
+        self.set(key, path_text(&file));
+        Ok(file)
+    }
+
+    /// Writes a file beside the sides that the tool is not told about.
+    async fn keep(&mut self, key: &'static str, bytes: &[u8]) -> Result<PathBuf> {
         use tokio::io::AsyncWriteExt;
         let directory = match &mut self.directory {
             Some(directory) => directory,
@@ -314,7 +331,6 @@ impl Materialized<'_> {
         let mut output = options.open(&file).await?;
         output.write_all(bytes).await?;
         output.flush().await?;
-        self.set(key, path_text(&file));
         Ok(file)
     }
 
@@ -425,13 +441,23 @@ impl ExternalToolService {
         let ended = match (&run.end, &conflict) {
             (InteractiveEnd::NotStarted(_), _) | (InteractiveEnd::Cancelled, None) => return Ok(tool_outcome(run)),
             (InteractiveEnd::Exited(_), None) => Ended::nothing_saved(tool_outcome(run)),
-            (InteractiveEnd::Cancelled, Some(conflict)) => match stopped_merge(conflict, run).await? {
-                ended if ended.merge_saved => ended,
-                Ended { outcome, .. } => return Ok(outcome),
-            },
-            (InteractiveEnd::Exited(_), Some(conflict)) => {
+            (InteractiveEnd::Cancelled, Some(conflict)) => {
+                let ended = match conflict {
+                    Given::Draft(conflict) => stopped_merge(conflict, run).await?,
+                    Given::InPlace(conflict) => stopped_merge_in_place(conflict, run).await,
+                };
+                if !ended.merge_saved {
+                    return Ok(ended.outcome);
+                }
+                ended
+            }
+            (InteractiveEnd::Exited(_), Some(Given::Draft(conflict))) => {
                 self.merge_outcome(summary, conflict, run, started.elapsed(), handle)
                     .await?
+            }
+            (InteractiveEnd::Exited(_), Some(Given::InPlace(conflict))) => {
+                self.merge_in_place_outcome(summary, conflict, run, started.elapsed())
+                    .await
             }
         };
         if let Some(directory) = files.directory.take() {
@@ -455,23 +481,9 @@ impl ExternalToolService {
         took: Duration,
         handle: &OperationHandle,
     ) -> Result<Ended> {
-        let mut notes = String::new();
-        if let InteractiveEnd::Exited(code) = run.end {
-            if code != Some(0) {
-                notes.push_str(&format!(" The tool exited with status {}.", shown_status(code)));
-            }
-        }
-        if run.output_cut {
-            notes.push_str(OUTPUT_CUT);
-        }
+        let mut notes = run_notes(&run);
         let content = match read_merge(&conflict.output).await {
-            Ok(content) if content == conflict.file.result.content => {
-                if run.end == InteractiveEnd::Exited(Some(0)) && took < MOMENT {
-                    notes.insert_str(0, MERGE_HANDED_OVER);
-                }
-                let message = format!("{MERGE_NOT_SAVED}{notes}");
-                return Ok(Ended::nothing_saved(OperationOutcome::failed(message, run.output)));
-            }
+            Ok(content) if content == conflict.file.result.content => return Ok(merge_not_saved(run, took)),
             Ok(content) => content,
             Err(Unusable::Nothing(message)) => {
                 let message = format!("{message}{notes}");
@@ -515,18 +527,63 @@ impl ExternalToolService {
         Ok(Ended::merge_saved(outcome.result(draft)))
     }
 
+    /// What became of a merge made in the working file. As for a draft, what was saved decides.
+    async fn merge_in_place_outcome(
+        &self,
+        summary: &RepositorySummary,
+        conflict: &GivenWorkingFile,
+        run: InteractiveRun,
+        took: Duration,
+    ) -> Ended {
+        let state = conflict.state().await;
+        if state == WorkingFileState::Unchanged {
+            return merge_not_saved(run, took);
+        }
+        let now = read_conflict_state(&*self.git, &conflict_context(summary), Some(&conflict.path)).await;
+        let markers = now.as_ref().ok().and_then(|now| {
+            let file = now.selected.as_ref()?;
+            (file.result.state != RepositoryConflictContentState::Unavailable
+                && file.refusals.as_ref()?.working.is_some())
+            .then_some(())
+        });
+        let message = match &now {
+            _ if state == WorkingFileState::Gone => MERGE_IN_PLACE_GONE,
+            Err(error) if is_no_conflict(error) => MERGE_IN_PLACE_RESOLVED,
+            _ if markers.is_some() => MERGE_IN_PLACE_MARKERS,
+            _ => MERGE_IN_PLACE,
+        };
+        let succeeded = message == MERGE_IN_PLACE;
+        let message = format!("{message}{}{}", conflict.original_at(), run_notes(&run));
+        Ended::merge_saved(if succeeded {
+            OperationOutcome::succeeded(message, run.output)
+        } else {
+            OperationOutcome::failed(message, run.output)
+        })
+    }
+
     /// The Git reads of a run: bounded, stopped with the operation, and never fetching an object
     /// a partial clone does not have.
     fn options(&self, summary: &RepositorySummary, handle: &OperationHandle) -> RunOptions {
         RunOptions::new(&summary.path)
             .timeout_ms(GIT_TIMEOUT_MS)
-            .max_output_bytes(LIMIT as usize)
             .cancel(Some(handle.cancel.clone()))
             .env("GIT_NO_LAZY_FETCH", "1")
     }
 
     /// The content of a blob of a regular file, or nothing for a side that does not exist.
     async fn blob(&self, options: &RunOptions, id: Option<&str>, mode: Option<&str>) -> Result<Vec<u8>> {
+        self.blob_within(options, id, mode, LIMIT, "External tools support blobs up to 8 MiB.")
+            .await
+    }
+
+    async fn blob_within(
+        &self,
+        options: &RunOptions,
+        id: Option<&str>,
+        mode: Option<&str>,
+        limit: u64,
+        too_large: &str,
+    ) -> Result<Vec<u8>> {
         let Some(id) = id else {
             return Ok(Vec::new());
         };
@@ -544,11 +601,14 @@ impl ExternalToolService {
         } else {
             reported.parse::<u64>().ok()
         };
-        if !size.is_some_and(|size| size <= LIMIT) {
-            return Err(unavailable("External tools support blobs up to 8 MiB."));
+        if !size.is_some_and(|size| size <= limit) {
+            return Err(unavailable(too_large));
         }
         Ok(git
-            .run(&git_args!["cat-file", "blob", id], options.clone())
+            .run(
+                &git_args!["cat-file", "blob", id],
+                options.clone().max_output_bytes(limit as usize),
+            )
             .await?
             .stdout)
     }
@@ -562,9 +622,9 @@ impl ExternalToolService {
         tool: &ExternalTool,
         target: &ExternalTarget,
         handle: &OperationHandle,
-    ) -> Result<Option<GivenConflict>> {
+    ) -> Result<Option<Given>> {
         let git: &dyn GitRun = &*self.git;
-        let options = self.options(summary, handle);
+        let options = self.options(summary, handle).max_output_bytes(LIMIT as usize);
         match target {
             ExternalTarget::Repository {} => {}
             ExternalTarget::Revision { path, commit_id, .. } => {
@@ -708,37 +768,78 @@ impl ExternalToolService {
                         "The conflict changed. Refresh the conflict editor.",
                     ));
                 }
+                let Some(file) = &state.selected else {
+                    return Err(unavailable(NO_LONGER_CONFLICTED));
+                };
+                if let Some(refusal) = file.refusals.as_ref().and_then(|refusals| refusals.tool.as_deref()) {
+                    return Err(unavailable(refusal));
+                }
                 let readable =
                     |content: &RepositoryConflictContent| content.state == RepositoryConflictContentState::Text;
-                let file = state.selected.as_ref().filter(|file| {
-                    file.kind == RepositoryConflictKind::Text
-                        && readable(&file.result)
-                        && [
-                            (&file.stages.base, &file.base),
-                            (&file.stages.ours, &file.ours),
-                            (&file.stages.theirs, &file.theirs),
-                        ]
-                        .iter()
-                        .all(|&(stage, content)| stage.object_id.is_none() || readable(content))
-                });
-                let Some(file) = file else {
-                    return Err(unavailable(
-                        "External merge review supports bounded text conflicts. Select a source version for binary or submodule entries.",
-                    ));
-                };
+                let reviewable = file.kind == RepositoryConflictKind::Text
+                    && readable(&file.result)
+                    && [
+                        (&file.stages.base, &file.base),
+                        (&file.stages.ours, &file.ours),
+                        (&file.stages.theirs, &file.theirs),
+                    ]
+                    .iter()
+                    .all(|&(stage, content)| stage.object_id.is_none() || readable(content));
+                if !reviewable {
+                    let given = self.give_working_file(files, summary, file, &options).await?;
+                    return Ok(Some(Given::InPlace(given)));
+                }
                 files.write("BASE", file.base.content.as_bytes()).await?;
                 files.write("LOCAL", file.ours.content.as_bytes()).await?;
                 files.write("REMOTE", file.theirs.content.as_bytes()).await?;
                 let output = files.write("MERGED", file.result.content.as_bytes()).await?;
-                return Ok(Some(GivenConflict {
+                return Ok(Some(Given::Draft(GivenConflict {
                     path: path.clone(),
                     snapshot: snapshot.clone(),
                     file: file.clone(),
                     output,
-                }));
+                })));
             }
         }
         Ok(None)
+    }
+
+    /// Gives a merge tool the exact bytes of the versions, and the working file itself to save to.
+    async fn give_working_file(
+        &self,
+        files: &mut Materialized<'_>,
+        summary: &RepositorySummary,
+        file: &RepositoryConflictFile,
+        options: &RunOptions,
+    ) -> Result<GivenWorkingFile> {
+        let working = working_path(&summary.path, &file.path).await?;
+        let original = read_at_most(&working, TOOL_LIMIT).await?;
+        if original.len() as u64 > TOOL_LIMIT {
+            return Err(unavailable(TOOL_TOO_LARGE));
+        }
+        if is_binary(&original) {
+            return Err(unavailable(TOOL_BINARY));
+        }
+        for (key, stage) in [
+            ("BASE", &file.stages.base),
+            ("LOCAL", &file.stages.ours),
+            ("REMOTE", &file.stages.theirs),
+        ] {
+            let (id, mode) = (stage.object_id.as_deref(), stage.mode.as_deref());
+            let bytes = self.blob_within(options, id, mode, TOOL_LIMIT, TOOL_TOO_LARGE).await?;
+            if is_binary(&bytes) {
+                return Err(unavailable(TOOL_BINARY));
+            }
+            files.write(key, &bytes).await?;
+        }
+        let kept = files.keep("ORIGINAL", &original).await?;
+        files.set("MERGED", path_text(&working));
+        Ok(GivenWorkingFile {
+            path: file.path.clone(),
+            working,
+            original,
+            kept,
+        })
     }
 }
 
@@ -750,7 +851,49 @@ fn conflict_context(summary: &RepositorySummary) -> ConflictContext<'_> {
     }
 }
 
-/// What a merge tool was given, and where it saves.
+/// What a merge tool was given.
+enum Given {
+    /// Copies. What it saves is returned for review.
+    Draft(GivenConflict),
+    /// Copies of the versions, and the working file itself.
+    InPlace(GivenWorkingFile),
+}
+
+/// The working file a merge tool saves to.
+struct GivenWorkingFile {
+    /// The path in the repository.
+    path: String,
+    working: PathBuf,
+    /// What the file held before, and where a copy of it is.
+    original: Vec<u8>,
+    kept: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkingFileState {
+    Unchanged,
+    Changed,
+    Gone,
+}
+
+impl GivenWorkingFile {
+    async fn state(&self) -> WorkingFileState {
+        match read_at_most(&self.working, self.original.len() as u64).await {
+            Ok(bytes) if bytes == self.original => WorkingFileState::Unchanged,
+            Ok(_) => WorkingFileState::Changed,
+            Err(_) => WorkingFileState::Gone,
+        }
+    }
+
+    fn original_at(&self) -> String {
+        format!(
+            " Until this window closes the file as it was before is {}.",
+            path_text(&self.kept)
+        )
+    }
+}
+
+/// What a merge tool was given copies of, and where it saves.
 struct GivenConflict {
     path: String,
     /// The conflict state the tool was started from.
@@ -827,6 +970,31 @@ fn tool_outcome(run: InteractiveRun) -> OperationOutcome {
     outcome
 }
 
+/// What is added to the message of a merge about the run itself.
+fn run_notes(run: &InteractiveRun) -> String {
+    let mut notes = String::new();
+    if let InteractiveEnd::Exited(code) = run.end {
+        if code != Some(0) {
+            notes.push_str(&format!(" The tool exited with status {}.", shown_status(code)));
+        }
+    }
+    if run.output_cut {
+        notes.push_str(OUTPUT_CUT);
+    }
+    notes
+}
+
+/// A merge tool that left its output file as it was given it.
+fn merge_not_saved(run: InteractiveRun, took: Duration) -> Ended {
+    let handed_over = if run.end == InteractiveEnd::Exited(Some(0)) && took < MOMENT {
+        MERGE_HANDED_OVER
+    } else {
+        ""
+    };
+    let message = format!("{MERGE_NOT_SAVED}{handed_over}{}", run_notes(&run));
+    Ended::nothing_saved(OperationOutcome::failed(message, run.output))
+}
+
 fn is_no_conflict(error: &Error) -> bool {
     error
         .downcast_ref::<ConflictRequestError>()
@@ -844,6 +1012,19 @@ enum Unusable {
     Nothing(&'static str),
     /// The file the tool left is not something the conflict editor can show.
     Unreadable(String),
+}
+
+/// The content of a regular file, up to one byte more than `limit`: a longer result says that there
+/// is more. The size is taken from what was read, because a file can grow after it was looked at.
+async fn read_at_most(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let file = open_in_place(path).await?;
+    if !file.metadata().await?.is_file() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes).await?;
+    Ok(bytes)
 }
 
 /// Reads what a merge tool left in its output file.
@@ -903,6 +1084,16 @@ async fn stopped_merge(conflict: &GivenConflict, run: InteractiveRun) -> Result<
         }
         _ => Ok(Ended::nothing_saved(outcome)),
     }
+}
+
+/// What is left when a tool was stopped that merged in the working file.
+async fn stopped_merge_in_place(conflict: &GivenWorkingFile, run: InteractiveRun) -> Ended {
+    let mut outcome = tool_outcome(run);
+    if conflict.state().await == WorkingFileState::Unchanged {
+        return Ended::nothing_saved(outcome);
+    }
+    outcome.message = format!("{MERGE_IN_PLACE_STOPPED}{}", conflict.original_at());
+    Ended::merge_saved(outcome)
 }
 
 /// Why `executable` cannot be started, as far as its file tells, in words the user can act on.

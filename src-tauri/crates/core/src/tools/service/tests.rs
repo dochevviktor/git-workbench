@@ -1093,6 +1093,142 @@ async fn cancels_running_tools_cleans_materializations_reports_nonzero_exit_and_
     assert_eq!(f.repository.read(&f.path), "still here");
 }
 
+/// Text the conflict editor cannot show, because of its encoding or its size, is merged by the tool in
+/// the working file: it gets the exact bytes, nothing is staged, and what the file held stays readable.
+#[cfg(unix)]
+#[tokio::test]
+async fn merges_text_the_editor_cannot_show_in_the_working_file() {
+    let large = |line: &[u8]| [b"x\n".repeat(1_500_000).as_slice(), line].concat();
+    for (base, side, main) in [
+        (b"caf\xe9\n".to_vec(), b"th\xe9\n".to_vec(), b"\xe9t\xe9\n".to_vec()),
+        (large(b"base\n"), large(b"side\n"), large(b"main\n")),
+    ] {
+        let f = Fixture::new("other.txt").await;
+        let git = |args: &'static [&'static str]| f.repository.git(args);
+        f.repository.write("text.txt", &base);
+        git(&["add", "."]).await;
+        git(&["commit", "-qm", "Text"]).await;
+        git(&["checkout", "-qb", "side"]).await;
+        f.repository.write("text.txt", &side);
+        git(&["commit", "-qam", "Side"]).await;
+        git(&["checkout", "-q", "main"]).await;
+        f.repository.write("text.txt", &main);
+        git(&["commit", "-qam", "Main"]).await;
+        assert!(f.repository.try_git(&["merge", "side"]).await.is_err());
+        let file = f.repository.path.join("text.txt");
+        let conflicted = std::fs::read(&file).unwrap();
+        let unmerged = git(&["ls-files", "-u"]).await;
+        let state = || async {
+            read_conflict_state(&*f.repository.runner, &f.context(), Some("text.txt"))
+                .await
+                .unwrap()
+        };
+        let merge = |script: &'static str| async {
+            let target = ExternalTarget::Conflict {
+                path: "text.txt".to_owned(),
+                snapshot: state().await.snapshot,
+            };
+            let arguments = ["$BASE", "$LOCAL", "$REMOTE", "$MERGED"];
+            f.execute(tool(ExternalToolKind::Merge, script, &arguments), target)
+                .await
+        };
+        let kept = |message: &str| {
+            let (_, rest) = message
+                .split_once("Until this window closes the file as it was before is ")
+                .expect("where the file is");
+            std::fs::read(rest.trim_end_matches('.')).unwrap()
+        };
+
+        // The exact versions, and the working file itself.
+        let shown =
+            merge("cat \"$1\" > \"$4.seen\"; cat \"$2\" >> \"$4.seen\"; cat \"$3\" >> \"$4.seen\"; printf '%s' \"$4\"")
+                .await;
+        assert_eq!(shown.output(), text(&file));
+        let seen = std::fs::read(f.repository.path.join("text.txt.seen")).unwrap();
+        assert!(seen == [base, main.clone(), side.clone()].concat());
+        assert_eq!(shown.record.status, OperationStatus::Failed);
+        assert!(
+            shown
+                .record
+                .message
+                .starts_with("The tool closed without saving a merge."),
+            "{}",
+            shown.record.message
+        );
+
+        // Saved with markers left: said, and it cannot be staged yet.
+        let marked = merge("printf 'more\\n' >> \"$4\"").await;
+        assert_eq!(marked.record.status, OperationStatus::Failed);
+        assert!(
+            marked
+                .record
+                .message
+                .starts_with("The tool saved the working file, but it still contains conflict markers."),
+            "{}",
+            marked.record.message
+        );
+        assert!(kept(&marked.record.message) == conflicted);
+
+        let merged = merge("cp \"$2\" \"$4\"").await;
+        assert_eq!(
+            merged.record.status,
+            OperationStatus::Succeeded,
+            "{}",
+            merged.record.message
+        );
+        assert!(
+            merged
+                .record
+                .message
+                .starts_with("The merge was saved in the working file. Check it, then choose Use working file"),
+            "{}",
+            merged.record.message
+        );
+        assert_eq!(merged.record.result, None);
+        assert!(std::fs::read(&file).unwrap() == main);
+        assert!(kept(&merged.record.message) == [conflicted.as_slice(), b"more\n"].concat());
+        assert_eq!(git(&["ls-files", "-u"]).await, unmerged);
+
+        // Stopped after it had saved.
+        let target = ExternalTarget::Conflict {
+            path: "text.txt".to_owned(),
+            snapshot: state().await.snapshot,
+        };
+        let waiting = f
+            .save(tool(
+                ExternalToolKind::Merge,
+                "cp \"$1\" \"$2\"; printf 'saved\\n'; while :; do sleep 1; done",
+                &["$REMOTE", "$MERGED"],
+            ))
+            .await;
+        let running = f.start(waiting, target);
+        eventually(|| f.output_of(&running.operation).contains("saved").then_some(())).await;
+        f.registry.cancel(1, &running.operation.id);
+        let stopped = running.finish().await;
+        assert_eq!(stopped.record.status, OperationStatus::Cancelled);
+        assert!(
+            stopped
+                .record
+                .message
+                .starts_with("The working file was changed before the tool was stopped."),
+            "{}",
+            stopped.record.message
+        );
+        assert!(kept(&stopped.record.message) == main);
+        assert!(std::fs::read(&file).unwrap() == side);
+
+        let gone = merge("rm \"$4\"").await;
+        assert_eq!(gone.record.status, OperationStatus::Failed);
+        assert!(kept(&gone.record.message) == side);
+        // Without a working file there is nothing to save to.
+        let refused = merge("exit 0").await;
+        assert_eq!(
+            refused.record.message,
+            "There is no working file a merge tool could save to. Choose one of the versions first."
+        );
+    }
+}
+
 /// A merge tool that saves `merged` once the test lets it, while the test changes the repository.
 #[cfg(unix)]
 struct OpenMerge {

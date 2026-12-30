@@ -13,6 +13,7 @@ import { BranchIcon, CloseIcon } from './Icons';
 import {
   isTextConflict,
   keptMerge,
+  lastToolFinish,
   mergeNotice,
   refusalReasons,
   savedMerge,
@@ -87,6 +88,15 @@ export function ConflictResolver({
   }, [activePath, refresh, repositoryId]);
 
   const file = state?.selected;
+  const inPlace = file ? !isTextConflict(file) : false;
+  const toolFinished = lastToolFinish(operations, repositoryId);
+  const seenFinish = useRef(toolFinished);
+  useEffect(() => {
+    if (seenFinish.current === toolFinished) return;
+    seenFinish.current = toolFinished;
+    // A tool saves such a file itself, so what is shown of it is from before.
+    if (inPlace) setRefresh((value) => value + 1);
+  }, [inPlace, toolFinished]);
   const regions = useMemo(() => conflictTextRegions(content), [content]);
   const selectedRegion = regions[Math.min(regionIndex, Math.max(0, regions.length - 1))];
   const total = file?.regions.length ?? 0;
@@ -395,26 +405,26 @@ export function ConflictResolver({
                           </button>
                         ),
                     )}
-                {textCapable &&
-                  externalTools
-                    .items(
-                      repositoryId,
-                      { kind: 'conflict', path: file.path, snapshot: state!.snapshot },
-                      (draft) => void review(draft),
-                    )
-                    .map(
-                      (item) =>
-                        item.type !== 'separator' && (
-                          <button
-                            key={item.id}
-                            className="button button-small"
-                            disabled={disabled}
-                            onClick={item.run}
-                          >
-                            {item.label}
-                          </button>
-                        ),
-                    )}
+                {externalTools
+                  .items(
+                    repositoryId,
+                    { kind: 'conflict', path: file.path, snapshot: state!.snapshot },
+                    textCapable ? (draft) => void review(draft) : undefined,
+                  )
+                  .map(
+                    (item) =>
+                      item.type !== 'separator' && (
+                        <button
+                          key={item.id}
+                          className="button button-small"
+                          disabled={disabled || Boolean(file.refusals?.tool)}
+                          title={file.refusals?.tool}
+                          onClick={item.run}
+                        >
+                          {item.label}
+                        </button>
+                      ),
+                  )}
                 {merge && (
                   <button
                     className="button button-small"
@@ -459,7 +469,9 @@ function sideDescription(file: RepositoryConflictFile, side: 'ours' | 'theirs') 
   if (!file.stages[side].objectId) return 'Deleted';
   if (file.stages[side].mode === '160000') return 'Submodule commit';
   if (file.stages[side].mode === '120000') return 'Symbolic link';
-  if (file[side].state === 'binary') return `Binary file · ${file[side].byteLength ?? 0} bytes`;
+  if (file[side].state === 'binary')
+    // A merge tool is refused a binary file, not a text in another encoding.
+    return `${file.refusals?.tool ? 'Binary file' : 'Text that is not UTF-8'} · ${file[side].byteLength ?? 0} bytes`;
   if (file[side].state === 'too-large') return `Large file · ${file[side].byteLength ?? 0} bytes`;
   return 'Modified file';
 }

@@ -10,6 +10,7 @@ import { compactMenu, menuSeparator, planned } from '../../src/frontend/react/co
 import { changeDetail, statusBadge } from '../../src/frontend/react/lib/change-status';
 import {
   keptMerge,
+  lastToolFinish,
   mergeNotice,
   refusalReasons,
   savedMerge,
@@ -492,6 +493,22 @@ describe('merges saved in an external tool', () => {
     expect(mergeNotice(draft, { snapshot: 'new' } as RepositoryConflictState)).toMatch(/changed/u);
     expect(keptMerge(draft)).toContain('/tmp/merge');
     expect(keptMerge({ path: 'a.txt', snapshot: 'old', content: '' })).toBe('');
+  });
+});
+
+describe('the end of a tool that saves the working file itself', () => {
+  it('is the last one of the repository, whatever the list keeps', () => {
+    const tool = (finishedAt: string | null, repositoryId = 'repo-a', kind = 'external-tool') =>
+      ({ repositoryId, kind, finishedAt }) as RepositoryOperation;
+    expect(
+      lastToolFinish([tool(null), tool('2026-12-29T10:00:00.000Z', 'repo-b')], 'repo-a'),
+    ).toBeUndefined();
+    const operations = [
+      tool('2026-12-29T11:00:00.000Z'),
+      tool('2026-12-29T10:00:00.000Z'),
+      tool('2026-12-29T12:00:00.000Z', 'repo-a', 'fetch'),
+    ];
+    expect(lastToolFinish(operations, 'repo-a')).toBe('2026-12-29T11:00:00.000Z');
   });
 });
 

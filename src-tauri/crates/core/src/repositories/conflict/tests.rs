@@ -970,11 +970,20 @@ async fn bounds_what_the_editor_shows_and_accepts() {
     }
     let refusals = selected.refusals.unwrap();
     assert_eq!((refusals.ours, refusals.theirs, refusals.delete), (None, None, None));
-    assert!(refusals.working.unwrap().starts_with("Choose a source version"));
+    // Git merged it like any text, and a merge tool can be given it.
+    assert_eq!(refusals.tool, None);
+    assert_eq!(refusals.working.as_deref(), Some(MARKERS_REMAIN));
     let error = fixture.choose("large.txt", Choice::Working).await.unwrap_err();
-    assert!(request_error(&error).starts_with("Choose a source version"));
+    assert_eq!(request_error(&error), MARKERS_REMAIN);
     fixture.choose("large.txt", Choice::Ours).await.unwrap();
     assert_eq!(fixture.bytes("large.txt"), large);
+    let fixture = merged("large.txt", b"base\n", &large, b"feature\n").await;
+    let merge = [large.as_slice(), b"\nfeature\n"].concat();
+    std::fs::write(fixture.path("large.txt"), &merge).unwrap();
+    assert_eq!(fixture.read(None).await.selected.unwrap().refusals, None);
+    fixture.choose("large.txt", Choice::Working).await.unwrap();
+    assert_eq!(fixture.bytes("large.txt"), merge);
+    assert_eq!(fixture.unmerged().await, "");
 
     // At the limit in UTF-16 units and over it in bytes.
     let fixture = text_conflict().await;
@@ -1011,17 +1020,69 @@ async fn bounds_what_the_editor_shows_and_accepts() {
     let refusals = fixture.read(None).await.selected.unwrap().refusals.unwrap();
     assert_eq!(refusals.ours.as_deref(), Some(SOURCE_TOO_LARGE));
     assert_eq!((refusals.theirs, refusals.delete, refusals.working), (None, None, None));
+    assert_eq!(refusals.tool.as_deref(), Some(TOOL_BINARY));
     let error = fixture.choose("huge.bin", Choice::Ours).await.unwrap_err();
     assert_eq!(request_error(&error), SOURCE_TOO_LARGE);
 }
 
 #[tokio::test]
-async fn text_that_is_not_utf_8_counts_as_binary() {
+async fn text_that_is_not_utf_8_is_not_edited_here_and_a_merge_tool_can_be_given_it() {
     let fixture = merged("latin1.txt", b"\xe9\n", b"\xe8\n", b"\xe7\n").await;
     let selected = fixture.read(Some("latin1.txt")).await.selected.unwrap();
     assert_eq!(selected.kind, RepositoryConflictKind::Binary);
+    assert_eq!(selected.ours.message.as_deref(), Some(NOT_UTF8_CONTENT));
+    // Git merged it: its markers are in the file, and it cannot be taken before they are gone.
+    let refusals = selected.refusals.unwrap();
+    assert_eq!((refusals.tool, refusals.ours), (None, None));
+    assert_eq!(refusals.working.as_deref(), Some(MARKERS_REMAIN));
+    let error = fixture.choose("latin1.txt", Choice::Working).await.unwrap_err();
+    assert_eq!(request_error(&error), MARKERS_REMAIN);
+    std::fs::write(fixture.path("latin1.txt"), b"\xe8\xe7\n=======\n").unwrap();
+    let selected = fixture.read(Some("latin1.txt")).await.selected.unwrap();
+    assert_eq!(selected.refusals, None);
+    fixture.choose("latin1.txt", Choice::Working).await.unwrap();
+    assert_eq!(fixture.bytes("latin1.txt"), b"\xe8\xe7\n=======\n");
+
+    let fixture = merged("latin1.txt", b"\xe9\n", b"\xe8\n", b"\xe7\n").await;
     fixture.choose("latin1.txt", Choice::Theirs).await.unwrap();
     assert_eq!(fixture.bytes("latin1.txt"), b"\xe7\n");
+}
+
+/// A merge tool gets files: only what is no file, or nothing a person can merge, is kept from it, and
+/// each says why.
+#[tokio::test]
+async fn says_why_a_merge_tool_cannot_be_given_a_conflict() {
+    let fixture = kind_of_conflict("binary").await;
+    let tool = |selected: Option<RepositoryConflictFile>| selected.unwrap().refusals.and_then(|refusals| refusals.tool);
+    assert_eq!(tool(fixture.read(None).await.selected).as_deref(), Some(TOOL_BINARY));
+
+    let fixture = text_conflict().await;
+    assert_eq!(tool(fixture.read(None).await.selected), None);
+    std::fs::remove_file(fixture.path("value.txt")).unwrap();
+    assert_eq!(
+        tool(fixture.read(None).await.selected).as_deref(),
+        Some(TOOL_NO_WORKING_FILE)
+    );
+
+    let fixture = text_conflict().await;
+    let blob = fixture.git(&["rev-parse", "HEAD:value.txt"]).await;
+    let head = fixture.repository.head().await;
+    for (mode, id, refusal) in [("120000", &blob, TOOL_LINK), ("160000", &head, TOOL_SUBMODULE)] {
+        fixture
+            .write_index(format!("{mode} {id} 2\tother\0{mode} {id} 3\tother\0").into_bytes())
+            .await;
+        let state = fixture.read(Some("other")).await;
+        sample("repositoryConflictStateSchema", &state);
+        assert_eq!(tool(state.selected).as_deref(), Some(refusal), "{mode}");
+    }
+
+    // The size of a version is known without reading it.
+    let fixture = text_conflict().await;
+    std::fs::File::create(fixture.path("value.txt"))
+        .unwrap()
+        .set_len(TOOL_LIMIT + 1)
+        .unwrap();
+    assert_eq!(tool(fixture.read(None).await.selected).as_deref(), Some(TOOL_TOO_LARGE));
 }
 
 #[tokio::test]
@@ -1326,7 +1387,13 @@ async fn paths_that_leave_the_working_tree_are_listed_but_refused() {
         assert_eq!(result.state, RepositoryConflictContentState::Unavailable);
         assert_eq!(result.message.as_deref(), Some(message));
         let refusals = selected.refusals.as_ref().unwrap();
-        for refusal in [&refusals.ours, &refusals.theirs, &refusals.delete, &refusals.working] {
+        for refusal in [
+            &refusals.ours,
+            &refusals.theirs,
+            &refusals.delete,
+            &refusals.working,
+            &refusals.tool,
+        ] {
             assert_eq!(refusal.as_deref(), Some(message));
         }
         for resolution in [

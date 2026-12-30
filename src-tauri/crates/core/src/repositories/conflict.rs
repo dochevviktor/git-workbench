@@ -59,6 +59,10 @@ const CONTENT_LIMIT: usize = 2 * 1024 * 1024;
 /// The largest working file whose content takes part in the snapshot; a larger one is represented
 /// by its metadata.
 const FINGERPRINT_LIMIT: u64 = 256 * 1024 * 1024;
+/// The largest version of a file a merge tool is given.
+pub(crate) const TOOL_LIMIT: u64 = 64 * 1024 * 1024;
+/// How far into a file Git looks for the NUL byte that makes it binary.
+const BINARY_PROBE: usize = 8_000;
 /// How many files the state lists. It counts the others, and any of them can be selected.
 const FILE_LIMIT: usize = 1_000;
 /// The contract's bound on the number of conflicted files.
@@ -79,6 +83,22 @@ const UNREADABLE_WORKING_FILE: &str = "The conflicted worktree file could not be
 const SOURCE_TOO_LARGE: &str = "Use an external tool for conflict sources larger than 8 MiB.";
 const NOT_INITIALIZED: &str = "Initialize this submodule before selecting its checked-out commit.";
 const MARKERS_REMAIN: &str = "Resolve every conflict marker before staging this file.";
+const NO_WORKING_FILE: &str = "Choose a source version or deletion for this unavailable worktree result.";
+const WORKING_FILE_UNCHECKED: &str =
+    "The working file is larger than 256 MiB, too large to look for conflict markers in it. Check it and stage it with git add.";
+const BINARY_CONTENT: &str = "Binary content is not editable in the built-in conflict helper.";
+const NOT_UTF8_CONTENT: &str = "This text is not UTF-8, so it is not editable in the built-in conflict helper.";
+/// Why a merge tool cannot be given the file.
+pub(crate) const TOOL_BINARY: &str =
+    "This file is binary, so a merge tool cannot merge it. Choose one of its versions.";
+const TOOL_SUBMODULE: &str =
+    "A submodule is a commit and not a file, so a merge tool cannot merge it. Choose one of its commits.";
+const TOOL_LINK: &str =
+    "This is a symbolic link and not a file, so a merge tool cannot merge it. Choose one of its versions.";
+const TOOL_NO_WORKING_FILE: &str =
+    "There is no working file a merge tool could save to. Choose one of the versions first.";
+const TOOL_UNREADABLE: &str = "One of the versions could not be read, so a merge tool cannot be given it.";
+pub(crate) const TOOL_TOO_LARGE: &str = "Merge tools are given files of up to 64 MiB, and this one is larger.";
 
 /// `repositoryConflictContentSchema.state`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -178,7 +198,7 @@ pub struct RepositoryConflictFileSummary {
 }
 
 /// `repositoryConflictRefusalsSchema`: why a choice is not possible for the file as it is. A choice
-/// without an entry can be made.
+/// without an entry can be made, and a merge tool can be given the file when `tool` has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryConflictRefusals {
@@ -190,6 +210,8 @@ pub struct RepositoryConflictRefusals {
     pub delete: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
 }
 
 /// `repositoryConflictFileSchema`: everything about the selected conflict.
@@ -612,8 +634,8 @@ async fn operation_anchor(git_dir: &Path, name: &str) -> Option<String> {
     }
 }
 
-/// Which choices [`resolve_conflict`] refuses for the file as it is, so that they are not offered.
-/// It checks them again: the file can change until then.
+/// Which choices [`resolve_conflict`] refuses for the file as it is, and whether a merge tool can be
+/// given it, so that what is refused is not offered. It is checked again: the file can change until then.
 async fn choice_refusals(
     cwd: &Path,
     file: &RepositoryConflictFile,
@@ -625,7 +647,8 @@ async fn choice_refusals(
             ours: message.clone(),
             theirs: message.clone(),
             delete: message.clone(),
-            working: message,
+            working: message.clone(),
+            tool: message,
         }
     } else {
         let details = match checked_worktree_path(cwd, &file.path, false).await {
@@ -640,7 +663,8 @@ async fn choice_refusals(
             ours: refusal(Some(&file.stages.ours), Some(&file.ours)),
             theirs: refusal(Some(&file.stages.theirs), Some(&file.theirs)),
             delete: refusal(None, None),
-            working: working_refusal(file).map(str::to_owned),
+            working: working_refusal(cwd, file).await.map(str::to_owned),
+            tool: tool_refusal(file).map(str::to_owned),
         }
     };
     (refusals != RepositoryConflictRefusals::default()).then_some(refusals)
@@ -683,17 +707,92 @@ fn replacement_refusal(
 }
 
 /// Why the working file, or the commit checked out in a submodule, cannot be taken as it is.
-fn working_refusal(file: &RepositoryConflictFile) -> Option<&'static str> {
+async fn working_refusal(cwd: &Path, file: &RepositoryConflictFile) -> Option<&'static str> {
     if file.kind == RepositoryConflictKind::Submodule {
         return file.working_commit_id.is_none().then_some(NOT_INITIALIZED);
     }
     match file.result.state {
         RepositoryConflictContentState::Text => has_conflict_markers(&file.result.content).then_some(MARKERS_REMAIN),
-        RepositoryConflictContentState::Binary => None,
-        RepositoryConflictContentState::TooLarge | RepositoryConflictContentState::Unavailable => {
-            Some("Choose a source version or deletion for this unavailable worktree result.")
+        RepositoryConflictContentState::Unavailable => Some(NO_WORKING_FILE),
+        // The editor does not show it, but Git may have put conflict regions into it all the same.
+        RepositoryConflictContentState::Binary | RepositoryConflictContentState::TooLarge => {
+            if file.result.byte_length.is_some_and(|length| length > FINGERPRINT_LIMIT) {
+                return Some(WORKING_FILE_UNCHECKED);
+            }
+            let Ok(target) = checked_worktree_path(cwd, &file.path, false).await else {
+                return Some(NO_WORKING_FILE);
+            };
+            match blocking(move || holds_conflict_region(&target)).await {
+                Ok(true) => Some(MARKERS_REMAIN),
+                Ok(false) => None,
+                Err(_) => Some(NO_WORKING_FILE),
+            }
         }
     }
+}
+
+/// Whether a text of any encoding and size holds a complete conflict region. Git writes none into a
+/// binary file.
+fn holds_conflict_region(path: &Path) -> std::io::Result<bool> {
+    use std::io::{BufRead, BufReader};
+    let mut file = BufReader::with_capacity(64 * 1024, std::fs::File::open(path)?);
+    if is_binary(file.fill_buf()?) {
+        return Ok(false);
+    }
+    // Regions are told by their marker lines alone, so the text between them is not kept.
+    let mut markers = String::new();
+    let mut line = Vec::new();
+    while file.read_until(b'\n', &mut line)? > 0 {
+        if [b"<<<<<<<", b"|||||||", b"=======", b">>>>>>>"]
+            .iter()
+            .any(|marker| line.starts_with(*marker))
+        {
+            markers.push_str(&String::from_utf8_lossy(&line));
+        }
+        line.clear();
+    }
+    Ok(!conflict_text_regions(&markers).is_empty())
+}
+
+/// Why a merge tool cannot be given the file. It gets files and not text, so neither the encoding nor
+/// the limits of the editor matter to it.
+fn tool_refusal(file: &RepositoryConflictFile) -> Option<&'static str> {
+    if file.kind == RepositoryConflictKind::Submodule {
+        return Some(TOOL_SUBMODULE);
+    }
+    if file.shape == RepositoryConflictShape::Symlink {
+        return Some(TOOL_LINK);
+    }
+    if file.result.state == RepositoryConflictContentState::Unavailable {
+        return Some(TOOL_NO_WORKING_FILE);
+    }
+    let versions = [
+        (&file.stages.base, &file.base),
+        (&file.stages.ours, &file.ours),
+        (&file.stages.theirs, &file.theirs),
+    ];
+    let mut contents = vec![&file.result];
+    contents.extend(
+        versions
+            .iter()
+            .filter(|(stage, _)| stage.object_id.is_some())
+            .map(|(_, content)| *content),
+    );
+    let any = |is: &dyn Fn(&RepositoryConflictContent) -> bool| contents.iter().any(|content| is(content));
+    if any(&|content| content.message.as_deref() == Some(BINARY_CONTENT)) {
+        Some(TOOL_BINARY)
+    } else if any(&|content| content.state == RepositoryConflictContentState::Unavailable) {
+        Some(TOOL_UNREADABLE)
+    } else if any(&|content| content.byte_length.is_some_and(|length| length > TOOL_LIMIT)) {
+        Some(TOOL_TOO_LARGE)
+    } else {
+        None
+    }
+}
+
+/// Git's rule: a NUL byte near the beginning.
+pub(crate) fn is_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_PROBE).any(|byte| *byte == 0)
 }
 
 /// The fingerprint of the working file, or why it must be left alone.
@@ -1039,7 +1138,7 @@ async fn resolve_with_working_state(
     cancel: Option<CancellationToken>,
 ) -> Result<()> {
     if file.kind != RepositoryConflictKind::Submodule {
-        if let Some(refusal) = working_refusal(file) {
+        if let Some(refusal) = working_refusal(cwd, file).await {
             return Err(ConflictRequestError::new(refusal).into());
         }
         runner
@@ -1644,6 +1743,7 @@ fn file_times(details: &Metadata) -> String {
 }
 
 fn text_or_binary(bytes: Vec<u8>, byte_length: u64) -> RepositoryConflictContent {
+    let binary = is_binary(&bytes);
     match String::from_utf8(bytes) {
         Ok(content) if !content.contains('\0') => RepositoryConflictContent {
             state: RepositoryConflictContentState::Text,
@@ -1655,7 +1755,7 @@ fn text_or_binary(bytes: Vec<u8>, byte_length: u64) -> RepositoryConflictContent
         _ => without_content(
             RepositoryConflictContentState::Binary,
             Some(byte_length),
-            "Binary content is not editable in the built-in conflict helper.",
+            if binary { BINARY_CONTENT } else { NOT_UTF8_CONTENT },
         ),
     }
 }

@@ -712,12 +712,13 @@ export const repositoryConflictFileSummarySchema = z.strictObject({
 });
 
 const repositoryConflictRefusalSchema = z.string().min(1).max(512).optional();
-/** Why a choice is not possible for the file as it is. */
+/** Why a choice is not possible for the file as it is, and why a merge tool cannot be given it. */
 export const repositoryConflictRefusalsSchema = z.strictObject({
   ours: repositoryConflictRefusalSchema,
   theirs: repositoryConflictRefusalSchema,
   delete: repositoryConflictRefusalSchema,
   working: repositoryConflictRefusalSchema,
+  tool: repositoryConflictRefusalSchema,
 });
 
 export const repositoryConflictFileSchema = repositoryConflictFileSummarySchema.extend({

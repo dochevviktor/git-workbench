@@ -73,6 +73,18 @@ export function savedMerge(
   return newest?.merge;
 }
 
+/** When a tool of the repository last ended; undefined when none has. */
+export function lastToolFinish(
+  operations: readonly RepositoryOperation[],
+  repositoryId: string,
+): string | undefined {
+  let last: string | undefined;
+  for (const { kind, finishedAt, repositoryId: owner } of operations)
+    if (owner === repositoryId && kind === 'external-tool' && finishedAt && (!last || last < finishedAt))
+      last = finishedAt;
+  return last;
+}
+
 /** The file was staged: the merges saved for it have served their purpose. */
 export function settleMerges(
   operations: readonly RepositoryOperation[],

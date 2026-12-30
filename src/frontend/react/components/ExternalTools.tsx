@@ -378,15 +378,17 @@ function Run({ launch, onClose }: { launch: Launch; onClose(): void }) {
         {'commitId' in launch.target ? ` · ${launch.target.commitId.slice(0, 12)}` : ''}
       </p>
       <p className="muted">
-        {launch.target.kind === 'conflict'
-          ? 'The tool starts from the working file in a temporary copy. Review Merge Output replaces the editor draft; Resolve writes and stages it. You can close this and go on working: the conflict editor offers the merge when the tool has closed.'
-          : launch.target.kind === 'repository'
-            ? 'The terminal starts in the repository folder. Commands you enter can change the repository.'
-            : launch.target.kind === 'working' && launch.tool.kind === 'editor'
-              ? 'The editor opens the current working file. Changes made there affect your working tree.'
-              : launch.target.kind === 'working' && launch.target.area !== 'staged'
-                ? 'The working side is your working file: changes made there affect your working tree. The other side is a temporary copy.'
-                : 'Temporary revision and diff copies never replace the working file.'}
+        {launch.target.kind === 'conflict' && !launch.onDraft
+          ? 'The conflict editor cannot show this file, so the tool saves its merge in the working file. What the file holds now is kept until the window closes. Nothing is staged: check the merge, then choose Use working file.'
+          : launch.target.kind === 'conflict'
+            ? 'The tool starts from the working file in a temporary copy. Review Merge Output replaces the editor draft; Resolve writes and stages it. You can close this and go on working: the conflict editor offers the merge when the tool has closed.'
+            : launch.target.kind === 'repository'
+              ? 'The terminal starts in the repository folder. Commands you enter can change the repository.'
+              : launch.target.kind === 'working' && launch.tool.kind === 'editor'
+                ? 'The editor opens the current working file. Changes made there affect your working tree.'
+                : launch.target.kind === 'working' && launch.target.area !== 'staged'
+                  ? 'The working side is your working file: changes made there affect your working tree. The other side is a temporary copy.'
+                  : 'Temporary revision and diff copies never replace the working file.'}
       </p>
       <p>
         <code>{launch.tool.executable}</code>
