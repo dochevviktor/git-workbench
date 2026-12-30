@@ -333,7 +333,7 @@ impl KeptEdits {
         create_private_folder(&self.folder)?;
         for edit in edits {
             let (source, copy) = (self.root.join(native(&edit.path)), self.folder.join(native(&edit.path)));
-            let before = Identity::of(&std::fs::symlink_metadata(&source)?);
+            let before = Identity::of(&source, &std::fs::symlink_metadata(&source)?);
             if let Some(parent) = copy.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -496,11 +496,13 @@ impl Kept {
                 return State::Obstructed;
             }
         }
-        match std::fs::symlink_metadata(root.join(&path)) {
+        let (target, copy) = (root.join(&path), folder.join(&path));
+        match std::fs::symlink_metadata(&target) {
             Ok(now) => {
-                let same_file = std::fs::symlink_metadata(folder.join(&path))
-                    .is_ok_and(|copy| file_number(&copy).is_some_and(|number| Some(number) == file_number(&now)));
-                if same_file || Identity::of(&now) == self.before {
+                let now = Identity::of(&target, &now);
+                let same_file = std::fs::symlink_metadata(&copy)
+                    .is_ok_and(|details| now.number.is_some() && now.number == file_number(&copy, &details));
+                if same_file || now == self.before {
                     State::Untouched
                 } else {
                     State::Changed
@@ -551,23 +553,38 @@ struct Identity {
 }
 
 impl Identity {
-    fn of(details: &Metadata) -> Self {
+    fn of(path: &Path, details: &Metadata) -> Self {
         Self {
-            number: file_number(details),
+            number: file_number(path, details),
             length: details.len(),
             modified: details.modified().ok(),
         }
     }
 }
 
+/// What two names of one file have in common.
 #[cfg(unix)]
-fn file_number(details: &Metadata) -> Option<(u64, u64)> {
+fn file_number(_: &Path, details: &Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Some((details.dev(), details.ino()))
 }
 
-#[cfg(not(unix))]
-fn file_number(_: &Metadata) -> Option<(u64, u64)> {
+#[cfg(windows)]
+fn file_number(path: &Path, _: &Metadata) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let entry = std::fs::OpenOptions::new()
+        // Asks about the file without reading it, which another program could have forbidden.
+        .access_mode(0)
+        // FILE_FLAG_OPEN_REPARSE_POINT and FILE_FLAG_BACKUP_SEMANTICS: a link itself, or a folder.
+        .custom_flags(0x0020_0000 | 0x0200_0000)
+        .open(path)
+        .ok()?;
+    let information = winapi_util::file::information(&entry).ok()?;
+    Some((information.volume_serial_number(), information.file_index()))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_number(_: &Path, _: &Metadata) -> Option<(u64, u64)> {
     None
 }
 

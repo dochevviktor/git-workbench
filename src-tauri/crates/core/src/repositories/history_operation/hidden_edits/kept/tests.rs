@@ -49,7 +49,13 @@ fn refusal(result: Result<KeptEdits>) -> String {
 
 #[tokio::test]
 async fn puts_back_what_a_hard_reset_replaced() {
-    let names = ["plain.txt", "dir/ünï \"q\".txt", "leftAlone.txt", "skipped.txt"];
+    // Git quotes the second name. Windows has no file with a quotation mark in its name.
+    let odd = if cfg!(windows) {
+        "dir/ünï.txt"
+    } else {
+        "dir/ünï \"q\".txt"
+    };
+    let names = ["plain.txt", odd, "leftAlone.txt", "skipped.txt"];
     let repository = repository(&names).await;
     hide(&repository, "--assume-unchanged", names[0], "mine\n").await;
     hide(&repository, "--assume-unchanged", names[1], "mine too\n").await;
