@@ -315,12 +315,24 @@ async fn a_child_with_a_value_too_long_for_the_contract_is_unknown_and_its_sibli
         for (length, fits) in [(limit, true), (limit + 1, false)] {
             let f = two_children().await;
             let value = "\u{e9}".repeat(length);
-            let key = format!("submodule.modules/demo.{key}");
-            f.git(&f.parent, &["config", "--file", ".gitmodules", &key, &value])
-                .await;
+            // Written by hand: Windows has no command line for a value like that.
+            let configure = |value: &str| {
+                let file = f.parent.join(".gitmodules");
+                let text = std::fs::read_to_string(&file).unwrap();
+                let header = "[submodule \"modules/demo\"]\n";
+                let (before, section) = text.split_once(header).unwrap();
+                let own = section.find('[').unwrap_or(section.len());
+                let others = section[..own]
+                    .lines()
+                    .filter(|line| !line.trim().starts_with(&format!("{key} =")));
+                let others: String = others.map(|line| format!("{line}\n")).collect();
+                let section = format!("\t{key} = {value}\n{others}{}", &section[own..]);
+                std::fs::write(&file, format!("{before}{header}{section}")).unwrap();
+            };
+            configure(&value);
             let context = f.context().await;
             let child = find(&context, "modules/demo");
-            let shown = if key.ends_with("url") {
+            let shown = if key == "url" {
                 child.url.clone()
             } else {
                 child.branch.clone().unwrap()
@@ -336,11 +348,7 @@ async fn a_child_with_a_value_too_long_for_the_contract_is_unknown_and_its_sibli
                 assert_eq!(f.refused(action, Reason::Other).await, uninspected);
             }
             // The part that is not shown belongs to the review as well.
-            f.git(
-                &f.parent,
-                &["config", "--file", ".gitmodules", &key, &format!("{value}x")],
-            )
-            .await;
+            configure(&format!("{value}x"));
             assert_ne!(f.context().await.snapshot, context.snapshot);
             // Git removes no submodule while `.gitmodules` has unstaged changes.
             f.git(&f.parent, &["add", ".gitmodules"]).await;

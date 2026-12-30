@@ -525,8 +525,11 @@ mod tests {
         let blocker = directory.path().join("blocker");
         std::fs::write(&blocker, "a file where a directory is needed").unwrap();
         // A path through a file is not "no preferences yet": the store refuses to start from defaults.
+        // Windows says that it is not there.
         let prefs = HostingPreferencesStore::new(Some(blocker.join("missing").join("preferences.json")));
-        assert_eq!(failure(&prefs.enabled("a").await.unwrap_err()).1, UNREADABLE);
+        if cfg!(not(windows)) {
+            assert_eq!(failure(&prefs.enabled("a").await.unwrap_err()).1, UNREADABLE);
+        }
 
         let path = directory.path().join("preferences.json");
         let prefs = HostingPreferencesStore::new(Some(path.clone()));

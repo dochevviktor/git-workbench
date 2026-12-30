@@ -1130,11 +1130,16 @@ async fn refuses_a_hard_reset_that_would_destroy_an_ignored_or_untracked_obstacl
     }
 }
 
+/// Three such names are too much for a message. Git for Windows opens no path beyond 260 characters.
+const LONG_NAME: usize = if cfg!(windows) { 165 } else { 200 };
+
 #[tokio::test]
 async fn an_obstacle_message_names_three_files_and_fits_the_contract() {
     let repository = TempRepo::init().await;
     let base = repository.commit_file("value.txt", "base\n", "Base").await;
-    let names: Vec<String> = (0..4).map(|index| format!("{index}{}", "n".repeat(200))).collect();
+    let names: Vec<String> = (0..4)
+        .map(|index| format!("{index}{}", "n".repeat(LONG_NAME)))
+        .collect();
     for name in &names {
         repository.write(name, "committed\n");
     }
@@ -2354,7 +2359,7 @@ async fn a_hidden_edit_refusal_names_three_files_and_fits_the_contract() {
     let repository = TempRepo::init().await;
     let base = repository.commit_file("value.txt", "base\n", "Base").await;
     let mut bench = Bench::new(repository);
-    for (length, whole) in [(1, true), (200, false)] {
+    for (length, whole) in [(1, true), (LONG_NAME, false)] {
         for index in 0..5 {
             let name = format!("{index}{}", "n".repeat(length));
             bench.repository.commit_file(&name, "committed\n", "File").await;

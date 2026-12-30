@@ -156,9 +156,10 @@ impl Fixture {
 
     /// Records `commit` for the submodule at `path` in the parent's index.
     async fn point(&self, path: &str, commit: &str) {
-        let entry = format!("160000,{commit},{path}");
-        self.git(&self.parent, &["update-index", "--add", "--cacheinfo", &entry])
-            .await;
+        // Through standard input: a path can be longer than a command line of Windows.
+        let options = RunOptions::new(&self.parent).stdin(format!("160000 {commit}\t{path}\n"));
+        let args = git_args!["update-index", "--index-info"];
+        self.git.run(&args, options).await.unwrap();
     }
 
     fn child(&self) -> PathBuf {

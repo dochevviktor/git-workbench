@@ -303,6 +303,8 @@ async fn files_in_a_submodule_that_is_not_checked_out_and_a_staged_commit_still_
         .await;
 }
 
+/// Windows has no folder with such a name.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn a_renamed_file_cannot_falsify_the_status_of_a_submodule() {
     let f = Fixture::new().await;

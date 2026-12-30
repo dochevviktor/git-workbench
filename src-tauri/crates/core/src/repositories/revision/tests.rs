@@ -1092,6 +1092,8 @@ async fn lists_the_root_and_a_directory_with_the_commands_and_bounds_of_the_orig
 async fn lists_a_folder_with_more_than_a_hundred_thousand_entries_to_its_end() {
     let repository = TempRepo::with_commit().await;
     let blob = repository.git(&["rev-parse", "HEAD:file.txt"]).await;
+    // Git looks up the size of every file. An object with a file of its own is opened each time.
+    repository.git(&["repack", "-adq"]).await;
     let records: String = (0..150_000)
         .map(|index| format!("100644 blob {blob}\tgenerated-{index:06}\n"))
         .collect();

@@ -46,6 +46,22 @@ pub(super) fn directory(name: &str) -> (tempfile::TempDir, PathBuf) {
     (root, path)
 }
 
+/// Renames a folder nothing uses any more. A process that was just stopped keeps its folder on
+/// Windows for a moment after its end was reported.
+pub(super) async fn move_folder(from: &Path, to: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return,
+            Err(error) if cfg!(windows) && std::time::Instant::now() < deadline => {
+                assert_eq!(error.raw_os_error(), Some(32), "{error}");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("{} cannot be moved: {error}", from.display()),
+        }
+    }
+}
+
 /// Whether Git is asked for `word` anywhere in its arguments.
 fn names(args: &[String], word: &str) -> bool {
     args.iter().any(|argument| argument == word)

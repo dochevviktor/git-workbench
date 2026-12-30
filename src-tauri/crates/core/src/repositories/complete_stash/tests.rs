@@ -99,7 +99,8 @@ async fn saves_what_was_renamed_deleted_and_copied_in_the_index() {
 #[tokio::test]
 async fn saves_more_names_than_a_command_line_holds() {
     let repository = repository_with(&["tracked"]).await;
-    let part = "n".repeat(200);
+    // Git for Windows sees no path beyond 260 characters, and a command line there is shorter.
+    let part = "n".repeat(if cfg!(windows) { 35 } else { 200 });
     let folder = format!("{part}/{part}/{part}/{part}");
     let count = 3_000;
     for index in 0..count {

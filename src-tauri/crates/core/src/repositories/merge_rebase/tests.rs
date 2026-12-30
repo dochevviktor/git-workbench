@@ -290,7 +290,8 @@ async fn a_merge_that_stops_at_a_deleted_file_keeps_a_hidden_edit_in_it() {
         repository.git(&["checkout", "--quiet", "main"]).await;
         bench.before = repository.commit_file("base.txt", "main\n", "main").await;
         repository.git(&["update-index", "--skip-worktree", "base.txt"]).await;
-        repository.write("base.txt", "mine\n");
+        // Of another length: Git for Windows could take it for the committed file otherwise.
+        repository.write("base.txt", "mine, kept\n");
         let outcome = bench.run(merge(mode)).await.unwrap();
         assert_eq!(outcome.failure_reason, Some(FailureReason::Conflict), "{outcome:?}");
         assert!(
@@ -299,7 +300,7 @@ async fn a_merge_that_stops_at_a_deleted_file_keeps_a_hidden_edit_in_it() {
                 .ends_with("Git is set to ignore changes to 'base.txt'. The edits there were put back."),
             "{outcome:?}"
         );
-        assert_eq!(repository.read("base.txt"), "mine\n", "{mode}");
+        assert_eq!(repository.read("base.txt"), "mine, kept\n", "{mode}");
         let status = repository.git(&["status", "--porcelain"]).await;
         assert!(status.starts_with("UD base.txt"), "{status}");
     }

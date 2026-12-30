@@ -144,6 +144,8 @@ const UNUSABLE_HEAD: &str =
     "The current branch's name cannot be used with Git-flow here. Check out another branch first.";
 
 /// A name Git allows and the contract does not carry must not take Git-flow away from the rest.
+/// Windows has no file for a reference with a name as long as the one here.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn leaves_out_branches_whose_names_cannot_be_used() {
     let flow = Flow::with_topic(Feature).await;

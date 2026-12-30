@@ -355,6 +355,6 @@ mod tests {
         assert_eq!(file.size, 24);
         assert_eq!(Some(file), handle_identity(&File::open(&f.path).unwrap()).unwrap());
         assert_eq!(entry_identity(f.root.path()).unwrap(), None);
-        assert_eq!(handle_identity(&File::open(f.root.path()).unwrap()).unwrap(), None);
+        assert_eq!(handle_identity(&open_selected(f.root.path()).unwrap()).unwrap(), None);
     }
 }

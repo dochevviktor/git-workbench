@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::support::{directory, refused, text};
+use super::support::{directory, move_folder, refused, text};
 use crate::backend::testing::TestBackend;
 use crate::dto::{OperationKind, OperationSource, RepositoryOperation, RepositorySummary};
 use crate::error::{Error, ErrorCode, GitError, Result};
@@ -594,7 +594,7 @@ async fn recovers_and_forgets_a_saved_tab_through_the_router() {
     let summary = app.backend.initialize(1, &text(&path), false).await.unwrap();
     let guard = app.shutdown().await;
     let moved = root.path().join("moved");
-    std::fs::rename(&path, &moved).unwrap();
+    move_folder(&path, &moved).await;
 
     let app = TestBackend::builder().profile(guard.path()).build();
     let recovery: Value = app

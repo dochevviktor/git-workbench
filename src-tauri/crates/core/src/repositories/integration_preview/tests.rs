@@ -16,17 +16,14 @@ async fn preview(
     target: &str,
     parent: Option<&str>,
 ) -> RepositoryIntegrationPreview {
-    let preview = preview_integration(
-        &*repository.runner,
-        &repository.path,
-        IntegrationPreviewInput {
-            kind,
-            head,
-            target,
-            parent,
-        },
-    )
-    .await;
+    let input = IntegrationPreviewInput {
+        kind,
+        head,
+        target,
+        parent,
+    };
+    // Fifty commits take more than the usual eight seconds on a slow computer.
+    let preview = preview_within(&*repository.runner, &repository.path, input, 300_000).await;
     sample("repositoryIntegrationPreviewSchema", &preview);
     preview
 }

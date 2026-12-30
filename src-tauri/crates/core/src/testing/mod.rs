@@ -60,6 +60,8 @@ pub fn temporary_root() -> &'static Path {
 pub fn test_runner() -> Arc<GitRunner> {
     Arc::new(GitRunner::new(GitRunnerOptions {
         environment: Some(isolated_environment()),
+        // For the commands that prepare a test. A busy computer needs its time for large ones.
+        default_timeout_ms: Some(300_000),
         ..GitRunnerOptions::default()
     }))
 }

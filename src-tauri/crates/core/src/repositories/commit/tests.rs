@@ -512,11 +512,12 @@ async fn the_snapshot_covers_head_the_pending_operation_and_the_staged_content()
 /// The expected tokens were computed by the Electron backend for the same repositories.
 #[tokio::test]
 async fn the_snapshot_is_the_token_the_electron_backend_computed() {
-    let repository = TempRepo::init().await;
-    repository.write("n\u{e4}me \"q\".txt", "one\n");
-    repository.write("b.txt", "two\n");
-    repository.git(&["add", "."]).await;
+    // Windows has no file with such a name.
     if cfg!(not(windows)) {
+        let repository = TempRepo::init().await;
+        repository.write("n\u{e4}me \"q\".txt", "one\n");
+        repository.write("b.txt", "two\n");
+        repository.git(&["add", "."]).await;
         assert_eq!(
             context(&repository).await.snapshot,
             "514fd359bf988c6fb559ea7ec4dd83a378e3e8a94e5886edf038b30f90eb9d84"

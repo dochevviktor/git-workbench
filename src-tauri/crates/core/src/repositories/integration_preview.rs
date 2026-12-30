@@ -93,6 +93,15 @@ pub async fn preview_integration(
     cwd: &Path,
     input: IntegrationPreviewInput<'_>,
 ) -> RepositoryIntegrationPreview {
+    preview_within(runner, cwd, input, PREVIEW_TIMEOUT_MS).await
+}
+
+async fn preview_within(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    input: IntegrationPreviewInput<'_>,
+    timeout_ms: u64,
+) -> RepositoryIntegrationPreview {
     let name = input.kind.name();
     let unknown = || RepositoryIntegrationPreview {
         state: IntegrationPreviewState::Unknown,
@@ -100,11 +109,11 @@ pub async fn preview_integration(
     };
     // One deadline covers every command; reaching it stops the Git process that is running.
     let deadline = CancellationToken::new();
-    let simulation = simulate(runner, cwd, input, &deadline);
+    let simulation = simulate(runner, cwd, input, &deadline, timeout_ms);
     tokio::pin!(simulation);
     let outcome = tokio::select! {
         outcome = &mut simulation => outcome,
-        () = tokio::time::sleep(Duration::from_millis(PREVIEW_TIMEOUT_MS)) => {
+        () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => {
             deadline.cancel();
             simulation.await
         }
@@ -136,10 +145,11 @@ async fn simulate(
     cwd: &Path,
     input: IntegrationPreviewInput<'_>,
     deadline: &CancellationToken,
+    timeout_ms: u64,
 ) -> Result<bool> {
     let run = move |args: Vec<String>, stdin: Option<&'static str>| async move {
         let mut options = RunOptions::new(cwd)
-            .timeout_ms(PREVIEW_TIMEOUT_MS)
+            .timeout_ms(timeout_ms)
             .max_output_bytes(PREVIEW_OUTPUT_LIMIT)
             .cancel(Some(deadline.clone()));
         if let Some(stdin) = stdin {

@@ -495,7 +495,12 @@ async fn keeps_a_topic_that_another_worktree_uses() {
     flow.git(&["worktree", "add", "--quiet", path, "release/one"]).await;
     let message = format!(
         "'release/one' is checked out in the worktree at {}. The topic branch has been retained.",
-        std::fs::canonicalize(&linked).unwrap().display()
+        // As Git writes it.
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        }
     );
     let assert_kept = async |message: &str| {
         let result = flow.apply(json!({ "kind": "continue" })).await;

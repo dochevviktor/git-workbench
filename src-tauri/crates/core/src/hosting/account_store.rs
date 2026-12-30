@@ -623,7 +623,10 @@ mod tests {
         let blocked = HostingAccountStore::new(path.join("credentials.json"), TestEncryption::new(true));
         assert_eq!(failure(&blocked.save(&[sealed]).await.unwrap_err()), unsaved);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-        assert_eq!(failure(&blocked.load().await.unwrap_err()).1, UNREADABLE);
+        // Windows says about a path through a file what it says about one that is not there.
+        if cfg!(not(windows)) {
+            assert_eq!(failure(&blocked.load().await.unwrap_err()).1, UNREADABLE);
+        }
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 

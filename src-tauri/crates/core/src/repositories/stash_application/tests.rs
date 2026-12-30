@@ -143,6 +143,13 @@ fn assert_limits(observed: &Observed, timeout_ms: u64) {
 }
 
 /// The command that lists what one part of a stash writes: its working files, or with `^2` its index.
+/// A name that Git quotes. Windows has no file with a quotation mark in its name.
+const ODD_NAME: &str = if cfg!(windows) {
+    "new dir/ünï 'q'.txt"
+} else {
+    "new dir/ünï \"q\".txt"
+};
+
 /// The search for ignored files at the places of `paths`, on systems whose names have no case too.
 fn ignored_at(paths: &[&str]) -> String {
     let magic = if cfg!(any(windows, target_os = "macos")) {
@@ -182,7 +189,7 @@ async fn mixed_stash() -> (TempRepo, String, String) {
     repository.write("staged.txt", "base\n");
     repository.write("added.txt", "added\n");
     repository.git(&["add", "--", "added.txt"]).await;
-    repository.write("new dir/ünï \"q\".txt", "new\n");
+    repository.write(ODD_NAME, "new\n");
     let source = stash_everything(&repository).await;
     (repository, head, source)
 }
@@ -236,7 +243,8 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
     assert_eq!(
         std::fs::read_to_string(journal_path(&repository)).unwrap(),
         format!(
-            r#"{{"version":1,"head":"{head}","source":"{source}","paths":["base.txt","staged.txt"],"createdPaths":["added.txt","new dir/ünï \"q\".txt"]}}"#
+            r#"{{"version":1,"head":"{head}","source":"{source}","paths":["base.txt","staged.txt"],"createdPaths":["added.txt",{odd}]}}"#,
+            odd = json!(ODD_NAME)
         )
     );
     assert_eq!(
@@ -245,7 +253,7 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
             head: head.clone(),
             source: source.clone(),
             paths: vec!["base.txt".into(), "staged.txt".into()],
-            created_paths: vec!["added.txt".into(), "new dir/ünï \"q\".txt".into()],
+            created_paths: vec!["added.txt".into(), ODD_NAME.into()],
             checkout_from: None,
             checkout_branch: None,
             returning: false,
@@ -386,7 +394,7 @@ async fn a_file_that_already_exists_is_never_in_rollback_scope() {
     begin(&repository, &source, None).await.unwrap();
     let recorded = journal(&repository).await;
     assert_eq!(recorded.paths, ["base.txt", "staged.txt"]);
-    assert_eq!(recorded.created_paths, ["new dir/ünï \"q\".txt"]);
+    assert_eq!(recorded.created_paths, [ODD_NAME]);
 
     // Git refuses to overwrite the file, and an abort leaves it alone.
     assert!(repository
@@ -575,7 +583,7 @@ async fn finishing_forgets_the_application_and_keeps_its_result() {
     assert_eq!(read_stash_application(&repository.git_dir()).await.unwrap(), None);
     assert_eq!(repository.read("base.txt"), "changed\n");
     assert_eq!(repository.git(&["show", ":staged.txt"]).await, "staged");
-    assert_eq!(repository.read("new dir/ünï \"q\".txt"), "new\n");
+    assert_eq!(repository.read(ODD_NAME), "new\n");
     // Finishing twice, or aborting afterwards, changes nothing.
     finish_stash_application(&repository.git_dir()).await.unwrap();
     abort(&repository).await.unwrap();
@@ -614,7 +622,7 @@ async fn aborting_restores_exactly_the_recorded_paths() {
     assert_eq!(repository.read("staged.txt"), "base\n");
     assert_eq!(repository.git(&["show", ":staged.txt"]).await, "base");
     assert!(!repository.path.join("added.txt").exists());
-    assert!(!repository.path.join("new dir/ünï \"q\".txt").exists());
+    assert!(!repository.path.join(ODD_NAME).exists());
     assert_eq!(repository.read("unrelated.txt"), "keep\n");
     assert_eq!(repository.read("untouched.txt"), "edited\n");
     assert_eq!(repository.read("new dir/other.txt"), "keep too\n");
@@ -801,11 +809,12 @@ async fn records_the_branch_a_checkout_arrived_on() {
         format!(
             concat!(
                 r#"{{"version":1,"head":"{head}","source":"{source}","paths":["base.txt","staged.txt"],"#,
-                r#""createdPaths":["added.txt","new dir/ünï \"q\".txt"],"#,
+                r#""createdPaths":["added.txt",{odd}],"#,
                 r#""checkoutFrom":{{"branch":"main","commit":"{head}"}},"checkoutBranch":"refs/heads/other"}}"#
             ),
             head = head,
-            source = source
+            source = source,
+            odd = json!(ODD_NAME)
         )
     );
     let recorded = journal(&repository).await;

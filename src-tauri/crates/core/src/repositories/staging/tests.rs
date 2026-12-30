@@ -871,6 +871,8 @@ async fn a_name_that_is_not_utf8_does_not_stop_the_other_files() {
     assert_eq!(fs::read(&odd).unwrap(), b"edited\n");
 }
 
+/// On Windows the name is the short one of `.git`, and nothing can be written there.
+#[cfg(not(windows))]
 #[tokio::test]
 async fn files_git_refuses_to_track_are_reported_unless_others_were_staged() {
     let repository = repository_with(&[("kept", "base\n")]).await;
@@ -1591,20 +1593,20 @@ async fn an_edit_while_the_copy_is_saved_stops_the_discard_and_leaves_no_copy() 
 async fn no_action_touches_an_edit_git_is_set_to_ignore() {
     for mark in ["--assume-unchanged", "--skip-worktree"] {
         let base = numbered(20);
-        let repository = repository_with(&[("n*", &base), ("near", &base), ("staged", &base)]).await;
+        let repository = repository_with(&[("n[e]ar", &base), ("near", &base), ("staged", &base)]).await;
         repository.git(&["update-index", mark, "--", "near"]).await;
         repository.write("near", "hidden work\n");
-        repository.write("n*", base.replace("line-3\n", "x\n").replace("line-17\n", "y\n"));
-        let one = target(Unstaged, "n*");
+        repository.write("n[e]ar", base.replace("line-3\n", "x\n").replace("line-17\n", "y\n"));
+        let one = target(Unstaged, "n[e]ar");
         select(&repository, Stage, &one, hunk(0)).await;
-        select(&repository, Unstage, &target(Staged, "n*"), hunk(0)).await;
+        select(&repository, Unstage, &target(Staged, "n[e]ar"), hunk(0)).await;
         select(&repository, Discard, &one, hunk(0)).await;
         apply(&repository, Stage, &one, None, FILE).await.unwrap();
-        apply(&repository, Unstage, &target(Staged, "n*"), None, FILE)
+        apply(&repository, Unstage, &target(Staged, "n[e]ar"), None, FILE)
             .await
             .unwrap();
         discard(&repository, &[one]).await.unwrap();
-        assert_eq!(repository.read("n*"), base);
+        assert_eq!(repository.read("n[e]ar"), base);
         assert_eq!(repository.read("near"), "hidden work\n", "{mark}");
 
         // The marked file is not a change, so it cannot be named.

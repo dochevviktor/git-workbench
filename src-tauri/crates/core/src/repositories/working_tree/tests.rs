@@ -926,10 +926,16 @@ async fn keeps_spaces_quotes_and_non_ascii_names_verbatim() {
         "emoji 😀.txt",
         "-leading-dash.txt",
         "trailing space .txt",
-        "glob[1]*.txt",
+        "glob[1].txt",
     ];
     if cfg!(unix) {
-        names.extend(["\"quoted\".txt", "tab\there.txt", "line\nbreak.txt", "back\\slash.txt"]);
+        names.extend([
+            "glob[1]*.txt",
+            "\"quoted\".txt",
+            "tab\there.txt",
+            "line\nbreak.txt",
+            "back\\slash.txt",
+        ]);
     }
     for name in &names {
         repository.write(name, "base\n");

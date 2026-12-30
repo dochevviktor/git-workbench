@@ -476,18 +476,15 @@ async fn lists_annotated_tags_and_branches_beyond_eight_mebibytes_together() {
     let options = RunOptions::new(&repository.path).stdin(import);
     let import_args = crate::git_args!["fast-import", "--quiet"];
     repository.runner.run(&import_args, options).await.unwrap();
-    let mut updates = String::new();
+    // In one file, as after a clone. Windows has no file for each reference with a name like that.
+    let mut packed = String::from("# pack-refs with: peeled fully-peeled sorted \n");
     for index in 0..4_000 {
-        writeln!(
-            updates,
-            "create refs/remotes/origin/team/{index:04}/{} {head}",
-            "long-branch-name-".repeat(10)
-        )
-        .unwrap();
+        let name = "long-branch-name-".repeat(10);
+        writeln!(packed, "{head} refs/remotes/origin/team/{index:04}/{name}").unwrap();
     }
-    let options = RunOptions::new(&repository.path).stdin(updates);
-    let update_args = crate::git_args!["update-ref", "--stdin"];
-    repository.runner.run(&update_args, options).await.unwrap();
+    let file = repository.git_dir().join("packed-refs");
+    assert!(!file.exists());
+    std::fs::write(file, packed).unwrap();
 
     let tags = listing_size(&repository, "%(refname)%00%(contents)%00", "refs/tags").await;
     let remotes = listing_size(&repository, "%(refname)%00%(objectname)%00", "refs/remotes").await;

@@ -920,6 +920,8 @@ async fn formats_ordinary_dates_exactly_as_git_does() {
         4_102_444_800_i64,
         253_402_214_400,
     ];
+    // Git for Windows prints no date after the year 3000.
+    let seconds = &seconds[..if cfg!(windows) { 6 } else { 7 }];
     let offsets = [
         "+0000", "-0000", "+0100", "-0800", "+0530", "-0330", "+0545", "-0030", "+0045", "+1400", "-1200", "+2359",
     ];

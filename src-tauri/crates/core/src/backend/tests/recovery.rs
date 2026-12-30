@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::support::{directory, failure, text};
+use super::support::{directory, failure, move_folder, text};
 use crate::backend::testing::TestBackend;
 use crate::error::ErrorCode;
 use crate::git::{GitRun, RunOptions};
@@ -133,7 +133,7 @@ async fn retains_missing_tabs_through_restart_and_relocates_or_forgets_the_exact
     let summary = app.backend.initialize(1, &text(&repository), false).await.unwrap();
     let moved = root.path().join("moved");
     let guard = app.shutdown().await;
-    std::fs::rename(&repository, &moved).unwrap();
+    move_folder(&repository, &moved).await;
 
     let restored_app = TestBackend::builder().profile(guard.path()).build();
     let restored = &restored_app.backend;
@@ -172,7 +172,7 @@ async fn retains_missing_tabs_through_restart_and_relocates_or_forgets_the_exact
     assert_eq!(unknown.message, "That saved tab is no longer listed.");
 
     drop(restored_app);
-    std::fs::rename(&moved, &repository).unwrap();
+    move_folder(&moved, &repository).await;
     let last_app = TestBackend::builder().profile(guard.path()).build();
     let last = &last_app.backend;
     assert_eq!(last.recover_tab(3, &recovered.id, None).await.unwrap(), None);
@@ -239,7 +239,7 @@ async fn replaces_a_missing_saved_tab_at_capacity_without_losing_its_position_or
         .unwrap();
     let guard = first.shutdown().await;
     let moved = root.path().join("moved");
-    std::fs::rename(&path, &moved).unwrap();
+    move_folder(&path, &moved).await;
 
     let second = TestBackend::builder().profile(guard.path()).max_open_tabs(1).build();
     let recovered = second

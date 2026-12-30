@@ -1234,6 +1234,8 @@ async fn shows_ordinary_dates_exactly_as_git_does() {
         4_102_444_800,
         253_402_214_400,
     ];
+    // Git for Windows prints no date after the year 3000.
+    let seconds = &seconds[..if cfg!(windows) { 5 } else { 6 }];
     let mut expected = Vec::new();
     let mut parent = String::new();
     let mut head = String::new();
@@ -1590,7 +1592,8 @@ async fn replaces_bytes_that_are_not_utf8_in_paths_names_and_messages() {
     repository
         .runner
         .run(
-            &git_args!["fast-import", "--quiet"],
+            // Git for Windows refuses a tab in a name, but another system can have made the commit.
+            &git_args!["-c", "core.protectNTFS=false", "fast-import", "--quiet"],
             RunOptions::new(&repository.path).stdin(stream),
         )
         .await

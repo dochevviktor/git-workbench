@@ -1151,7 +1151,13 @@ fn on_disk(repository: &TempRepo, names: &[&str]) -> Vec<Vec<u8>> {
 /// Git stores one kind of line ending and checks out one kind. What was on disk is neither.
 #[tokio::test]
 async fn gives_back_the_line_endings_that_were_on_disk() {
-    let names = ["crlf.txt", "lf.txt", "mixed.txt", "new \"file\".txt"];
+    // Git quotes the last name. Windows has no file with a quotation mark in its name.
+    let odd = if cfg!(windows) {
+        "new fïle.txt"
+    } else {
+        "new \"file\".txt"
+    };
+    let names = ["crlf.txt", "lf.txt", "mixed.txt", odd];
     for setting in ["input", "true"] {
         let repository = base().await;
         repository.git(&["config", "core.autocrlf", setting]).await;

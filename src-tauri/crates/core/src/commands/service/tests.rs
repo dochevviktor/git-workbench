@@ -1000,6 +1000,72 @@ async fn binds_previews_to_owner_definition_revision_and_repository_head() {
     );
 }
 
+/// Git separates the path of an index entry with a tab. Windows has no file with one in its name.
+#[cfg(not(windows))]
+#[tokio::test]
+async fn a_tab_in_a_name_does_not_make_the_target_something_else() {
+    let f = fixture().await;
+    let head = f.repository.head().await;
+    // A directory is no submodule and no file because a file in it is named after it behind a tab,
+    // whether that file is tracked or not.
+    f.repository.write("160000 folder/inside\t160000 folder", "untracked\n");
+    f.repository.write("folder/inside\tfolder", "untracked\n");
+    f.repository.write("tracked folder/inside\ttracked folder", "tracked\n");
+    f.repository
+        .git(&["add", "--", "tracked folder/inside\ttracked folder"])
+        .await;
+    for (target, not_listed) in [
+        (CustomTarget::Submodule, "160000 x"),
+        (CustomTarget::Submodule, "160000 folder"),
+        (CustomTarget::File, "160000 folder"),
+        (CustomTarget::Submodule, "folder"),
+        (CustomTarget::File, "folder"),
+        (CustomTarget::Submodule, "tracked folder"),
+        (CustomTarget::File, "tracked folder"),
+    ] {
+        let error = f.context(target, not_listed).await.unwrap_err();
+        assert_eq!(
+            expected(error),
+            invalid_request("That path is no longer available in this repository."),
+            "{target:?} {not_listed:?}"
+        );
+    }
+    // The files themselves are files, tab and all.
+    for listed in [
+        "160000 folder/inside\t160000 folder",
+        "folder/inside\tfolder",
+        "tracked folder/inside\ttracked folder",
+    ] {
+        let values = f.context(CustomTarget::File, listed).await.unwrap();
+        assert_eq!(values.get("file"), Some(listed));
+        assert_eq!(values.get("file:name"), listed.rsplit('/').next());
+    }
+    // A gitlink is one under any name, and only a gitlink is.
+    f.repository
+        .git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},100644 link\tname"),
+        ])
+        .await;
+    assert_eq!(
+        f.context(CustomTarget::Submodule, "100644 link\tname")
+            .await
+            .unwrap()
+            .get("submodule"),
+        Some("100644 link\tname")
+    );
+    for file in ["value.txt", "tracked folder/inside\ttracked folder"] {
+        let error = f.context(CustomTarget::Submodule, file).await.unwrap_err();
+        assert_eq!(
+            expected(error),
+            invalid_request("That path is no longer available in this repository."),
+            "{file:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn resolves_commit_branch_file_and_gitlink_targets_and_rejects_traversal_and_wrong_targets() {
     let f = fixture().await;
@@ -1101,64 +1167,6 @@ async fn resolves_commit_branch_file_and_gitlink_targets_and_rejects_traversal_a
         f.context(CustomTarget::File, "160000 x").await.unwrap().get("file"),
         Some("160000 x")
     );
-    // Nor is a directory a submodule or a file because a file in it is named after it behind a tab,
-    // whether that file is tracked or not.
-    f.repository.write("160000 folder/inside\t160000 folder", "untracked\n");
-    f.repository.write("folder/inside\tfolder", "untracked\n");
-    f.repository.write("tracked folder/inside\ttracked folder", "tracked\n");
-    f.repository
-        .git(&["add", "--", "tracked folder/inside\ttracked folder"])
-        .await;
-    for (target, not_listed) in [
-        (CustomTarget::Submodule, "160000 x"),
-        (CustomTarget::Submodule, "160000 folder"),
-        (CustomTarget::File, "160000 folder"),
-        (CustomTarget::Submodule, "folder"),
-        (CustomTarget::File, "folder"),
-        (CustomTarget::Submodule, "tracked folder"),
-        (CustomTarget::File, "tracked folder"),
-    ] {
-        let error = f.context(target, not_listed).await.unwrap_err();
-        assert_eq!(
-            expected(error),
-            invalid_request("That path is no longer available in this repository."),
-            "{target:?} {not_listed:?}"
-        );
-    }
-    // The files themselves are files, tab and all.
-    for listed in [
-        "160000 folder/inside\t160000 folder",
-        "folder/inside\tfolder",
-        "tracked folder/inside\ttracked folder",
-    ] {
-        let values = f.context(CustomTarget::File, listed).await.unwrap();
-        assert_eq!(values.get("file"), Some(listed));
-        assert_eq!(values.get("file:name"), listed.rsplit('/').next());
-    }
-    // A gitlink is one under any name, and only a gitlink is.
-    f.repository
-        .git(&[
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            &format!("160000,{head},100644 link\tname"),
-        ])
-        .await;
-    assert_eq!(
-        f.context(CustomTarget::Submodule, "100644 link\tname")
-            .await
-            .unwrap()
-            .get("submodule"),
-        Some("100644 link\tname")
-    );
-    for file in ["value.txt", "tracked folder/inside\ttracked folder"] {
-        let error = f.context(CustomTarget::Submodule, file).await.unwrap_err();
-        assert_eq!(
-            expected(error),
-            invalid_request("That path is no longer available in this repository."),
-            "{file:?}"
-        );
-    }
 
     for traversal in [
         "../value.txt",
