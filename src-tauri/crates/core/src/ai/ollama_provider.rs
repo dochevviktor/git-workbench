@@ -19,9 +19,10 @@ use super::openai_provider::{
 };
 use crate::error::{Error, Result};
 use crate::http::{HttpRequest, SharedHttp};
+use crate::ipc::strict;
 use crate::text::utf16_len;
 
-/// Most models one catalogue may list (`aiModelsLimit`).
+/// Most models that are offered for selection (`aiModelsLimit`).
 pub const AI_MODELS_LIMIT: usize = 1000;
 
 /// Deadline of one catalogue request, the same limit the AI service puts on model discovery.
@@ -55,16 +56,28 @@ pub fn is_ai_model(value: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct AiModels {
     pub models: Vec<String>,
+    /// How many more are installed than `models` has room for.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "strict::optional"
+    )]
+    pub omitted: Option<u32>,
 }
 
 impl AiModels {
-    /// Accepts at most [`AI_MODELS_LIMIT`] names, each a valid model name. Anything else is an
+    /// Keeps the first [`AI_MODELS_LIMIT`] names and counts the others. A name that is not valid is an
     /// internal error, which [`model_discovery_error`] turns into the message the user sees.
-    pub fn new(models: Vec<String>) -> Result<Self> {
-        if models.len() > AI_MODELS_LIMIT || !models.iter().all(|model| is_ai_model(model)) {
+    pub fn new(mut models: Vec<String>) -> Result<Self> {
+        if !models.iter().all(|model| is_ai_model(model)) {
             return Err(Error::internal("The model catalogue is not valid."));
         }
-        Ok(Self { models })
+        let omitted = models.len().saturating_sub(AI_MODELS_LIMIT);
+        models.truncate(AI_MODELS_LIMIT);
+        Ok(Self {
+            models,
+            omitted: (omitted > 0).then(|| u32::try_from(omitted).unwrap_or(u32::MAX)),
+        })
     }
 }
 
@@ -221,7 +234,6 @@ impl OllamaProvider {
             .as_object()
             .and_then(|catalogue| catalogue.get("models"))
             .and_then(Value::as_array)
-            .filter(|entries| entries.len() <= AI_MODELS_LIMIT)
             .ok_or_else(|| Error::internal("The model catalogue is not valid."))?;
         let names: BTreeSet<&str> = entries
             .iter()

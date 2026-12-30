@@ -208,7 +208,7 @@ async fn a_catalogue_of_only_malformed_entries_lists_no_models() {
 }
 
 #[tokio::test]
-async fn rejects_malformed_and_excessive_catalogues_without_exposing_response_data() {
+async fn rejects_malformed_catalogues_without_exposing_response_data() {
     for body in [
         json!({}),
         json!({ "models": null }),
@@ -217,9 +217,6 @@ async fn rejects_malformed_and_excessive_catalogues_without_exposing_response_da
         json!([{ "name": "local" }]),
         json!("private response data"),
         json!(null),
-        json!({ "models": vec![json!({ "name": "local" }); AI_MODELS_LIMIT + 1] }),
-        // The bound is on the catalogue the server sent, not on what is left of it.
-        json!({ "models": vec![json!({ "name": "invalid name" }); AI_MODELS_LIMIT + 1] }),
     ] {
         let label = body.to_string().chars().take(60).collect::<String>();
         let error = list(body).await.unwrap_err();
@@ -229,15 +226,21 @@ async fn rejects_malformed_and_excessive_catalogues_without_exposing_response_da
 }
 
 #[tokio::test]
-async fn accepts_a_catalogue_of_exactly_the_entry_limit() {
-    let entries: Vec<Value> = (0..AI_MODELS_LIMIT)
-        .map(|index| json!({ "name": format!("model-{index:04}") }))
-        .collect();
-    let models = list(json!({ "models": entries })).await.unwrap();
-    assert_eq!(models.len(), AI_MODELS_LIMIT);
-    assert_eq!(models[0], "model-0000");
-    assert_eq!(models[AI_MODELS_LIMIT - 1], "model-0999");
-    assert!(AiModels::new(models).is_ok());
+async fn a_catalogue_beyond_the_limit_is_shown_up_to_it_and_says_how_many_are_missing() {
+    for (count, omitted) in [(AI_MODELS_LIMIT, None), (AI_MODELS_LIMIT + 7, Some(7))] {
+        let entries: Vec<Value> = (0..count)
+            .rev()
+            .map(|index| json!({ "name": format!("model-{index:04}") }))
+            .collect();
+        let models = list(json!({ "models": entries })).await.unwrap();
+        assert_eq!(models.len(), count);
+        let catalogue = AiModels::new(models).unwrap();
+        crate::testing::contract::sample("aiModelsSchema", &catalogue);
+        assert_eq!(catalogue.models.len(), AI_MODELS_LIMIT);
+        assert_eq!(catalogue.models[0], "model-0000");
+        assert_eq!(catalogue.models[AI_MODELS_LIMIT - 1], "model-0999");
+        assert_eq!(catalogue.omitted, omitted);
+    }
 }
 
 #[tokio::test]
@@ -415,13 +418,11 @@ fn one_function_maps_every_discovery_failure() {
 }
 
 #[test]
-fn a_catalogue_for_ipc_holds_valid_names_within_the_limit() {
+fn a_catalogue_for_ipc_holds_valid_names() {
     assert_eq!(AiModels::new(Vec::new()).unwrap().models, Vec::<String>::new());
     assert!(AiModels::new(vec!["local:latest".to_owned(), "q4_K_M".to_owned()]).is_ok());
     assert!(AiModels::new(vec!["invalid name".to_owned()]).is_err());
     assert!(AiModels::new(vec!["local".to_owned(), String::new()]).is_err());
-    assert!(AiModels::new(vec!["local".to_owned(); AI_MODELS_LIMIT]).is_ok());
-    assert!(AiModels::new(vec!["local".to_owned(); AI_MODELS_LIMIT + 1]).is_err());
     assert_eq!(
         serde_json::to_value(AiModels::new(vec!["local:latest".to_owned()]).unwrap()).unwrap(),
         json!({ "models": ["local:latest"] })

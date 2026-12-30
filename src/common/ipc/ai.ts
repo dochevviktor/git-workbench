@@ -4,7 +4,11 @@ import { z } from 'zod';
 export const aiModelSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/u);
 export const aiModelsLimit = 1000;
 export const aiListModelsRequestSchema = z.strictObject({ provider: z.literal('ollama') });
-export const aiModelsSchema = z.strictObject({ models: z.array(aiModelSchema).max(aiModelsLimit) });
+export const aiModelsSchema = z.strictObject({
+  models: z.array(aiModelSchema).max(aiModelsLimit),
+  /** How many more are installed than are listed. */
+  omitted: z.number().int().positive().optional(),
+});
 export const aiProviderSchema = z.enum(['openai', 'claude', 'codex', 'cursor', 'ollama']);
 export const aiProviderNames = {
   openai: 'OpenAI',

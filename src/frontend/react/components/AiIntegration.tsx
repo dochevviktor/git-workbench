@@ -51,6 +51,7 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
   const [settings, setSettings] = useState<AiSettings>();
   const [model, setModel] = useState('');
   const [models, setModels] = useState<string[]>();
+  const [omitted, setOmitted] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const [provider, setProvider] = useState<AiProviderId>('openai');
   const [commitPrompt, setCommitPrompt] = useState(defaultAiPrompts.commit);
@@ -113,6 +114,7 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
       const value = unwrapResult(await api.ai.listModels({ provider }));
       if (current === generation.current.value) {
         setModels(value.models);
+        setOmitted(value.omitted ?? 0);
         setModel((selected) => (value.models.includes(selected) ? selected : ''));
       }
     } catch (reason) {
@@ -255,6 +257,8 @@ export function AiSettingsDialog({ onClose }: { onClose(): void }) {
                     {models.length === 0
                       ? 'No local models found. Install a model in Ollama, then refresh.'
                       : 'Connected to Ollama. Select an installed model to use.'}
+                    {omitted > 0 &&
+                      ` Only the first ${models.length.toLocaleString()} are listed; ${omitted.toLocaleString()} more are installed.`}
                   </p>
                 ) : null}
               </>
