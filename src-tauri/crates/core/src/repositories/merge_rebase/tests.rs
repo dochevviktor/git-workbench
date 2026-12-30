@@ -1651,6 +1651,14 @@ mod hooks {
     #[tokio::test]
     async fn a_conflict_reported_in_another_language_is_a_conflict() {
         use crate::git::{GitRunner, GitRunnerOptions};
+        // Git speaks German only where its translation and the locale are installed.
+        let locales = std::process::Command::new("locale").arg("-a").output();
+        let german = Path::new("/usr/share/locale/de/LC_MESSAGES/git.mo").exists()
+            && locales.is_ok_and(|locales| {
+                String::from_utf8_lossy(&locales.stdout)
+                    .lines()
+                    .any(|name| name.eq_ignore_ascii_case("de_DE.utf8"))
+            });
         for (action, message) in [(merge("default"), CONFLICTED_MERGE), (rebase(), CONFLICTED_REBASE)] {
             let bench = Bench::conflicting().await;
             hook(
@@ -1666,7 +1674,7 @@ mod hooks {
             });
             let outcome = run_in(&bench.worktree(), &translated, action).await;
             let outcome = assert_failed(outcome, FailureReason::Conflict, message);
-            if Path::new("/usr/share/locale/de/LC_MESSAGES/git.mo").exists() {
+            if german {
                 assert!(outcome.output.contains("KONFLIKT"), "{}", outcome.output);
             }
         }
