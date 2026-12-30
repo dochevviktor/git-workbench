@@ -75,27 +75,42 @@ fn kind_name(kind: RepositoryReferenceActionKind) -> &'static str {
     }
 }
 
-/// The title of the operation: the kind in words and what it names. An existing reference comes
-/// before a new name, a new name before a commit.
+/// A reference as the window names it, without the namespace it is in.
+fn short_name(full_name: &str) -> &str {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .find_map(|prefix| full_name.strip_prefix(prefix))
+        .unwrap_or(full_name)
+}
+
+/// The title of the operation: the kind in words and what it names. The branch an action leads to
+/// is named as well as the one it starts from.
 fn operation_title(action: &RepositoryReferenceAction) -> String {
     use RepositoryReferenceAction as Action;
-    let subject = match action {
-        Action::RenameBranch { full_name, .. }
-        | Action::DeleteBranch { full_name, .. }
+    let kind = kind_name(action.kind()).replace('-', " ");
+    match action {
+        Action::RenameBranch { full_name, name } => format!("{kind} '{}' to '{name}'", short_name(full_name)),
+        Action::CheckoutRemoteBranch { full_name, name, .. } => {
+            format!("{kind} '{}' as '{name}'", short_name(full_name))
+        }
+        Action::DeleteBranch { full_name, .. }
         | Action::SetUpstream { full_name, .. }
         | Action::CheckoutBranch { full_name, .. }
-        | Action::CheckoutRemoteBranch { full_name, .. }
         | Action::DeleteTag { full_name, .. }
-        | Action::PushTag { full_name, .. } => ["refs/heads/", "refs/remotes/", "refs/tags/"]
-            .iter()
-            .find_map(|prefix| full_name.strip_prefix(prefix))
-            .unwrap_or(full_name)
-            .to_owned(),
-        Action::CreateBranch { name, .. } | Action::CreateTag { name, .. } => name.clone(),
-        Action::CheckoutCommit { commit_id, .. } => truncate_utf16(commit_id, 7).to_owned(),
-        Action::DeleteReferences { full_names, .. } => format!("{} selected", full_names.len()),
-    };
-    format!("{} '{subject}'", kind_name(action.kind()).replace('-', " "))
+        | Action::PushTag { full_name, .. } => format!("{kind} '{}'", short_name(full_name)),
+        Action::CreateBranch { name, .. } | Action::CreateTag { name, .. } => format!("{kind} '{name}'"),
+        Action::CheckoutCommit { commit_id, .. } => format!("{kind} '{}'", truncate_utf16(commit_id, 7)),
+        Action::DeleteReferences { full_names, .. } => {
+            let tags = full_names.first().is_some_and(|name| name.starts_with("refs/tags/"));
+            let noun = match (tags, full_names.len()) {
+                (true, 1) => "tag",
+                (true, _) => "tags",
+                (false, 1) => "branch",
+                (false, _) => "branches",
+            };
+            format!("delete {} {noun}", full_names.len())
+        }
+    }
 }
 
 fn context_input(session: &Session) -> Result<ReferenceContextInput> {

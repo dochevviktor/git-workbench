@@ -97,6 +97,41 @@ async fn creates_and_checks_out_a_branch_and_rejects_a_stale_token() {
     assert_eq!(f.git(&["symbolic-ref", "--short", "HEAD"]).await, "topic");
 }
 
+#[tokio::test]
+async fn an_operation_names_every_branch_it_is_about_and_counts_a_selection() {
+    let f = Fixture::over(TempRepo::with_commit().await, TestBackend::new()).await;
+    for name in ["old", "one", "two"] {
+        f.git(&["branch", name]).await;
+    }
+    f.git(&["update-ref", "refs/remotes/origin/topic", "HEAD"]).await;
+    f.git(&["remote", "add", "origin", "https://example.test/repository.git"])
+        .await;
+    for (action, title) in [
+        (
+            json!({ "kind": "rename-branch", "fullName": "refs/heads/old", "name": "new" }),
+            "rename branch 'old' to 'new'",
+        ),
+        (
+            json!({
+                "kind": "checkout-remote-branch", "fullName": "refs/remotes/origin/topic", "name": "mine",
+                "localChanges": "keep",
+            }),
+            "checkout remote branch 'origin/topic' as 'mine'",
+        ),
+        (
+            json!({
+                "kind": "delete-references", "fullNames": ["refs/heads/one", "refs/heads/two"], "force": false,
+            }),
+            "delete 2 branches",
+        ),
+    ] {
+        let request = json!({ "id": f.id, "action": action, "snapshot": f.references().await["snapshot"] });
+        let ended = f.operation(REPOSITORY_APPLY_REFERENCE_ACTION, request).await;
+        applied(&ended);
+        assert_eq!(ended.title, title);
+    }
+}
+
 // `repository-service.test.ts`: "refuses branch and tag workflows for a bare repository".
 #[tokio::test]
 async fn refuses_branch_and_tag_workflows_for_a_bare_repository() {
