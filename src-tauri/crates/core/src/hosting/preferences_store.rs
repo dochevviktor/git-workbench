@@ -1,4 +1,5 @@
-//! Public hosting preferences: which accounts poll for notifications, and recent activity searches.
+//! Public hosting preferences: which accounts poll for notifications, recent activity searches, and
+//! the servers below a path of a host that an account has been connected to.
 //!
 //! Public preferences only. Account credentials remain in the separate encrypted store. The file
 //! is read once; if it cannot be understood it is reported on every use and never overwritten.
@@ -11,9 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::ipc::validate::{max_items, max_len, Validate, Validation};
+use crate::ipc::validate::{check, max_items, max_len, Validate, Validation};
 
 use super::account_store::write_private_file;
+use super::github_provider::is_hosting_server_url;
 use super::http::json_integer;
 
 /// Largest preferences file that is read.
@@ -24,6 +26,8 @@ const MAX_NOTIFICATIONS: usize = 20;
 const MAX_SEARCH_LISTS: usize = 40;
 /// Most texts remembered for one search list.
 const MAX_SEARCHES: usize = 10;
+/// Most servers below a path that are remembered; the oldest is forgotten first.
+const MAX_SERVERS: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +42,8 @@ struct Preferences {
     notifications: Vec<String>,
     /// Most recently used list first.
     searches: Vec<RecentSearches>,
+    /// Addresses of servers below a path, oldest first.
+    servers: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -45,6 +51,8 @@ struct PreferencesFile<'a> {
     version: u8,
     notifications: &'a [String],
     searches: &'a [RecentSearches],
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    servers: &'a [String],
 }
 
 #[derive(Deserialize)]
@@ -53,6 +61,8 @@ struct ReadPreferencesFile {
     version: Value,
     notifications: Vec<String>,
     searches: Vec<RecentSearches>,
+    #[serde(default)]
+    servers: Vec<String>,
 }
 
 impl Validate for Preferences {
@@ -69,7 +79,11 @@ impl Validate for Preferences {
                 max_len(value, 200, "search text")?;
             }
         }
-        Ok(())
+        max_items(&self.servers, MAX_SERVERS, "too many servers")?;
+        check(
+            self.servers.iter().all(|server| is_hosting_server_url(server)),
+            "server URL",
+        )
     }
 }
 
@@ -80,6 +94,7 @@ fn parse_preferences(bytes: &[u8]) -> Option<Preferences> {
     let preferences = Preferences {
         notifications: file.notifications,
         searches: file.searches,
+        servers: file.servers,
     };
     (json_integer(&file.version) == Some(1) && preferences.validate().is_ok()).then_some(preferences)
 }
@@ -173,6 +188,24 @@ impl HostingPreferencesStore {
             .unwrap_or_default())
     }
 
+    /// The remembered servers below a path, oldest first.
+    pub async fn servers(&self) -> Result<Vec<String>> {
+        self.load().await?;
+        Ok(locked(&self.state).servers.clone())
+    }
+
+    /// Remembers a server below a path. It outlives the accounts on it.
+    pub async fn add_server(&self, server: &str) -> Result<()> {
+        let server = server.to_owned();
+        self.update(move |state| {
+            state.servers.retain(|known| *known != server);
+            state.servers.push(server);
+            let excess = state.servers.len().saturating_sub(MAX_SERVERS);
+            state.servers.drain(..excess);
+        })
+        .await
+    }
+
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<()> {
         let id = id.to_owned();
         self.update(move |state| {
@@ -239,6 +272,7 @@ impl HostingPreferencesStore {
                     version: 1,
                     notifications: &next.notifications,
                     searches: &next.searches,
+                    servers: &next.servers,
                 };
                 let saved = serde_json::to_vec(&file)
                     .map_err(std::io::Error::other)
@@ -319,6 +353,7 @@ mod tests {
             r#"{"version":1,"notifications":[]}"#.to_owned(),
             r#"{"version":1,"notifications":[],"searches":[],"token":"x"}"#.to_owned(),
             r#"{"version":1,"notifications":[7],"searches":[]}"#.to_owned(),
+            r#"{"version":1,"notifications":[],"searches":[],"servers":["http://git.example/lab"]}"#.to_owned(),
             r#"{"version":1,"notifications":null,"searches":[]}"#.to_owned(),
             r#"{"version":1,"notifications":[],"searches":[{"key":"k"}]}"#.to_owned(),
             r#"{"version":1,"notifications":[],"searches":[{"key":"k","values":[],"extra":1}]}"#.to_owned(),

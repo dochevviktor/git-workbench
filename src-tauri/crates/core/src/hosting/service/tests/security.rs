@@ -239,6 +239,47 @@ async fn the_most_specific_server_address_wins_when_installations_share_a_host()
 }
 
 #[tokio::test]
+async fn signing_out_of_a_server_below_a_path_does_not_hand_its_repositories_to_the_whole_host() {
+    let world = World::new().await;
+    let server = Server::new();
+    let connect = async |service: &HostingService, address: &str, token: &str| {
+        let request = json!({ "provider": "gitlab-server", "serverUrl": address, "token": token, "remember": true });
+        let connected = service.connect_token(1, connect_request(request)).await;
+        connected.unwrap().unwrap()
+    };
+    let start = || {
+        Arc::new(HostingService::new(HostingServiceOptions {
+            preferences: world.saved_preferences(),
+            ..server.options(&world)
+        }))
+    };
+    let service = start();
+    connect(&service, "https://git.example", TOKEN).await;
+    let lab = connect(&service, "https://git.example/lab", SAVED_TOKEN).await;
+    let below = context("git.example", "lab/group/project.git", "");
+    let beside = context("git.example", "team/project.git", "");
+    let git = service.git_credentials();
+    assert_eq!(git.get(&below).await.unwrap(), credential("example", SAVED_TOKEN));
+    service.disconnect(&lab.id).await.unwrap();
+
+    let restarted = start();
+    for git in [git, restarted.git_credentials()] {
+        refused(
+            git.get(&below).await,
+            ErrorCode::HostingAuth,
+            "No matching hosting account.",
+        );
+        assert_eq!(git.get(&beside).await.unwrap(), credential("example", TOKEN));
+    }
+    // The user's say: an account on that server again.
+    connect(&restarted, "https://git.example/lab", SAVED_TOKEN).await;
+    assert_eq!(
+        restarted.git_credentials().get(&below).await.unwrap(),
+        credential("example", SAVED_TOKEN)
+    );
+}
+
+#[tokio::test]
 async fn a_user_name_in_the_remote_selects_exactly_that_account() {
     let world = World::new().await;
     let service = world.service();

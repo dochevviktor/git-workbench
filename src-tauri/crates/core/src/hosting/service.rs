@@ -350,6 +350,10 @@ struct NotificationState {
 struct State {
     /// In the store's order, which also records the default Git account: the first one.
     entries: Vec<Arc<Entry>>,
+    /// The servers below a path of a host that an account has been connected to. They are
+    /// installations of their own: also without an account there, an account of the whole host does
+    /// not answer for their repositories.
+    path_servers: Vec<String>,
     pending: Vec<PendingRequest>,
     owner_generations: HashMap<OwnerId, u64>,
     oauth_sessions: HashMap<OwnerId, OAuthSession>,
@@ -510,6 +514,20 @@ fn with_entry(entries: &[Arc<Entry>], entry: Arc<Entry>) -> Vec<Arc<Entry>> {
 
 fn server_of(account: &HostingAccount) -> Result<String> {
     hosting_server(account.provider, account.server_url.as_deref())
+}
+
+/// Whether `url` is on the server at `address` (same scheme, host and port), below the server's
+/// path as whole segments, and names at least an owner and a repository there. The empty text after
+/// a final slash is no name.
+fn names_repository_on(url: &Url, address: &str) -> Result<bool> {
+    let server = Url::parse(address).map_err(Error::other)?;
+    let prefix = if server.path() == "/" { "" } else { server.path() };
+    let below = url
+        .path()
+        .strip_prefix(prefix)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| rest.split('/').filter(|name| !name.is_empty()).count() >= 2);
+    Ok(below && url.origin().ascii_serialization() == server.origin().ascii_serialization())
 }
 
 /// The web page of an issue, a pull request or a notification's repository.
@@ -1093,7 +1111,10 @@ impl Inner {
                 for entry in &stored {
                     server_of(&entry.account)?;
                 }
-                self.state().entries = stored
+                let path_servers = self.optional_preference(self.preferences.servers(), Vec::new()).await;
+                let mut state = self.state();
+                state.path_servers = path_servers;
+                state.entries = stored
                     .into_iter()
                     .map(|stored| Entry::new(stored.account.clone(), Held::Stored(stored)))
                     .collect();
@@ -1116,6 +1137,18 @@ impl Inner {
                 fallback
             }
         }
+    }
+
+    /// Remembers that `account` is on a server below a path of its host, if it is.
+    async fn remember_path_server(&self, account: &HostingAccount) -> Result<()> {
+        let server = server_of(account)?;
+        let has_path = Url::parse(&server).map_err(Error::other)?.path() != "/";
+        if !has_path || self.state().path_servers.contains(&server) {
+            return Ok(());
+        }
+        self.state().path_servers.push(server.clone());
+        self.optional_preference(self.preferences.add_server(&server), ()).await;
+        Ok(())
     }
 
     async fn list(&self) -> Result<HostingAccounts> {
@@ -1572,6 +1605,7 @@ impl Inner {
                 state.clear_repositories(&account.id);
                 state.stop_notifications(&account.id);
             }
+            self.remember_path_server(&account).await?;
             self.changed_notifications();
             if self
                 .optional_preference(self.preferences.enabled(&account.id), false)
@@ -1601,6 +1635,8 @@ impl Inner {
         }
         {
             let _turn = self.writes.lock().await;
+            let entry = self.state().require(account_id)?;
+            self.remember_path_server(&entry.account).await?;
             let next: Vec<Arc<Entry>> = {
                 let mut state = self.state();
                 state.require(account_id)?;
@@ -2203,22 +2239,14 @@ impl Inner {
         let Ok(url) = Url::parse(&format!("https://{}/{}", context.host, context.path)) else {
             return Ok(None);
         };
-        let origin = url.origin().ascii_serialization();
-        let entries = self.state().entries.clone();
+        let (entries, path_servers) = {
+            let state = self.state();
+            (state.entries.clone(), state.path_servers.clone())
+        };
         let mut matching: Vec<(Arc<Entry>, usize)> = Vec::new();
         for entry in entries {
             let address = server_of(&entry.account)?;
-            let server = Url::parse(&address).map_err(Error::other)?;
-            let prefix = if server.path() == "/" { "" } else { server.path() };
-            // The destination is on the account's server (same scheme, host and port), below the
-            // server's path as whole segments, and names at least an owner and a repository. The
-            // empty text after a final slash is no name.
-            let below = url
-                .path()
-                .strip_prefix(prefix)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|rest| rest.split('/').filter(|name| !name.is_empty()).count() >= 2);
-            if origin == server.origin().ascii_serialization() && below {
+            if names_repository_on(&url, &address)? {
                 matching.push((entry, utf16_len(&address)));
             }
         }
@@ -2226,6 +2254,14 @@ impl Inner {
         let Some(length) = matching.iter().map(|(_, length)| *length).max() else {
             return Ok(None);
         };
+        let no_account = || auth("No matching hosting account. Log in through Preferences → Accounts.");
+        // The repositories of a server below the host whose account is gone are not handed to an
+        // account of the whole host.
+        for address in path_servers {
+            if utf16_len(&address) > length && names_repository_on(&url, &address)? {
+                return Err(no_account());
+            }
+        }
         let mut scoped = matching
             .into_iter()
             .filter(|(_, candidate)| *candidate == length)
@@ -2240,9 +2276,7 @@ impl Inner {
             })
         };
         let Some(entry) = entry else {
-            return Err(auth(
-                "No matching hosting account. Log in through Preferences → Accounts.",
-            ));
+            return Err(no_account());
         };
         let credential = self.credential(&entry).await?;
         if !self.state().is_current(&entry) {
