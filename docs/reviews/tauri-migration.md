@@ -35,22 +35,22 @@ last one that ran on them alone.
 
 Decisions and their reasons are in [architecture](../architecture.md#tauri-shell-and-rust-backend-2026-12-29).
 
-## Verification — Linux, 2026-12-29
+## Verification — Linux, 2026-12-30
 
-| Check                                                          | Result                                                                         |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `cargo test --workspace` (core unit tests)                     | 2354 passed, 0 failed, 6 ignored                                               |
-| core integration tests (credential helper, hosting, Git LFS)   | 11, 5 and 5 passed                                                             |
-| shell unit tests, without and with the `e2e` feature           | 68 and 93 passed                                                               |
-| `cargo clippy --workspace --all-targets -- -D warnings`        | clean, also with `e2e`, and for Windows and macOS                              |
-| `cargo fmt --all -- --check`                                   | clean                                                                          |
-| contract check                                                 | every recorded sample parses                                                   |
-| `npm run check`                                                | 178 tests passed, 1 capability skip                                            |
-| `npm run test:e2e` on Fedora 44 (WebKitGTK 2.54, Git 2.55)     | 126 passed, 3 opt-in benchmarks skipped                                        |
-| `npm run test:e2e` on Ubuntu 24.04 (WebKitGTK 2.52, Git 2.43)  | 123 passed, 3 skipped, before the last requests were merged                    |
-| `npm run test:rust` on Ubuntu 24.04 (Git 2.43, Git LFS 3.4.1)  | 2354 core unit tests passed, 6 ignored; all integration and shell tests passed |
-| `npm run test:package` (deb and rpm, unpacked, headless start) | passed on an earlier build; not repeated since                                 |
-| Arch recipe (`makepkg` in a container)                         | builds, dependencies resolve; the application not started                      |
+| Check                                                                          | Result                                                                         |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `cargo test --workspace` (core unit tests)                                     | 2354 passed, 0 failed, 6 ignored                                               |
+| core integration tests (credential helper, hosting, Git LFS)                   | 11, 5 and 5 passed                                                             |
+| shell unit tests, without and with the `e2e` feature                           | 68 and 93 passed                                                               |
+| `cargo clippy --workspace --all-targets -- -D warnings`                        | clean, also with `e2e`, and for Windows and macOS                              |
+| `cargo fmt --all -- --check`                                                   | clean                                                                          |
+| contract check                                                                 | every recorded sample parses                                                   |
+| `npm run check`                                                                | 178 tests passed, 1 capability skip                                            |
+| `npm run test:e2e` on Fedora 44 (WebKitGTK 2.54, Git 2.55)                     | 126 passed, 3 opt-in benchmarks skipped                                        |
+| `npm run test:e2e` on Ubuntu 24.04 (WebKitGTK 2.52, Git 2.43)                  | 126 passed, 3 opt-in benchmarks skipped                                        |
+| `npm run test:rust` on Ubuntu 24.04 (Git 2.43, Git LFS 3.4.1)                  | 2354 core unit tests passed, 6 ignored; all integration and shell tests passed |
+| `npm run test:package` on Ubuntu 24.04 (deb and rpm, unpacked, headless start) | contents and dependencies ok, 20 of 20 start-up checks each                    |
+| Arch recipe (`makepkg` in a container)                                         | builds, dependencies resolve; the application not started                      |
 
 The six ignored core tests need something a routine run must not touch (the system credential
 store, for one). Git LFS tests ran against a local Git LFS (`GW_TEST_GIT_LFS_DIR`).
@@ -80,30 +80,30 @@ process exists, and the ported sandbox test asserts `NoNewPrivs: 1` and `Seccomp
 
 ## Measurements
 
-Release build (fat LTO), a repository with 12 commits, one machine, headless.
+Release build (fat LTO) of 2026-12-30, a repository with 12 commits, one machine, headless.
 
-|                                                 | Tauri        | Electron        |
-| ----------------------------------------------- | ------------ | --------------- |
-| Installed size                                  | 15.7 MiB     | 284.9 MiB       |
-| deb / rpm                                       | 7.1 MiB each | not measured    |
-| Launch to first rendered document (3 runs)      | 345–400 ms   | not measured    |
-| Memory (PSS) of all processes, 10 s after ready | 382–384 MiB  | 331 MiB (1 run) |
+|                                                 | Tauri                             | Electron        |
+| ----------------------------------------------- | --------------------------------- | --------------- |
+| Installed size                                  | 16.6 MiB                          | 284.9 MiB       |
+| deb / rpm                                       | 7.3 MiB each                      | not measured    |
+| Launch to first rendered document (3 runs)      | 340–360 ms, the very first 510 ms | not measured    |
+| Memory (PSS) of all processes, 10 s after ready | 357 MiB                           | 331 MiB (1 run) |
 
 Tauri's installed size excludes the system's WebKitGTK. The memory figures are not like for like:
 Tauri ran on a software-rendered headless compositor under WebDriver, Electron on Ozone `headless`
-with the GPU off. About 260 MiB of Tauri's figure is the WebKit web process. **Memory is not lower
+with the GPU off. About 250 MiB of Tauri's figure is the WebKit web process. **Memory is not lower
 than Electron's in this measurement.** Service-level timings taken during the port (10,000 files):
 staging 0.2 s and 2 Git processes against 3.1 s and 101; unstaging 0.9 s against 10.1 s; a discard
 preview 0.13 s against about 19 s.
 
-The packaged build on large generated repositories, one run each, opened untrusted (history only):
+The same build on large generated repositories, two runs each, opened untrusted (history only):
 
 |                                                 | 100,000 commits, 5,000 references | 100,000 files, 50 commits |
 | ----------------------------------------------- | --------------------------------- | ------------------------- |
-| Launch to first rendered document               | 513 ms                            | 368 ms                    |
-| Memory (PSS) of all processes, 10 s after ready | 398 MiB                           | 389 MiB                   |
+| Launch to first rendered document               | 350 and 400 ms                    | 348 and 349 ms            |
+| Memory (PSS) of all processes, 10 s after ready | 387 MiB                           | 375 MiB                   |
 
-Memory does not grow with the repository. The renderer is one 965 kB script on purpose: compiling it
+Memory hardly grows with the repository. The renderer is one 965 kB script on purpose: compiling it
 took a median of 16 ms, so splitting it would not be noticed at start-up.
 
 ## Known defects and differences
@@ -134,8 +134,11 @@ Ordered by what blocks a release first.
 - [x] Pass the Rust tests with Git 2.43, the oldest version the application supports and the one of CI's
       Ubuntu 24.04. Three failed: two expected the wording of a newer Git, and one showed that the preview
       of a merge, cherry-pick or rebase called a commit Git cannot find a conflict.
-- [ ] Run the CI workflow, which needs a push. The jobs `desktop` and `backend` were rehearsed in an Ubuntu
-      24.04 container, without the Rust lint; `package` and `release-assets` were not.
+- [ ] Run the CI workflow, which needs a push. The jobs `backend`, `desktop` and `package` pass in an Ubuntu
+      24.04 container, except for installing the deb with Ubuntu's restriction of user namespaces in force,
+      which was tried in a virtual machine. `release-assets` and the jobs for Windows and macOS have not run.
+      GitHub's runners for private repositories have 8 GB of memory and 2 processors (macOS: 7 GB); the
+      largest compiler of a release build takes 3.1 GB.
 - [ ] Use real services once: a GitHub, GitLab and Bitbucket account (OAuth device flow, token
       renewal, notifications) and an AI provider. Tests run real clones, fetches, pulls and pushes
       over HTTPS with the credential helper, over SSH with an agent and an encrypted key, and Git
@@ -188,9 +191,10 @@ Ordered by what blocks a release first.
       WebKitGTK. `node scripts/package-tauri.ts appimage` still builds one for a later try.
 - [x] A release for Linux alone may be published, but only by a manual workflow run with
       `linux_only`. A push publishes the installers of all systems or nothing.
-- [ ] Build the deb and the rpm from the present state (`npm run package`) and run `npm run test:package`.
-      The core crate takes more than 7 GB for one compiler in the release profile: build nothing beside it.
-- [ ] Repeat the measurements above with that build.
+- [x] Build the deb and the rpm from the present state on Ubuntu 24.04 and run `npm run test:package` there.
+      Ubuntu's `rpm2cpio` reports a failure after unpacking a Tauri rpm completely, so the check looks at the
+      digests now. The rpm also installs, verifies and is removed cleanly in a Fedora 44 container.
+- [x] Repeat the measurements above with a present build.
 - [ ] Set the public maintainer contact for the deb and the rpm (repository variable
       `GIT_WORKBENCH_MAINTAINER`).
 - [x] The notices contain the license texts of the Rust crates, not only their names.
