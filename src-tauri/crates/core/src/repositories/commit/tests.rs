@@ -1315,13 +1315,82 @@ async fn leaves_out_a_recent_message_beyond_the_contracts_bounds() {
         .map(|(subject, _)| subject)
         .collect();
     assert_eq!(subjects, ["newest", "fits", "oldest"]);
+}
 
-    // As the commit an amend would replace, the same message has to be shown in full or not at all.
-    repository.git(&["checkout", "--quiet", "--detach", "HEAD~3"]).await;
-    let error = read_commit_context(&*repository.runner, &input(&repository).await)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("message of the current commit"), "{error}");
+/// Everything but the amend stays possible.
+#[tokio::test]
+async fn opens_on_a_commit_whose_message_is_too_long_to_edit() {
+    let repository = repository().await;
+    // More than the subject, the body and the read of the commit may hold.
+    for message in [
+        "s".repeat(16_385),
+        format!("long body\n\n{}", "x".repeat(262_145)),
+        format!("huge\n\n{}", "x".repeat(COMMIT_READ_OUTPUT_LIMIT)),
+    ] {
+        commit_message(&repository, &message).await;
+        stage(&repository, "file.txt", &message[..9]).await;
+        let context = context(&repository).await;
+        assert_eq!(context.amend, None);
+        assert_eq!(
+            context.amend_blocked_reason.unwrap(),
+            "The message of the current commit is too long to be edited here, so amend it with git commit --amend."
+        );
+        committed(&repository, "On top").await;
+    }
+
+    // The longest name that is shown is cut.
+    repository
+        .git(&[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "named",
+            "--author",
+            &format!("{} <a@example.test>", "n".repeat(5_000)),
+        ])
+        .await;
+    let amend = context(&repository).await.amend.unwrap();
+    assert_eq!(amend.author.name.len(), IDENTITY_LIMIT);
+}
+
+/// Git shows no date for these, and an amend does not need one.
+#[tokio::test]
+async fn opens_and_amends_a_commit_with_a_date_git_cannot_show() {
+    let repository = repository().await;
+    stage(&repository, "file.txt", "one\n").await;
+    committed(&repository, "first").await;
+    let tree = repository.git(&["rev-parse", "HEAD^{tree}"]).await;
+    // Before 1970, no number, no zone, and more than a date can hold.
+    for date in [
+        "-86400 +0000",
+        "garbage +0000",
+        "1700000000",
+        "99999999999999999999 +0000",
+    ] {
+        let commit = format!(
+            "tree {tree}\nauthor A <a@example.test> {date}\ncommitter A <a@example.test> 1700000000 +0000\n\nodd date\n"
+        );
+        let args = git_args!["hash-object", "-w", "--literally", "-t", "commit", "--stdin"];
+        let options = RunOptions::new(&repository.path).stdin(commit);
+        let id = repository.runner.run(&args, options).await.unwrap().line();
+        repository.git(&["update-ref", "refs/heads/main", &id]).await;
+
+        let context = context(&repository).await;
+        assert_eq!(context.amend.unwrap().subject, "odd date", "{date}");
+        let result = commit_with(&repository, "amended", |request| request.amend = true)
+            .await
+            .unwrap();
+        if date.starts_with("999") {
+            // Git itself refuses to amend this one, and its reason is shown.
+            let (reason, _, output, _) = failure(result);
+            assert_eq!(reason, Reason::Other);
+            assert!(output.contains("invalid date format"), "{output}");
+            continue;
+        }
+        assert_eq!(committed_id(&result), repository.head().await, "{date}");
+        assert_eq!(repository.git(&["log", "-1", "--format=%an %s"]).await, "A amended");
+    }
 }
 
 #[tokio::test]

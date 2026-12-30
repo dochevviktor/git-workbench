@@ -855,6 +855,8 @@ async fn read_amend_target(
     head: &RepositoryHead,
 ) -> Result<std::result::Result<RepositoryCommitAmendTarget, &'static str>> {
     const UNREADABLE: &str = "The current commit could not be read.";
+    const TOO_LONG: &str =
+        "The message of the current commit is too long to be edited here, so amend it with git commit --amend.";
     let commit = match head.commit.as_deref() {
         Some(commit) if head.state != HeadState::Unborn && !commit.is_empty() => commit,
         _ => return Ok(Err("This branch has no commits yet, so there is nothing to amend.")),
@@ -870,7 +872,12 @@ async fn read_amend_target(
         commit,
         "--",
     ];
-    let Some(raw) = optional_output(runner, cwd, &args).await? else {
+    // A new commit can be made whatever the current one looks like.
+    let raw = match optional_output(runner, cwd, &args).await {
+        Err(error) if error.is_output_limit() => return Ok(Err(TOO_LONG)),
+        raw => raw?,
+    };
+    let Some(raw) = raw else {
         return Ok(Err(UNREADABLE));
     };
     let mut fields = raw.split('\0');
@@ -880,15 +887,20 @@ async fn read_amend_target(
     if !is_object_id(commit_id) {
         return Ok(Err(UNREADABLE));
     }
+    let body = body.trim_end_matches('\n');
+    if contract_len(subject) > SUBJECT_LIMIT || contract_len(body) > BODY_LIMIT {
+        return Ok(Err(TOO_LONG));
+    }
 
     let (published, published_refs) = read_published_refs(runner, cwd, commit_id).await;
     Ok(Ok(RepositoryCommitAmendTarget {
         commit_id: commit_id.to_owned(),
         subject: subject.to_owned(),
-        body: body.trim_end_matches('\n').to_owned(),
+        body: body.to_owned(),
         author: RepositoryHistoryPerson {
-            name: author_name.to_owned(),
-            email: author_email.to_owned(),
+            // Shown only as well.
+            name: author_name.chars().take(IDENTITY_LIMIT).collect(),
+            email: author_email.chars().take(IDENTITY_LIMIT).collect(),
             // Shown only, never written back: amending leaves the commit's own author date to Git.
             date: contract_date(author_date),
         },
