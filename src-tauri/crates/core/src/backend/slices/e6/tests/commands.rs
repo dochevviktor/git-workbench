@@ -234,6 +234,16 @@ async fn binds_previews_to_owner_definition_revision_target_and_repository_head(
     );
 }
 
+/// The first request of a window restores its tabs, which is not the end of the window.
+#[tokio::test]
+async fn a_preview_can_be_the_first_request_of_a_window() {
+    let f = Fixture::new().await;
+    let command = f.command(definition(STATUS)).await;
+    f.app.backend.dispose_window(1);
+    let preview = f.preview(&command, &[]).await.unwrap();
+    assert_eq!(f.run(&preview).await.status, OperationStatus::Succeeded);
+}
+
 #[tokio::test]
 async fn opens_a_url_through_the_shell_and_picks_an_input_file() {
     let f = Fixture::new().await;

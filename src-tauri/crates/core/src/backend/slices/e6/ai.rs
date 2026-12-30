@@ -47,6 +47,8 @@ pub(super) fn disable(backend: &Arc<Backend>) -> AiSettings {
 
 /// Collects what would be sent, for review. Nothing is transmitted.
 pub(super) async fn preview(backend: &Arc<Backend>, owner_id: OwnerId, request: AiPreviewRequest) -> Result<AiPreview> {
+    // This can be the first request of a window whose tabs are still being restored.
+    backend.ensure_sessions(owner_id).await?;
     let session = backend.operation_session(owner_id, &request.id)?;
     if !matches!(request.target, AiTarget::Range { .. }) && session.worktree_path().is_none() {
         return Err(Error::unavailable("Staged AI messages require a working tree."));
@@ -66,6 +68,7 @@ pub(super) async fn preview(backend: &Arc<Backend>, owner_id: OwnerId, request: 
 
 /// Transmits a reviewed preview.
 pub(super) async fn send(backend: &Arc<Backend>, owner_id: OwnerId, request: AiSend) -> Result<AiResult> {
+    backend.ensure_sessions(owner_id).await?;
     backend.operation_session(owner_id, &request.id)?;
     backend.extension::<Services>().ai.send(owner_id, request).await
 }

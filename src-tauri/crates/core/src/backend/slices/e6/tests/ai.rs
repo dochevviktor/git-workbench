@@ -5,6 +5,8 @@ use super::*;
 const EXPIRED: &str = "AI preview expired or settings changed. Preview again before sending.";
 const KEY: &str = "sk-test-not-a-real-api-key";
 
+const OTHER_WORKSPACE: &str = "11111111-1111-4111-8111-111111111111";
+
 impl Fixture {
     fn staged(&self) -> Value {
         json!({ "id": self.id, "target": { "kind": "staged" } })
@@ -34,6 +36,8 @@ impl Fixture {
 #[tokio::test]
 async fn repository_ownership_tab_close_reload_and_window_disposal_invalidate_previews() {
     let f = Fixture::with_ai().await;
+    // A window that shows another workspace.
+    f.app.backend.bind_workspace(2, OTHER_WORKSPACE).unwrap();
     refused(
         f.call(2, AI_PREVIEW, f.staged()).await,
         ErrorCode::RepositoryNotOpen,
@@ -55,6 +59,18 @@ async fn repository_ownership_tab_close_reload_and_window_disposal_invalidate_pr
     f.app.open(1, &f.repository).await;
     refused(f.send(&preview).await, ErrorCode::StaleSnapshot, EXPIRED);
     assert_eq!(f.app.http.request_count(), 0);
+}
+
+/// The tabs of a window are restored by its first request, whichever that is.
+#[tokio::test]
+async fn a_preview_can_be_the_first_request_of_a_window() {
+    let f = Fixture::with_ai().await;
+    f.app.backend.dispose_window(1);
+    let preview = f.ask(AI_PREVIEW, f.staged()).await;
+    assert!(preview["material"].as_str().unwrap().contains("+test"));
+    f.app.backend.dispose_window(1);
+    // Not that the repository is not open.
+    refused(f.send(&preview).await, ErrorCode::StaleSnapshot, EXPIRED);
 }
 
 /// The configuration is the application's, so every window has to hear of a change.

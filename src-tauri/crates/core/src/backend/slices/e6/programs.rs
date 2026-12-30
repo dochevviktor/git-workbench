@@ -73,6 +73,8 @@ pub(super) async fn preview_command(
     owner_id: OwnerId,
     request: CustomPreviewRequest,
 ) -> Result<CustomPreview> {
+    // Restoring the tabs of a window that asks for the first time is part of its life, not its end.
+    backend.ensure_sessions(owner_id).await?;
     let generation = backend.owner_generation(owner_id).unwrap_or(0);
     let session = backend.session(owner_id, &request.context.repository_id).await?;
     let services = backend.extension::<Services>();
