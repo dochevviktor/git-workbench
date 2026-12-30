@@ -21,7 +21,7 @@ use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_snapshot, len_between, max_items, max_len, Invalid, Validate, Validation,
 };
 use crate::process::canonicalize;
-use crate::text::contract_len;
+use crate::text::{contract_len, shortened};
 
 #[cfg(test)]
 mod tests;
@@ -523,23 +523,40 @@ async fn read(runner: &dyn GitRun, id: Option<&str>, cwd: &Path, destination: &P
         options: &options,
     };
     let snapshot = sha256_hex(serde_json::to_string(&(&values, sha256_hex(&raw)))?);
+    // The token above covers the whole values. What the dialog shows is bounded, and a value it
+    // sends back as it was shown is not a change, so a shortened one is never written.
+    let text = |value: Option<String>| value.map(|value| shortened(value, MAX_TEXT));
+    let field = |field: GitSettingsField| GitSettingsField {
+        value: text(field.value),
+        origin: text(field.origin),
+        scope: text(field.scope),
+    };
     let settings = GitSettings {
         id: id.map(str::to_owned),
         path: path_text,
         snapshot,
-        name,
-        email,
-        effective_name,
-        effective_email,
+        name: text(name),
+        email: text(email),
+        effective_name: field(effective_name),
+        effective_email: field(effective_email),
         issue_rule,
-        options: Some(options),
+        options: Some(
+            options
+                .into_iter()
+                .map(|option| GitSettingsOption {
+                    key: option.key,
+                    value: text(option.value),
+                    effective: field(option.effective),
+                })
+                .collect(),
+        ),
     };
     check_contract(&settings)?;
     Ok(Reading { settings, path })
 }
 
-/// Refuses a reading the contract's schema would reject: a value longer than the dialog accepts
-/// is a backend failure and never reaches the renderer.
+/// Refuses a reading the contract's schema would reject. Values are shortened before; a path of
+/// that length is a backend failure and never reaches the renderer.
 fn check_contract(settings: &GitSettings) -> Result<()> {
     let text = |value: &Option<String>| value.as_deref().is_none_or(|value| contract_len(value) <= MAX_TEXT);
     let field = |field: &GitSettingsField| text(&field.value) && text(&field.origin) && text(&field.scope);

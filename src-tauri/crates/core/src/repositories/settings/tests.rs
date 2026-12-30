@@ -675,13 +675,32 @@ async fn refuses_destinations_that_are_not_small_regular_files_and_invalid_store
         .unwrap_err();
     assert_eq!(code(&error), ErrorCode::InvalidRequest);
     assert_eq!(error.to_string(), "Issue links belong to a repository.");
-    // A value longer than the contract allows is a failure of the reading, not a truncated value.
-    f.run(&["config", "--unset", "gitworkbench.issueRule"]).await;
-    f.run(&["config", "user.name", &"n".repeat(4097)]).await;
-    let error = read_git_settings(&*f.runner, Some("repo"), &f.cwd, &f.path)
-        .await
-        .unwrap_err();
-    assert!(!error.is_expected());
+}
+
+#[tokio::test]
+async fn shows_the_start_of_a_very_long_value_and_never_writes_it() {
+    let f = Fixture::new().await;
+    let long = "n".repeat(5_000);
+    f.run(&["config", "user.name", &long]).await;
+    f.run(&["config", "commit.template", &long]).await;
+    let settings = f.read().await;
+    sample("gitSettingsSchema", &settings);
+    let shown = format!("{}…", "n".repeat(4_095));
+    assert_eq!(settings.name.as_ref(), Some(&shown));
+    assert_eq!(settings.effective_name.value.as_ref(), Some(&shown));
+    let template = effective(&settings, GitOptionKey::CommitTemplate);
+    assert_eq!(template.value.as_ref(), Some(&shown));
+
+    // The dialog sends the template back as it showed it, beside a new name.
+    let request = SaveGitSettings {
+        name: Some("Short".to_owned()),
+        options: Some(vec![option(GitOptionKey::CommitTemplate, Some(&shown))]),
+        ..input(&settings)
+    };
+    let saved = f.save(&request).await.unwrap();
+    assert_eq!(saved.name.as_deref(), Some("Short"));
+    assert_eq!(f.run(&["config", "user.name"]).await, "Short");
+    assert_eq!(f.run(&["config", "commit.template"]).await, long);
 }
 
 #[tokio::test]

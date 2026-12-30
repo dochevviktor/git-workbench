@@ -36,6 +36,15 @@ pub fn truncate_utf16(value: &str, max_units: usize) -> &str {
     value
 }
 
+/// `value` if it is within a contract bound of `max` characters, or else its start with `…` as the
+/// last character, so that whoever reads it sees that it goes on.
+pub fn shortened(value: String, max: usize) -> String {
+    if contract_len(&value) <= max {
+        return value;
+    }
+    value.chars().take(max.saturating_sub(1)).chain(['…']).collect()
+}
+
 /// The longest suffix of at most `max_units` UTF-16 code units, never splitting a character.
 pub fn tail_utf16(value: &str, max_units: usize) -> &str {
     let mut units = 0;

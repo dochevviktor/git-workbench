@@ -20,7 +20,7 @@ use crate::ipc::strict;
 use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_object_id, is_repository_id, is_snapshot, Validate, Validation,
 };
-use crate::text::contract_len;
+use crate::text::{contract_len, shortened};
 
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -237,11 +237,12 @@ pub async fn read_signing_settings(
     };
     let encoded = base64::engine::general_purpose::STANDARD.encode(&config.bytes);
     let snapshot = hex::encode(Sha256::digest(serde_json::to_string(&(&values, &encoded))?));
+    // The token above covers the whole values; what is shown of them is bounded.
     let settings = RepositorySigningSettings {
         repository_id: repository_id.to_owned(),
-        key,
-        local_key,
-        format,
+        key: key.map(|key| shortened(key, 4096)),
+        local_key: local_key.map(|key| shortened(key, 4096)),
+        format: shortened(format, 128),
         commits,
         tags,
         local_commits,

@@ -512,6 +512,22 @@ async fn reads_and_writes_local_signing_settings_under_gits_lock() {
 }
 
 #[tokio::test]
+async fn shows_the_start_of_a_very_long_key() {
+    let repository = TempRepo::with_commit().await;
+    let id = format!("repo-{}", "c".repeat(64));
+    let long = "k".repeat(5_000);
+    repository.git(&["config", "user.signingkey", &long]).await;
+    repository.git(&["config", "gpg.format", &long]).await;
+    let settings = read_signing_settings(&*repository.runner, &repository.path, &id)
+        .await
+        .unwrap();
+    sample("repositorySigningSettingsSchema", &settings);
+    assert_eq!(settings.key, Some(format!("{}…", "k".repeat(4_095))));
+    assert_eq!(settings.local_key, settings.key);
+    assert_eq!(settings.format, format!("{}…", "k".repeat(127)));
+}
+
+#[tokio::test]
 async fn refuses_a_configuration_that_is_not_a_small_regular_file() {
     let repository = TempRepo::with_commit().await;
     let id = format!("repo-{}", "d".repeat(64));
