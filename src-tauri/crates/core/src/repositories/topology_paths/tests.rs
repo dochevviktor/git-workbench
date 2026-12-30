@@ -104,6 +104,44 @@ async fn is_independent_of_the_order_and_repetition_of_the_listed_paths() {
     );
 }
 
+/// Git's output is read as text, in which such a name has lost its bytes.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn expires_when_a_file_changes_whose_name_is_not_utf_8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let directory = temporary_directory("git-workbench-topology-");
+    let root = directory.path();
+    let folder = root.join(OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("plain.txt"), "plain\n").unwrap();
+    std::fs::write(folder.join(OsStr::from_bytes(b"na\xefve.txt")), "reviewed\n").unwrap();
+    // Another name that reads the same.
+    std::fs::write(folder.join(OsStr::from_bytes(b"na\xeeve.txt")), "other\n").unwrap();
+
+    let listed = "caf\u{fffd}/na\u{fffd}ve.txt";
+    for paths in [
+        &["caf\u{fffd}/plain.txt", listed][..],
+        &["caf\u{fffd}"],
+        &["caf\u{fffd}/"],
+    ] {
+        for name in [&b"na\xefve.txt"[..], b"na\xeeve.txt", b"plain.txt"] {
+            let reviewed = fingerprint_of(root, paths).await;
+            assert_eq!(fingerprint_of(root, paths).await, reviewed);
+            let path = folder.join(OsStr::from_bytes(name));
+            let content = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, format!("{content}edited\n")).unwrap();
+            assert_ne!(fingerprint_of(root, paths).await, reviewed, "{paths:?} {name:?}");
+        }
+    }
+    // What is not there stays a missing entry of that name.
+    assert_eq!(
+        fingerprint_of(root, &["gone\u{fffd}"]).await,
+        hex::encode(Sha256::digest("gone\u{fffd}\0missing\0"))
+    );
+}
+
 #[tokio::test]
 async fn expires_when_a_file_changes_without_changing_the_path_count() {
     let directory = temporary_directory("git-workbench-topology-");

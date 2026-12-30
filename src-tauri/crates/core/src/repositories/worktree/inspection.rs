@@ -14,7 +14,7 @@ use super::{read_options, BLOCKED_PATH_LIMIT};
 use crate::dto::{RepositoryWorkingTree, WorkingTreeState};
 use crate::git::GitRun;
 use crate::repositories::history_operation::read_hidden_edits;
-use crate::repositories::topology_paths::topology_path_fingerprint;
+use crate::repositories::topology_paths::{topology_path_fingerprint, NamesOnDisk};
 use crate::repositories::working_tree::{is_revision_path, parse_working_tree_status};
 use crate::{git_args, Error, Result};
 
@@ -194,14 +194,17 @@ async fn split_directories(cwd: &Path, paths: &[String]) -> Result<(Vec<Director
     let (cwd, paths) = (cwd.to_owned(), paths.to_vec());
     tokio::task::spawn_blocking(move || {
         let (mut directories, mut files) = (Vec::new(), Vec::new());
+        let mut names = NamesOnDisk::default();
         for path in paths {
-            match std::fs::symlink_metadata(cwd.join(&path)) {
+            let target = cwd.join(&path);
+            let found = names.find(&cwd, &target)?;
+            match std::fs::symlink_metadata(found.first().unwrap_or(&target)) {
                 Ok(details) if details.is_dir() => directories.push((path, details.modified().ok())),
                 _ => files.push(path),
             }
         }
-        (directories, files)
+        Ok((directories, files))
     })
     .await
-    .map_err(|_| Error::internal("The worktree paths could not be inspected."))
+    .map_err(|_| Error::internal("The worktree paths could not be inspected."))?
 }

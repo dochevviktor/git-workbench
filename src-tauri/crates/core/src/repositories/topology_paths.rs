@@ -5,7 +5,8 @@
 //! that the scope does not hide a repository of its own.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
@@ -28,6 +29,7 @@ const TOO_LARGE: &str = "The worktree is too large to review safely for removal.
 /// times, or the fact that it is missing. Symbolic links are recorded, never followed, and `.git`
 /// entries inside a listed directory are left out, so Git's own bookkeeping does not invalidate a
 /// review. The same paths in any order, with or without duplicates, give the same fingerprint.
+/// A path that was not valid UTF-8 stands for every entry it may have been.
 ///
 /// Fails when a path leads outside `cwd`, when the scope holds more than 10,000 entries, and on
 /// any filesystem error other than a missing entry.
@@ -39,26 +41,36 @@ pub async fn topology_path_fingerprint<P: AsRef<str>>(cwd: &Path, paths: &[P]) -
         .map_err(|_| Error::internal("The worktree paths could not be inspected."))?
 }
 
-fn fingerprint(cwd: &Path, paths: Vec<String>) -> Result<String> {
+fn fingerprint(cwd: &Path, mut paths: Vec<String>) -> Result<String> {
     let mut hash = Sha256::new();
-    let mut queue = paths;
-    queue.sort_by(|left, right| compare_utf16(left, right));
-    queue.dedup();
-    let mut visited: HashSet<String> = HashSet::new();
+    paths.sort_by(|left, right| compare_utf16(left, right));
+    paths.dedup();
+    // Each entry with the path it is recorded under, which is text also when its name is not.
+    let mut queue: Vec<(String, PathBuf)> = Vec::with_capacity(paths.len());
+    let mut names = NamesOnDisk::default();
+    for path in paths {
+        let Some(target) = join_within(cwd, &path) else {
+            return Err(Error::internal("Invalid worktree path."));
+        };
+        let found = names.find(cwd, &target)?;
+        if found.is_empty() {
+            queue.push((path, target));
+        } else {
+            queue.extend(found.into_iter().map(|target| (path.clone(), target)));
+        }
+    }
+    let mut visited: HashSet<(String, PathBuf)> = HashSet::new();
     let mut index = 0;
     while index < queue.len() {
-        let path = queue[index].clone();
+        let (path, target) = queue[index].clone();
         index += 1;
-        if visited.contains(&path) {
+        if visited.contains(&(path.clone(), target.clone())) {
             continue;
         }
         if visited.len() >= FINGERPRINT_ENTRY_LIMIT {
             return Err(Error::internal(TOO_LARGE));
         }
-        visited.insert(path.clone());
-        let Some(target) = join_within(cwd, &path) else {
-            return Err(Error::internal("Invalid worktree path."));
-        };
+        visited.insert((path.clone(), target.clone()));
         let info = match std::fs::symlink_metadata(&target) {
             Ok(info) => info,
             Err(error) if is_missing(&error) => {
@@ -69,20 +81,28 @@ fn fingerprint(cwd: &Path, paths: Vec<String>) -> Result<String> {
         };
         hash.update(format!("{path}\0{}\0", identity(&info)));
         if info.is_dir() {
-            let mut entries = match read_names(&target) {
-                Ok(entries) => entries,
+            let mut names = match read_names(&target) {
+                Ok(names) => names,
                 Err(error) if is_missing(&error) => {
                     hash.update(format!("{path}\0missing\0"));
                     continue;
                 }
                 Err(error) => return Err(error.into()),
             };
-            if entries.len() + visited.len() > FINGERPRINT_ENTRY_LIMIT {
+            if names.len() + visited.len() > FINGERPRINT_ENTRY_LIMIT {
                 return Err(Error::internal(TOO_LARGE));
             }
-            entries.retain(|name| name != ".git");
-            entries.sort_by(|left, right| compare_utf16(left, right));
-            queue.extend(entries.iter().map(|name| join_relative(&path, name)));
+            names.retain(|name| name != ".git");
+            let mut entries: Vec<(String, OsString)> = names
+                .into_iter()
+                .map(|name| (name.to_string_lossy().into_owned(), name))
+                .collect();
+            entries.sort_by(|left, right| compare_utf16(&left.0, &right.0).then_with(|| left.1.cmp(&right.1)));
+            queue.extend(
+                entries
+                    .iter()
+                    .map(|(shown, name)| (join_relative(&path, shown), target.join(name))),
+            );
         }
     }
     Ok(hex::encode(hash.finalize()))
@@ -94,14 +114,68 @@ fn compare_utf16(left: &str, right: &str) -> Ordering {
     left.encode_utf16().cmp(right.encode_utf16())
 }
 
-/// The names in a directory. A name that is not valid Unicode is kept in its lossy form: such an
-/// entry is then recorded as missing instead of failing the whole review.
-fn read_names(directory: &Path) -> std::io::Result<Vec<String>> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(directory)? {
-        names.push(entry?.file_name().to_string_lossy().into_owned());
+fn read_names(directory: &Path) -> std::io::Result<Vec<OsString>> {
+    std::fs::read_dir(directory)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+/// Finds the files behind paths that came from Git as text.
+///
+/// A name that is not valid UTF-8 has lost its bytes in the text: U+FFFD stands in their place, and
+/// nothing has that name. The entries whose names read the same are the ones it may have been. A
+/// directory is listed once, however many such paths lead through it.
+#[derive(Default)]
+pub(super) struct NamesOnDisk {
+    listed: HashMap<PathBuf, HashMap<String, Vec<OsString>>>,
+}
+
+impl NamesOnDisk {
+    /// The entries that `target`, a path below `cwd`, may have been. Empty when there is none, and
+    /// for a path that lost nothing.
+    pub(super) fn find(&mut self, cwd: &Path, target: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let Ok(relative) = target.strip_prefix(cwd) else {
+            return Ok(Vec::new());
+        };
+        if !relative.to_string_lossy().contains(char::REPLACEMENT_CHARACTER) {
+            return Ok(Vec::new());
+        }
+        let mut found = vec![cwd.to_owned()];
+        for component in relative.components() {
+            let name = component.as_os_str().to_string_lossy();
+            if !name.contains(char::REPLACEMENT_CHARACTER) {
+                found.iter_mut().for_each(|path| path.push(component));
+                continue;
+            }
+            let mut next = Vec::new();
+            for directory in found {
+                let names = self.list(&directory)?.get(name.as_ref());
+                next.extend(names.into_iter().flatten().map(|name| directory.join(name)));
+            }
+            found = next;
+        }
+        Ok(found)
     }
-    Ok(names)
+
+    fn list(&mut self, directory: &Path) -> std::io::Result<&HashMap<String, Vec<OsString>>> {
+        if !self.listed.contains_key(directory) {
+            let mut names: HashMap<String, Vec<OsString>> = HashMap::new();
+            let entries = match read_names(directory) {
+                Ok(entries) => entries,
+                Err(error) if is_missing(&error) => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            for name in entries {
+                let shown = name.to_string_lossy();
+                if shown.contains(char::REPLACEMENT_CHARACTER) {
+                    names.entry(shown.into_owned()).or_default().push(name);
+                }
+            }
+            names.values_mut().for_each(|names| names.sort());
+            self.listed.insert(directory.to_owned(), names);
+        }
+        Ok(&self.listed[directory])
+    }
 }
 
 /// The components of a path after resolving `.`, `..` and repeated separators in the text alone.
