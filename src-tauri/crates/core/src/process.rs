@@ -300,9 +300,9 @@ pub fn selected_environment_from(
 
 /// Sends `termination` to the process tree rooted at `pid` and waits until the request is delivered.
 ///
-/// On POSIX the child must lead its own process group (see [`isolate`]). The call succeeds when the
-/// group is already gone.
-pub async fn terminate_process_tree(pid: u32, termination: Termination) {
+/// On POSIX the child must lead its own process group (see [`isolate`]) and must not have been
+/// waited for: from then on its number, and that of its group, may belong to somebody else.
+async fn terminate_process_tree(pid: u32, termination: Termination) {
     #[cfg(unix)]
     signal_group(pid, termination);
     #[cfg(windows)]
@@ -332,15 +332,69 @@ fn terminate_process_tree_detached(pid: u32) {
     }
 }
 
+/// Whether `pid` is a child of this process that has not been waited for, running or exited. Its
+/// number and the group it leads cannot be given to another process as long as it is.
+#[cfg(unix)]
+fn is_held(pid: u32) -> bool {
+    !matches!(exit_state(pid), ExitState::NotOurs)
+}
+
+#[cfg(unix)]
+enum ExitState {
+    Running,
+    /// It has exited and waits to be collected.
+    Exited,
+    /// It is not, or no longer, a child of this process.
+    NotOurs,
+}
+
+/// Looks at a child without collecting it.
+#[cfg(unix)]
+fn exit_state(pid: u32) -> ExitState {
+    use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
+    let Some(process) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return ExitState::NotOurs;
+    };
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    loop {
+        return match waitid(WaitId::Pid(process), options) {
+            Ok(None) => ExitState::Running,
+            Ok(Some(_)) => ExitState::Exited,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => ExitState::NotOurs,
+        };
+    }
+}
+
+/// Waits until a child has exited, but does not collect it: what is left of its group can still be
+/// signalled then, because [`tokio::process::Child::wait`] is what gives its number away.
+#[cfg(unix)]
+async fn exited(pid: u32) {
+    use tokio::signal::unix::{signal, SignalKind};
+    // Listening begins before the first look, so an exit in between is not missed.
+    let mut changes = signal(SignalKind::child()).ok();
+    while matches!(exit_state(pid), ExitState::Running) {
+        let told = match &mut changes {
+            Some(changes) => changes.recv().await.is_some(),
+            None => false,
+        };
+        if !told {
+            changes = None;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+}
+
 #[cfg(unix)]
 fn signal_group(pid: u32, termination: Termination) {
+    debug_assert!(is_held(pid), "a process that was waited for must not be signalled");
     let signal = match termination {
         Termination::Graceful => rustix::process::Signal::TERM,
         Termination::Forced => rustix::process::Signal::KILL,
     };
     if let Some(group) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) {
         if rustix::process::kill_process_group(group, signal).is_err() {
-            // Not a group leader (or already gone): fall back to the process itself.
+            // Not a group leader: fall back to the process itself.
             let _ = rustix::process::kill_process(group, signal);
         }
     }
@@ -629,15 +683,6 @@ async fn finish_reading<F: std::future::Future>(reading: &mut std::pin::Pin<Box<
     }
 }
 
-/// Kills what is left of the process group that `pid` led. Unlike [`signal_group`] it never falls
-/// back to the process: that one has exited, and its number may belong to another by now.
-#[cfg(unix)]
-fn end_group(pid: u32) {
-    if let Some(group) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-}
-
 /// Runs a program to completion, or stops its whole process tree on timeout, cancellation or
 /// excessive output and reports why.
 ///
@@ -730,6 +775,13 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
             let streams = reading.as_mut().await;
             read_to_end = true;
             let (input_refused, stdout, stderr) = streams?;
+            // A program can cross the limit and exit before anything else is looked at. It counts
+            // as stopped all the same, and what it left behind goes with it.
+            #[cfg(unix)]
+            if let Some(pid) = pid.filter(|_| request.end_group_after_exit || crossed_by().is_some()) {
+                exited(pid).await;
+                signal_group(pid, Termination::Forced);
+            }
             let status = child.wait().await.map_err(|_| Stopped::Spawn)?;
             Ok::<_, Stopped>((input_refused, stdout, stderr, status))
         };
@@ -745,14 +797,7 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
     match finished {
         Ok((input_refused, stdout, stderr, status)) => {
             guard.pid = None;
-            // A program can cross the limit and exit before anything else is looked at. It counts
-            // as stopped all the same, and what it left behind goes with it.
-            let crossed = crossed_by();
-            #[cfg(unix)]
-            if let Some(pid) = pid.filter(|_| request.end_group_after_exit || crossed.is_some()) {
-                end_group(pid);
-            }
-            if let Some(stream) = crossed {
+            if let Some(stream) = crossed_by() {
                 return Err(Stopped::OutputLimit(stream));
             }
             #[cfg(unix)]
@@ -769,42 +814,32 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
             })
         }
         Err(reason) => {
-            match pid {
-                Some(pid) if request.read_while_stopping => {
-                    terminate_process_tree(pid, Termination::Graceful).await;
-                    let ended = async {
-                        finish_reading(&mut reading, &mut read_to_end).await;
-                        let _ = child.wait().await;
-                    };
-                    if tokio::time::timeout(request.grace, ended).await.is_err() {
-                        terminate_process_tree(pid, Termination::Forced).await;
-                        let _ = child.wait().await;
+            let mut reading = Some(reading).filter(|_| request.read_while_stopping);
+            if let Some(pid) = pid {
+                terminate_process_tree(pid, Termination::Graceful).await;
+                let ended = async {
+                    if let Some(reading) = &mut reading {
+                        finish_reading(reading, &mut read_to_end).await;
                     }
-                    // A descendant that closed its output and ignores SIGTERM is still there.
+                    // Not collected yet: the group is signalled once more below.
                     #[cfg(unix)]
-                    terminate_process_tree(pid, Termination::Forced).await;
-                    // Everything that wrote is gone now; what it wrote before may still be waiting.
-                    let _ =
-                        tokio::time::timeout(DRAIN_AFTER_STOP, finish_reading(&mut reading, &mut read_to_end)).await;
-                }
-                Some(pid) => {
-                    drop(reading);
-                    terminate_process_tree(pid, Termination::Graceful).await;
-                    if tokio::time::timeout(request.grace, child.wait()).await.is_err() {
-                        // A signal having been sent does not mean the process group exited.
-                        terminate_process_tree(pid, Termination::Forced).await;
-                        let _ = child.wait().await;
-                    }
-                    // The parent can close its pipes and exit before a descendant that ignores SIGTERM.
-                    #[cfg(unix)]
-                    terminate_process_tree(pid, Termination::Forced).await;
-                }
-                None => {
-                    drop(reading);
+                    exited(pid).await;
+                    #[cfg(not(unix))]
                     let _ = child.wait().await;
+                };
+                let in_time = tokio::time::timeout(request.grace, ended).await.is_ok();
+                // The program can close its streams and exit before a descendant that ignores
+                // SIGTERM, and a signal having been sent does not mean that the group exited.
+                if cfg!(unix) || !in_time {
+                    terminate_process_tree(pid, Termination::Forced).await;
                 }
             }
+            let _ = child.wait().await;
             guard.pid = None;
+            if let Some(reading) = &mut reading {
+                // Everything that wrote is gone now; what it wrote before may still be waiting.
+                let _ = tokio::time::timeout(DRAIN_AFTER_STOP, finish_reading(reading, &mut read_to_end)).await;
+            }
             Err(reason)
         }
     }
@@ -861,6 +896,22 @@ mod tests {
         assert!(names.contains(&"PATH") && names.contains(&"HOME"));
         assert!(!names.contains(&"SECRET") && !names.contains(&"MISSING"));
         assert_eq!(names.iter().filter(|name| **name == "PATH").count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_program_that_exited_keeps_its_number_until_it_is_collected() {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "exit 3"]);
+        isolate(&mut command);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), exited(pid))
+            .await
+            .expect("the exit is noticed");
+        assert!(is_held(pid), "looking must not collect the program");
+        assert_eq!(child.wait().await.unwrap().code(), Some(3));
+        assert!(!is_held(pid));
     }
 
     #[cfg(unix)]
