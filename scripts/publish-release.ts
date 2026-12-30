@@ -127,12 +127,18 @@ export async function publishRelease(options: {
       : []),
     '- Arch: extract the git-workbench-bin source archive and run makepkg -si. The PKGBUILD and .SRCINFO are also attached.',
     '',
-    ...(has('.exe') || has('.dmg')
+    'The .deb, .rpm and Arch packages install the Git, WebKitGTK and sandbox they need.',
+    ...(has('.exe')
       ? [
-          'Git 2.43 or newer is required. The .deb, .rpm and Arch packages depend on it; elsewhere install it separately.',
-          'Windows builds are unsigned. macOS uses an ad-hoc signature, without Developer ID signing or notarization; OS trust warnings are expected.',
+          'On Windows an installed Git is used; without one, the Git that comes with the application. The installer is unsigned, so SmartScreen warns about it.',
         ]
-      : ['This release is for Linux only. The packages install the Git, WebKitGTK and sandbox they need.']),
+      : []),
+    ...(has('.dmg')
+      ? [
+          'On macOS, install Git 2.43 or newer, for example with Homebrew; the one of Xcode may be older. The application is signed ad hoc, without notarization: allow it under Privacy & Security after the first start was refused.',
+        ]
+      : []),
+    ...(has('.exe') || has('.dmg') ? [] : ['This release is for Linux only.']),
     'The AUR recipe is attached here; yay -S git-workbench-bin requires a separate AUR submission.',
     'Verify downloads with SHA256SUMS. Updates are manual; keep the previous installer for rollback.',
   ].join('\n');

@@ -195,8 +195,12 @@ Ordered by what blocks a release first.
       Ubuntu's `rpm2cpio` reports a failure after unpacking a Tauri rpm completely, so the check looks at the
       digests now. The rpm also installs, verifies and is removed cleanly in a Fedora 44 container.
 - [x] Repeat the measurements above with a present build.
-- [ ] Set the public maintainer contact for the deb and the rpm (repository variable
-      `GIT_WORKBENCH_MAINTAINER`).
+- [x] The maintainer contact of the deb and the rpm stays blank for now (decided 2026-12-30). The repository
+      variable `GIT_WORKBENCH_MAINTAINER` sets one.
+- [x] The Arch recipe takes everything from the deb. It was built, installed with its dependencies and
+      started in an Arch container: all 20 start-up checks pass.
+- [x] The version is 2.0.0: 1.0.0 is published, as the Electron application, and CI publishes only a
+      version that is newer.
 - [x] The notices contain the license texts of the Rust crates, not only their names.
 - [x] CI builds the packages on `ubuntu-24.04`, the oldest Ubuntu whose Git the application supports,
       because a package needs the glibc it was built with. One built on Fedora 44 is for that system.
