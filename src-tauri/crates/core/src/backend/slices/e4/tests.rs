@@ -1354,6 +1354,45 @@ async fn a_pull_ends_as_git_pull_does() {
     assert!(!local.path.join("dropped.txt").exists());
 }
 
+/// With `rebase.updateRefs`, Git moves the branches below the pulled one last. When it cannot, it
+/// leaves a rebase that has nothing left to do and cannot be continued.
+#[tokio::test]
+async fn a_pull_with_rebase_ends_although_a_dependent_branch_is_locked() {
+    let site = Site::published().await;
+    let peer = site.fixture.peer("peer").await;
+    let local = &site.fixture.local;
+    site.git(&["config", "rebase.updateRefs", "true"]).await;
+    local.commit_file("one.txt", "one\n", "one").await;
+    site.git(&["branch", "dependent"]).await;
+    local.commit_file("two.txt", "two\n", "two").await;
+    site.fixture
+        .peer_commit(&peer, "theirs.txt", "theirs\n", "theirs")
+        .await;
+    std::fs::write(local.git_dir().join("refs/heads/dependent.lock"), "").unwrap();
+
+    let pulled = site
+        .network(json!({ "kind": "pull", "rebase": true, "prune": false }))
+        .await;
+    assert_eq!(pulled.status, OperationStatus::Succeeded, "{pulled:?}");
+    let target = site.git(&["rev-parse", "HEAD~1"]).await;
+    assert_eq!(
+        pulled.message,
+        format!(
+            "Pulled changes with rebase. Git could not move 'dependent' (to {}) along. It still has its former \
+             commits. Reset it once no other Git process uses the repository.",
+            &target[..7]
+        )
+    );
+    assert_eq!(
+        site.git(&["log", "-3", "--format=%s"])
+            .await
+            .lines()
+            .collect::<Vec<_>>(),
+        ["two", "one", "theirs"]
+    );
+    assert!(!local.git_dir().join("rebase-merge").exists());
+}
+
 /// With `submodule.recurse`, `git pull` checks out the commits that the new files record.
 #[tokio::test]
 async fn a_pull_updates_submodules_when_the_repository_asks_for_it() {

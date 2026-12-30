@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
+use super::interactive_rebase::finish_without_dependent_branches;
 use super::raw_changes::optional_revision;
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
 use crate::error::{ErrorCode, GitCommandError};
@@ -707,12 +708,28 @@ pub async fn run_pull(
         }
     }
     let put_back = kept.put_back(runner).await;
-    let outcome = match result {
-        Ok(result) => Ok(OperationOutcome::succeeded(
+    // The branch is rebased, but one that depends on it could not be moved along.
+    let left_behind = match &result {
+        Err(error) if replays && error.is_git_command() => {
+            finish_without_dependent_branches(runner, cwd, git_dir).await
+        }
+        _ => None,
+    };
+    let outcome = match (result, left_behind) {
+        (Ok(result), _) => Ok(OperationOutcome::succeeded(
             success_message(plan, &result),
             display_output(&result.stdout, &result.stderr),
         )),
-        Err(error) => failed_step(error, refused_integration),
+        (Err(error), Some(note)) => {
+            let output = error
+                .git_command()
+                .map(|command| display_output(&command.stdout, &command.stderr));
+            Ok(OperationOutcome::succeeded(
+                format!("Pulled changes with rebase. {note}"),
+                output.unwrap_or_default(),
+            ))
+        }
+        (Err(error), None) => failed_step(error, refused_integration),
     };
     let mut outcome = match outcome {
         Ok(outcome) => outcome,
