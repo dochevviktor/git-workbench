@@ -9,6 +9,7 @@ const commands: Record<string, string[]> = {
   check: ['run', 'check'],
   'rust-lint': ['run', 'lint:rust'],
   'rust-test': ['run', 'test:rust'],
+  contract: ['run', 'test:contract'],
   // CI checks types in `check`. A local package run keeps that prerequisite; the workflow requires
   // every job for a release.
   package: ['run', 'package:bundle'],

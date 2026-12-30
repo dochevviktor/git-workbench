@@ -171,10 +171,19 @@ jobs:
         id: rust-lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run ci:step -- rust-lint
+      # The tests record what the backend answers, for the next step.
       - name: Test Rust
         id: rust-test
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        env:
+          GW_CONTRACT_SAMPLES: ${{ runner.temp }}/contract-samples
         run: npm run ci:step -- rust-test
+      - name: Check the backend's answers against the contract of the window
+        id: contract
+        if: ${{ !cancelled() && steps.rust-test.outcome == 'success' }}
+        env:
+          GW_CONTRACT_SAMPLES: ${{ runner.temp }}/contract-samples
+        run: npm run ci:step -- contract
       - name: Summarize results
         if: always()
         env:

@@ -18,7 +18,7 @@ of the migration.
   single `ipc` command; the capability file grants no plugin command. Extend `src/common/ipc/`
   (the zod contract), the Rust request and result types with their validation, and the handler in
   the owning backend slice together, then run the contract check
-  (`npx vitest run --config vitest.contract.config.ts` after the Rust tests recorded samples).
+  (`npm run test:contract` after the Rust tests recorded samples in `GW_CONTRACT_SAMPLES`).
 - Validate IPC inputs and results at runtime on both sides. Keep channel names stable. Preserve the
   window and document checks (`src-tauri/src/security.rs`), the content security policy, the
   web-process sandbox, and exact subscription cleanup. Text limits count Unicode code points, as
