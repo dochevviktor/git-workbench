@@ -1082,34 +1082,96 @@ async fn run_reset(
     } else {
         None
     };
-    match runner.run(&args, operation_options(context, handle)).await {
-        Ok(result) => {
-            let unchanged = staged.is_some()
-                && staged == staged_paths(runner, &context.cwd).await.ok()
-                && read_head(runner, &context.cwd)
-                    .await
-                    .is_ok_and(|head| head == target.id);
-            let branch = context.head.name.as_deref().unwrap_or("HEAD");
-            let message = if unchanged {
-                with_note(
-                    &format!("'{branch}' is already at '{}'", target.label()),
-                    ". Nothing was changed.",
-                )
-            } else {
-                let message = format!("Reset '{branch}' ({mode}) to '{}'.", target.label());
-                if discards {
-                    with_note(&message, " A Recovery copy preserves the discarded tracked changes.")
-                } else {
-                    message
-                }
-            };
-            Ok(OperationOutcome::succeeded(
-                message,
-                display_output(&result.stdout, &result.stderr),
-            ))
+    let mut result = runner.run(&args, operation_options(context, handle)).await;
+    let mut interrupted = None;
+    if let Err(error) = &result {
+        let reason = if error.is_cancelled() {
+            Some(("The reset was cancelled", FailureReason::Cancelled))
+        } else {
+            error
+                .is_timeout()
+                .then_some(("Git took too long to reset", FailureReason::Timeout))
+        };
+        if let Some((what, reason)) = reason {
+            if reset_changed_nothing(runner, context, reviewed).await {
+                return Ok(OperationOutcome::failed(format!("{what}. Nothing was changed."), "").reason(reason));
+            }
+            // Git replaces the files first, then the index, and moves the branch last. What was
+            // replaced cannot be brought back for certain, but the reset can be done to its end.
+            let options = RunOptions::new(&context.cwd)
+                .timeout_ms(HISTORY_OPERATION_TIMEOUT_MS)
+                .max_output_bytes(HISTORY_OPERATION_OUTPUT_LIMIT);
+            result = runner.run(&args, options).await;
+            if result.is_err() {
+                return Ok(half_done(what, reason, discards));
+            }
+            interrupted = Some(what);
         }
-        Err(error) => reset_failure(error),
     }
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => return reset_failure(error),
+    };
+    let unchanged = staged.is_some()
+        && staged == staged_paths(runner, &context.cwd).await.ok()
+        && read_head(runner, &context.cwd)
+            .await
+            .is_ok_and(|head| head == target.id);
+    let branch = context.head.name.as_deref().unwrap_or("HEAD");
+    let message = if unchanged {
+        with_note(
+            &format!("'{branch}' is already at '{}'", target.label()),
+            ". Nothing was changed.",
+        )
+    } else {
+        let mut notes = String::new();
+        if let Some(what) = interrupted {
+            notes.push_str(&format!(
+                " {what} after Git had begun to change the repository, so it was completed."
+            ));
+        }
+        if discards {
+            notes.push_str(" A Recovery copy preserves the discarded tracked changes.");
+        }
+        with_note(&format!("Reset '{branch}' ({mode}) to '{}'.", target.label()), &notes)
+    };
+    Ok(OperationOutcome::succeeded(
+        message,
+        display_output(&result.stdout, &result.stderr),
+    ))
+}
+
+/// The outcome of an interrupted reset that could not be done to its end either.
+fn half_done(what: &str, reason: FailureReason, discards: bool) -> OperationOutcome {
+    let copy = if discards {
+        " A Recovery copy preserves the changes that were there before."
+    } else {
+        ""
+    };
+    OperationOutcome::failed(
+        format!(
+            "{what} after Git had begun to change the repository, and it could not be completed. Reset again.{copy}"
+        ),
+        "",
+    )
+    .reason(reason)
+}
+
+/// Whether the repository is as it was reviewed, although Git had begun to reset it.
+async fn reset_changed_nothing(
+    runner: &dyn GitRun,
+    context: &HistoryOperationContext,
+    reviewed: &ReviewedState,
+) -> bool {
+    let (head, changes, written) = tokio::join!(
+        read_head(runner, &context.cwd),
+        preview_local_changes(runner, recovery_context(context)),
+        // No such file was there before. One can be ignored, and is not among the changes then.
+        hard_reset_obstacles(runner, &context.cwd, &reviewed.target.id),
+    );
+    head.ok() == context.head.commit
+        && changes.is_ok_and(|changes| changes.snapshot == reviewed.changes.snapshot)
+        && written.is_ok_and(|files| files.is_empty())
 }
 
 /// The NUL-separated paths whose index entry differs from `HEAD`, intent-to-add entries included.
@@ -1462,20 +1524,6 @@ async fn pick_failure(
 }
 
 fn reset_failure(error: Error) -> Result<OperationOutcome> {
-    if error.is_cancelled() {
-        return Ok(OperationOutcome::failed(
-            "The reset was cancelled. Refresh the repository to see what Git changed.",
-            "",
-        )
-        .reason(FailureReason::Cancelled));
-    }
-    if error.is_timeout() {
-        return Ok(OperationOutcome::failed(
-            "Git stopped responding during reset. Refresh the repository to see what it changed.",
-            "",
-        )
-        .reason(FailureReason::Timeout));
-    }
     let Some(failure) = error.git_command() else {
         return Err(error);
     };

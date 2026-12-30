@@ -1864,7 +1864,7 @@ async fn a_failure_of_git_itself_is_classified_and_other_errors_are_returned() {
             &outcome,
             FailureReason::Timeout,
             &if failing == "reset" {
-                "Git stopped responding during reset. Refresh the repository to see what it changed.".to_owned()
+                "Git took too long to reset. Nothing was changed.".to_owned()
             } else {
                 format!("Git stopped responding during {failing}. Refresh the repository to see what it changed.")
             },
@@ -2223,36 +2223,38 @@ async fn cancelling_after_the_commit_was_made_says_so_and_leaves_no_operation() 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cancelling_a_hard_reset_midway_keeps_the_recovery_copy() {
+async fn a_hard_reset_cancelled_midway_is_completed_and_keeps_the_recovery_copy() {
     let mut f = fixture(false).await;
     f.bench.repository.write("value.txt", "mine\n");
     hook(
         &f.bench.repository,
         "post-index-change",
-        "if [ -e .git/hold ]; then touch .git/held; sleep 60; fi",
+        "if [ -e .git/hold ]; then mv .git/hold .git/held; sleep 60; fi",
     );
     let preview = f.bench.preview(&reset(&f.base, Mode::Hard)).await;
     let hold = f.bench.repository.git_dir().join("hold");
-    f.bench.observe(Box::new({
-        let hold = hold.clone();
-        move |command| {
-            if command.starts_with("reset") {
-                std::fs::write(&hold, "").unwrap();
-            }
-            None
+    // Only the first reset is held.
+    f.bench.observe(Box::new(move |command| {
+        if command.starts_with("reset") && !hold.with_file_name("held").exists() {
+            std::fs::write(&hold, "").unwrap();
         }
+        None
     }));
     let (result, record) = cancel_midway(&f.bench, &action(&preview, CONFIRM)).await;
-    std::fs::remove_file(hold).unwrap();
-    assert_failed(
-        &result.unwrap(),
-        FailureReason::Cancelled,
-        "The reset was cancelled. Refresh the repository to see what Git changed.",
-    );
-    assert_eq!(record.status, OperationStatus::Cancelled);
     // Git had already replaced the files, but not moved the branch.
+    let outcome = result.unwrap();
+    assert!(outcome.succeeded);
+    assert_eq!(
+        outcome.message,
+        "Reset 'main' (hard) to 'Base'. The reset was cancelled after Git had begun to change the repository, so it \
+         was completed. A Recovery copy preserves the discarded tracked changes."
+    );
+    assert_eq!(record.status, OperationStatus::Succeeded);
     let state = f.bench.state().await;
-    assert_eq!((state.head.as_str(), state.copies), (f.before.as_str(), 1));
+    assert_eq!(
+        (state.head.as_str(), state.status.as_str(), state.copies),
+        (f.base.as_str(), "", 1)
+    );
     assert_eq!(f.bench.repository.read("value.txt"), "base\n");
     let commit = f.bench.recovery().await.copies[0].commit_id.clone().unwrap();
     assert_eq!(
@@ -2703,6 +2705,40 @@ async fn an_ignored_file_in_the_way_stops_a_pick_and_a_revert_before_they_start(
             );
             assert_eq!(bench.state().await, before);
             assert_eq!(bench.repository.read("built"), "mine\n");
+        }
+    }
+}
+
+/// Nothing is said to be changed when the reset did not get that far, and it is not repeated.
+#[tokio::test]
+async fn a_reset_that_was_stopped_before_it_changed_anything_says_so() {
+    let errors: [(fn() -> GitError, FailureReason, &str); 2] = [
+        (
+            || GitError::Cancelled,
+            FailureReason::Cancelled,
+            "The reset was cancelled. Nothing was changed.",
+        ),
+        (
+            || GitError::Timeout,
+            FailureReason::Timeout,
+            "Git took too long to reset. Nothing was changed.",
+        ),
+    ];
+    for mode in [Mode::Soft, Mode::Mixed, Mode::Hard] {
+        for (error, reason, message) in &errors {
+            let mut f = fixture(false).await;
+            f.bench.repository.write("value.txt", "mine\n");
+            let preview = f.bench.preview(&reset(&f.base, mode)).await;
+            let error = *error;
+            let observed = f.bench.observe(Box::new(move |command| {
+                command.starts_with("reset").then(|| error().into())
+            }));
+            let outcome = f.bench.outcome(&action(&preview, CONFIRM)).await;
+            assert_failed(&outcome, *reason, message);
+            let resets = observed.mutations().iter().filter(|args| args[0] == "reset").count();
+            assert_eq!(resets, 1);
+            assert_eq!(f.bench.repository.read("value.txt"), "mine\n");
+            assert_eq!(f.bench.repository.head().await, f.before);
         }
     }
 }
