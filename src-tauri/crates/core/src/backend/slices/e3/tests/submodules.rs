@@ -317,7 +317,7 @@ async fn reads_a_conflicted_gitlink_and_its_resolution_without_changing_the_dirt
     );
 }
 
-/// Runs the update of a submodule and then ends it as a stopped command.
+/// Runs the addition or update of a submodule and then ends it as a stopped command.
 struct Stopping {
     inner: Arc<dyn GitRun>,
     next: Mutex<Option<GitError>>,
@@ -331,7 +331,7 @@ impl GitRun for Stopping {
 
     async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
         let result = self.inner.run(args, options).await;
-        if args.iter().any(|arg| arg == "submodule") && args.iter().any(|arg| arg == "update") {
+        if args.iter().any(|arg| arg == "submodule") && args.iter().any(|arg| arg == "add" || arg == "update") {
             if let Some(error) = self.next.lock().unwrap().take() {
                 return Err(error.into());
             }
@@ -396,5 +396,21 @@ async fn a_stopped_submodule_action_says_that_part_of_it_may_remain() {
             ended.message,
             format!("Updating the submodule {how}. Part of the work may remain. Update it again to finish it.")
         );
+
+        // There is nothing to clone, so nothing is at the path.
+        *runner.next.lock().unwrap() = Some(match reason {
+            FailureReason::Cancelled => GitError::Cancelled,
+            _ => GitError::Timeout,
+        });
+        let absent = f.repository.sibling("absent").to_string_lossy().into_owned();
+        let action = json!({ "kind": "add", "path": "other", "url": absent, "recursive": false });
+        let ended = f
+            .operation(
+                REPOSITORY_START_SUBMODULE_OPERATION,
+                json!({ "id": f.id, "action": action, "snapshot": submodules(&f).await["snapshot"] }),
+            )
+            .await;
+        assert_eq!(ended.failure_reason, Some(reason));
+        assert_eq!(ended.message, format!("Adding the submodule {how}. Nothing was added."));
     }
 }

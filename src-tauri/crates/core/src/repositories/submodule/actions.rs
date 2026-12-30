@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::overwritten::refuse_overwriting;
 use super::read::{read_child_head, read_sources};
+use super::unregistered::{exists, NewClone};
 use super::{
     is_safe_submodule_path, read_options, read_submodule_context, resolve, safe_directory_path,
     ApplySubmoduleActionInput, RepositorySubmodule, RepositorySubmoduleAction, RepositorySubmoduleActionKind,
@@ -20,6 +21,7 @@ use crate::repositories::remote::remote_url_problem;
 use crate::repositories::topology_paths::{
     find_unrelated_repository, RepositorySearch, SearchObstacle, REPOSITORY_SEARCH_TIMEOUT,
 };
+use crate::repositories::unfinished_clone::Leftover;
 use crate::text::truncate_utf16;
 
 const MUTATION_TIMEOUT_MS: u64 = 10 * 60_000;
@@ -84,6 +86,8 @@ impl Execution {
 /// The error is [`StaleSubmoduleSnapshotError`] when the layout changed, the cancellation or
 /// timeout of a command (Git's partial state stays, and an update resumes it), or the failure of
 /// the first read or of a filesystem check.
+///
+/// A clone that did not get as far as being registered is no such state. It is removed again.
 pub async fn apply_submodule_action(
     runner: &dyn GitRun,
     input: &ApplySubmoduleActionInput,
@@ -122,6 +126,14 @@ pub async fn apply_to_submodule_context(
     let target = resolve(root, &path);
     let existed = exists(&target).await;
     let had_repository = exists(&target.join(".git")).await;
+    let new_clone = match action {
+        RepositorySubmoduleAction::Add { path, .. } => NewClone::at(runner, root, path).await,
+        _ => None,
+    };
+    // When the list is not whole, nobody knows whether the submodule is missing from it.
+    let unregistered = |context: &RepositorySubmoduleContext| {
+        !context.truncated && !context.submodules.iter().any(|item| item.path == path)
+    };
 
     let mut examined = Ok(None);
     if let (
@@ -143,6 +155,12 @@ pub async fn apply_to_submodule_context(
         .as_ref()
         .filter(|error| error.is_cancelled() || error.is_timeout())
     {
+        if let Some(clone) = &new_clone {
+            let context = read_submodule_context(runner, &input.repository).await;
+            if context.is_ok_and(|context| unregistered(&context)) {
+                clone.remove(runner, root).await;
+            }
+        }
         return Err(match error.is_cancelled() {
             true => GitError::Cancelled.into(),
             false => GitError::Timeout.into(),
@@ -177,6 +195,10 @@ pub async fn apply_to_submodule_context(
         return Ok(blocked(action.kind(), refusal, before, output));
     };
 
+    let left = match &new_clone {
+        Some(clone) if unregistered(&context) => clone.remove(runner, root).await,
+        _ => Leftover::Nothing,
+    };
     let refused = if error.is_git_command() {
         refused_local_source(runner, root, action, &path, &context).await
     } else {
@@ -221,7 +243,9 @@ pub async fn apply_to_submodule_context(
                 };
                 return Ok(applied(message, context));
             }
-            if !had_repository && exists(&target.join(".git")).await {
+            if left == Leftover::Removed {
+                note = " What was cloned to that path was removed again.";
+            } else if !had_repository && exists(&target.join(".git")).await {
                 note = " The repository was cloned to that path, but it is not registered as a submodule.";
             }
         }
@@ -368,11 +392,6 @@ async fn allows_local_sources(runner: &dyn GitRun, cwd: &Path, own_configuration
         *setting = Some(value.eq_ignore_ascii_case("always"));
     }
     specific.or(general).unwrap_or(false)
-}
-
-/// Follows no link: something at the path itself, whatever it is.
-async fn exists(path: &Path) -> bool {
-    tokio::fs::symlink_metadata(path).await.is_ok()
 }
 
 /// The submodule at `path` stands on the commit its index records; with `recursive`, so does every

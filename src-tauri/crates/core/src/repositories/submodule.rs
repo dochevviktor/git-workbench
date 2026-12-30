@@ -15,6 +15,7 @@ mod actions;
 mod comparison;
 mod overwritten;
 mod read;
+mod unregistered;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

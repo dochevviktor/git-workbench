@@ -78,23 +78,88 @@ async fn a_submodule_added_without_its_nested_ones_is_reported_as_added() {
 }
 
 #[tokio::test]
-async fn an_add_that_failed_after_the_clone_says_that_the_clone_is_there() {
+async fn an_add_that_failed_after_the_clone_removes_the_clone() {
     let f = Fixture::bare_parent().await;
-    let index = f.index().await;
-    let action = RepositorySubmoduleAction::Add {
-        path: "tree".to_owned(),
+    std::fs::create_dir(f.parent.join("libraries")).unwrap();
+    let before = tree(&f.parent);
+    let folders = ["libraries/deep", ".git/modules/libraries"];
+    let on_branch = |branch: Option<&str>| RepositorySubmoduleAction::Add {
+        path: "libraries/deep/tree".to_owned(),
         url: text(&f.source).to_owned(),
-        branch: Some("absent".to_owned()),
+        branch: branch.map(str::to_owned),
         recursive: false,
     };
-    let result = f.apply(action).await;
+    let result = f.apply(on_branch(Some("absent"))).await;
     assert_eq!(result.reason(), Some(Reason::Other));
-    assert!(result.message().starts_with(
-        "The submodule action failed. The repository was cloned to that path, but it is not registered as a submodule. "
-    ));
-    assert!(f.parent.join("tree/.git").exists());
-    assert!(!f.parent.join(".gitmodules").exists());
-    assert_eq!(f.index().await, index);
+    assert!(
+        result
+            .message()
+            .starts_with("The submodule action failed. What was cloned to that path was removed again. "),
+        "{}",
+        result.message()
+    );
+    assert!(tree(&f.parent) == before);
+    assert!(folders.iter().all(|folder| !f.parent.join(folder).exists()));
+    // The folder of the user stays, although it is empty.
+    assert!(f.parent.join("libraries").exists());
+
+    // Git would refuse the path if anything of the first attempt were left.
+    let again = f.apply(on_branch(None)).await;
+    assert_eq!(again.message(), "Added submodule 'libraries/deep/tree'.");
+}
+
+fn blocking_git(cwd: &Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A stopped Git takes nothing back either.
+#[tokio::test]
+async fn a_stopped_add_removes_its_clone_but_no_other_file() {
+    let f = Fixture::bare_parent().await;
+    let stopping = |file: Option<&'static str>| {
+        let (parent, source) = (f.parent.clone(), f.source.clone());
+        Recorder::intercepting(&f, move |args| {
+            if !changes_something(args) {
+                return None;
+            }
+            // What `git submodule add` has made when it is stopped before it registers anything.
+            let modules = parent.join(".git/modules/tree");
+            std::fs::create_dir_all(modules.parent().unwrap()).unwrap();
+            blocking_git(
+                &parent,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--separate-git-dir",
+                    text(&modules),
+                    text(&source),
+                    "tree",
+                ],
+            );
+            if let Some(file) = file {
+                std::fs::write(parent.join("tree").join(file), "mine\n").unwrap();
+            }
+            Some(GitError::Cancelled)
+        })
+    };
+    let before = tree(&f.parent);
+    let action = add(text(&f.source), "tree", false);
+    let error = f.apply_with(&stopping(None), action.clone()).await.unwrap_err();
+    assert!(error.is_cancelled());
+    assert!(tree(&f.parent) == before);
+    assert!(!f.parent.join("tree").exists() && !f.parent.join(".git/modules/tree").exists());
+
+    let error = f.apply_with(&stopping(Some("notes.txt")), action).await.unwrap_err();
+    assert!(error.is_cancelled());
+    assert_eq!(f.read("parent/tree/notes.txt"), "mine\n");
+    assert!(f.parent.join(".git/modules/tree/HEAD").exists());
 }
 
 #[tokio::test]

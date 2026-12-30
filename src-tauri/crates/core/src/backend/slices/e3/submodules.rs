@@ -104,8 +104,9 @@ fn failure_reason(value: &RepositorySubmoduleActionResult) -> Option<FailureReas
 }
 
 /// What a stopped action says of itself. Git is ended in the middle of a clone or a checkout, or
-/// between the submodules of a recursive update, and takes nothing back.
-fn stopped(action: &RepositorySubmoduleAction, error: &Error) -> Option<OperationOutcome> {
+/// between the submodules of a recursive update, and takes nothing back. The clone of a submodule
+/// that was not registered yet has been removed; `nothing_added` says that nothing is at its path.
+fn stopped(action: &RepositorySubmoduleAction, error: &Error, nothing_added: bool) -> Option<OperationOutcome> {
     let (how, reason) = if error.is_cancelled() {
         ("was cancelled", FailureReason::Cancelled)
     } else if error.is_timeout() {
@@ -126,7 +127,11 @@ fn stopped(action: &RepositorySubmoduleAction, error: &Error) -> Option<Operatio
             "Look at Local Changes before removing it again.",
         ),
     };
-    let message = format!("{what} {how}. Part of the work may remain. {next}");
+    let message = if nothing_added {
+        format!("{what} {how}. Nothing was added.")
+    } else {
+        format!("{what} {how}. Part of the work may remain. {next}")
+    };
     Some(OperationOutcome::failed(message, "").reason(reason))
 }
 
@@ -190,10 +195,17 @@ pub(super) fn start_submodule_operation(
             let value = match applied.await {
                 Ok(value) => value,
                 Err(error) => {
-                    return match stopped(&request.action, &error) {
+                    let nothing_added = match &request.action {
+                        RepositorySubmoduleAction::Add { path, .. } => {
+                            let directory = child_directory(worktree, path);
+                            tokio::fs::symlink_metadata(directory).await.is_err()
+                        }
+                        _ => false,
+                    };
+                    return match stopped(&request.action, &error, nothing_added) {
                         Some(outcome) => Ok(outcome),
                         None => Err(submodule_failure(error)),
-                    }
+                    };
                 }
             };
             let outcome = if value.is_applied() {

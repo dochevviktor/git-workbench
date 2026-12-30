@@ -38,18 +38,27 @@ pub(crate) async fn remove_unfinished_clone(runner: &dyn GitRun, directory: &Pat
         Ok(None) => return Leftover::Nothing,
         Ok(Some(false)) | Err(_) => return Leftover::Kept,
     }
+    if remove_tree(directory).await {
+        Leftover::Removed
+    } else {
+        Leftover::Kept
+    }
+}
+
+/// Removes a folder a stopped Git made, with everything in it. Whether it is gone.
+pub(crate) async fn remove_tree(directory: &Path) -> bool {
     for attempt in 0..3 {
         if attempt > 0 {
             // A stopped helper process of Git may have been writing its last file.
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         match tokio::fs::remove_dir_all(directory).await {
-            Ok(()) => return Leftover::Removed,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Leftover::Removed,
+            Ok(()) => return true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
             Err(_) => {}
         }
     }
-    Leftover::Kept
+    false
 }
 
 /// Whether everything in `directory` is from the clone, or `None` when there is nothing. An empty
