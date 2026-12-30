@@ -506,3 +506,16 @@ async fn opens_the_pull_request_page_of_a_configured_hosting_remote() {
     assert_eq!(app.shell.opened_urls().len(), 2);
     assert_eq!(app.http.request_count(), 0);
 }
+
+#[tokio::test]
+async fn says_so_when_the_browser_does_not_open_for_a_pull_request() {
+    let repository = TempRepo::with_commit().await;
+    repository
+        .git(&["remote", "add", "origin", "git@github.com:example/project.git"])
+        .await;
+    let app = without_browser();
+    let summary = app.open_trusted(1, &repository).await;
+    let payload = json!({ "id": summary.id, "fullName": "refs/heads/main", "remote": "origin" });
+    let channel = channels::REPOSITORY_OPEN_PULL_REQUEST;
+    refused(&app, channel, payload, ErrorCode::Unavailable, BROWSER_FAILURE).await;
+}

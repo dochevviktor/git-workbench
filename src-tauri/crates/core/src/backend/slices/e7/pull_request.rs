@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 
+use super::open_link;
 use crate::backend::{map_git_failure, Backend};
 use crate::error::{Error, Result};
 use crate::git::RunOptions;
@@ -92,10 +93,5 @@ pub(super) async fn open(
     request: RepositoryPullRequestHandoff,
 ) -> Result<()> {
     let url = address(backend, service, owner_id, &request).await?;
-    // Unlike the hosting channels, a browser that does not open is not explained to the user.
-    backend
-        .shell()
-        .open_external(&url)
-        .await
-        .map_err(|error| Error::internal(format!("The pull request page could not be opened: {error}")))
+    open_link(backend, &url).await
 }
