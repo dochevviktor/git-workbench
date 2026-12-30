@@ -243,8 +243,8 @@ pub struct CommitOutcome {
     pub result: RepositoryCommitResult,
     /// What the user should know beside the result.
     pub notes: Vec<String>,
-    /// What went wrong after Git had made the commit. Meant for the log, not for the user: the state
-    /// that was left behind is still there, and the worktree shows it as an operation in progress.
+    /// What went wrong after Git had made the commit, for the log. The notes tell the user what is
+    /// left behind.
     pub follow_up_failures: Vec<CommitFollowUpFailure>,
 }
 
@@ -285,6 +285,26 @@ impl std::fmt::Display for CommitFollowUpStep {
             CommitFollowUpStep::FinishStashApplication => "removing the stash-application journal",
             CommitFollowUpStep::EndSequencer => "ending the cherry-pick or revert",
         })
+    }
+}
+
+impl CommitFollowUpStep {
+    /// What the user finds when the step could not be done, and what helps.
+    fn advice(self) -> &'static str {
+        match self {
+            CommitFollowUpStep::ReadCommitId => "",
+            CommitFollowUpStep::RecordAmend => {
+                "The rebase could not note that its commit was amended. If it still asks for that, amend once more."
+            }
+            CommitFollowUpStep::FinishStashApplication => {
+                "The stash is still shown as being applied, because its record could not be removed. Choose Continue \
+                 stash."
+            }
+            CommitFollowUpStep::EndSequencer => {
+                "The operation it completes is still shown as unfinished, because Git could not end it. Choose \
+                 Continue."
+            }
+        }
     }
 }
 
@@ -603,6 +623,8 @@ pub async fn commit_changes(
             false,
         ),
     };
+    let advice = follow_up_failures.iter().map(|failure| failure.step.advice());
+    notes.extend(advice.filter(|advice| !advice.is_empty()).map(str::to_owned));
     Ok(CommitOutcome {
         result,
         notes,

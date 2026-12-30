@@ -16,7 +16,7 @@ use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
 use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::repositories::stash::fixtures::many_stashes;
-use crate::repositories::stash_application::STASH_APPLICATION_FILE;
+use crate::repositories::stash_application::{begin_stash_application, STASH_APPLICATION_FILE};
 use crate::testing::TempRepo;
 
 /// The commit exists, so its message says so, and why its ID is missing goes to the log.
@@ -38,6 +38,45 @@ async fn a_problem_after_a_commit_is_logged() {
     );
     let expected = format!("After a commit, reading its ID failed: {}", GitError::Spawn);
     assert_eq!(*fixture.app.logged.lock().unwrap(), [expected]);
+}
+
+/// The commit is there, but the stash it completes is still shown as being applied.
+#[tokio::test]
+async fn a_problem_after_a_commit_is_shown_with_what_to_do() {
+    let repository = TempRepo::with_commit().await;
+    let journal = repository.git_dir().join(STASH_APPLICATION_FILE);
+    let blocked = journal.clone();
+    let runner = InterferingRunner::after(repository.runner.clone(), move |args| {
+        // A folder in the place of the record cannot be removed like a file.
+        if args.iter().any(|arg| arg == "commit") && args[0] != "stash" {
+            fs::remove_file(&blocked).unwrap();
+            fs::create_dir(&blocked).unwrap();
+        }
+    });
+    let app = TestBackend::builder().runner(Arc::new(runner)).build();
+    let f = Fixture::over(repository, app).await;
+    f.repository.write("file.txt", "stashed\n");
+    succeeded(&f.save_all("pending").await);
+    let stash = f.stashes().await.remove(0).commit_id;
+    let git_dir = f.repository.git_dir();
+    begin_stash_application(&*f.repository.runner, &f.repository.path, &git_dir, &stash, None)
+        .await
+        .unwrap();
+    f.repository.write("file.txt", "resolved\n");
+    f.repository.git(&["add", "--all"]).await;
+    let committed = f.commit("Second").await;
+    succeeded(&committed);
+    let id = f.repository.head().await;
+    assert_eq!(
+        committed.message,
+        format!(
+            "Created commit {}. The stash is still shown as being applied, because its record could not be removed. \
+             Choose Continue stash.",
+            &id[..7]
+        )
+    );
+    let logged = f.app.logged.lock().unwrap().join(" ");
+    assert!(logged.contains("removing the stash-application journal"), "{logged}");
 }
 
 // stash-service.test.ts
