@@ -689,10 +689,12 @@ pub async fn run_pull(
         ]
     };
     handle.set_command(&format!("{fetch_command} && {}", display_command(&integrate)));
-    let kept = if replays || fast_forwards {
+    let kept = if fast_forwards {
         KeptEdits::default()
     } else {
-        keep_hidden_edits(runner, cwd, git_dir, Threat::Merge).await?
+        // A rebase resets hard as well when it merges several branches again.
+        let threat = if replays { Threat::Reset } else { Threat::Merge };
+        keep_hidden_edits(runner, cwd, git_dir, threat).await?
     };
     // The reflog names the pull, as after `git pull`.
     let options = options.env("GIT_REFLOG_ACTION", plan.args.join(" "));

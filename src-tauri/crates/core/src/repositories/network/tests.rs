@@ -1002,6 +1002,51 @@ async fn a_pull_in_a_linked_worktree_merges_what_was_fetched_there() {
     assert_eq!(context.local.head().await, main);
 }
 
+/// Doing the merge of three again fails, and Git takes that back with a hard reset.
+#[tokio::test]
+async fn a_pull_that_merges_several_branches_again_keeps_an_edit_git_was_told_to_ignore() {
+    let context = Fixture::new().await;
+    let local = &context.local;
+    local.commit_file("marked.txt", "committed\n", "marked").await;
+    let base = local.commit_file("shared.txt", "base\n", "base").await;
+    local
+        .git(&["push", "--quiet", "--set-upstream", "origin", "main"])
+        .await;
+    for (branch, path) in [("one", "shared.txt"), ("two", "two.txt")] {
+        local.git(&["checkout", "--quiet", "-b", branch, &base]).await;
+        local.commit_file(path, &format!("{branch}\n"), branch).await;
+    }
+    local.git(&["checkout", "--quiet", "main"]).await;
+    local.commit_file("shared.txt", "main\n", "main").await;
+    let merge = [
+        "commit-tree",
+        "-m",
+        "octopus",
+        "-p",
+        "HEAD",
+        "-p",
+        "one",
+        "-p",
+        "two",
+        "HEAD^{tree}",
+    ];
+    let octopus = local.git(&merge).await;
+    local.git(&["reset", "--quiet", "--hard", &octopus]).await;
+    local.git(&["config", "rebase.rebaseMerges", "true"]).await;
+    let peer = context.peer("peer").await;
+    context.peer_commit(&peer, "remote.txt", "remote\n", "remote").await;
+    local.git(&["update-index", "--assume-unchanged", "marked.txt"]).await;
+    local.write("marked.txt", "mine\n");
+    let request = NetworkPullRequest {
+        rebase: Some(true),
+        ..NetworkPullRequest::default()
+    };
+    let stopped = run_pull_in(local, context.cwd(), plan(&pull(request))).await;
+    assert_eq!(stopped.status, OperationStatus::Failed, "{stopped:?}");
+    assert!(local.path.join(".git/rebase-merge").exists(), "{stopped:?}");
+    assert_eq!(local.read("marked.txt"), "mine\n");
+}
+
 #[tokio::test]
 async fn rejects_a_diverged_push_without_overwriting_the_remote() {
     let context = Fixture::new().await;
