@@ -14,8 +14,8 @@ use crate::backend::MutationTrust;
 use crate::dto::{
     FailureReason, OperationKind, OperationSource, OperationStatus, RepositoryOperation, RepositorySummary,
 };
-use crate::error::{BackendError, ErrorCode};
-use crate::git::{GitRun, RunOptions};
+use crate::error::{BackendError, ErrorCode, GitCommandError, GitError};
+use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::git_args;
 use crate::ipc::{channels, Caller, Envelope, InspectorKind, WindowKind};
 use crate::repositories::network::fixtures::{DelayedRunner, Fixture};
@@ -395,6 +395,145 @@ async fn tests_a_local_remote_and_clones_into_a_new_tab_without_changing_source_
         .unwrap_err();
     assert_eq!(escaping.code, ErrorCode::InvalidRequest);
     assert!(!root.parent().unwrap().join("escape").exists());
+}
+
+/// Clones and then fails, as Git does when only the checkout went wrong. Git keeps the clone then.
+struct FailedCheckout {
+    inner: Arc<dyn GitRun>,
+    /// A file somebody else puts into the folder meanwhile.
+    foreign: Option<&'static str>,
+}
+
+#[async_trait::async_trait]
+impl GitRun for FailedCheckout {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> crate::Result<CommandResult> {
+        let result = self.inner.run(args, options).await;
+        if !args.iter().any(|argument| argument == "clone") {
+            return result;
+        }
+        result?;
+        if let Some(name) = self.foreign {
+            std::fs::write(Path::new(args.last().unwrap()).join(name), "mine\n").unwrap();
+        }
+        Err(GitError::Command(Box::new(GitCommandError {
+            args: args.to_vec(),
+            exit_code: Some(128),
+            signal: None,
+            stdout: Vec::new(),
+            stderr: "warning: Clone succeeded, but checkout failed.\n".to_owned(),
+        }))
+        .into())
+    }
+
+    async fn version(&self) -> crate::Result<GitVersion> {
+        self.inner.version().await
+    }
+}
+
+#[tokio::test]
+async fn a_clone_that_fails_leaves_no_folder_behind_and_can_be_tried_again() {
+    let source = TempRepo::with_commit().await;
+    let root = source.root.path().to_path_buf();
+    let copy = root.join("copy");
+    let clone = |url: &str| json!({ "url": url, "parentPath": text(&root), "name": "copy" });
+
+    let app = TestBackend::new();
+    let nowhere = root.join("nowhere");
+    let failed: RepositoryOperation = app
+        .call(1, channels::REPOSITORY_CLONE, clone(text(&nowhere)))
+        .await
+        .unwrap();
+    let failed = app.finished(1, &failed.id).await;
+    assert_eq!(failed.status, OperationStatus::Failed, "{failed:?}");
+    assert!(!copy.exists());
+
+    let half = TestBackend::builder()
+        .runner(Arc::new(FailedCheckout {
+            inner: test_runner(),
+            foreign: None,
+        }))
+        .build();
+    let failed: RepositoryOperation = half
+        .call(1, channels::REPOSITORY_CLONE, clone(text(&source.path)))
+        .await
+        .unwrap();
+    let failed = half.finished(1, &failed.id).await;
+    assert_eq!(failed.status, OperationStatus::Failed, "{failed:?}");
+    assert!(
+        failed.message.ends_with("The unfinished folder was removed."),
+        "{}",
+        failed.message
+    );
+    assert!(!copy.exists());
+
+    let cloned: RepositoryOperation = app
+        .call(1, channels::REPOSITORY_CLONE, clone(text(&source.path)))
+        .await
+        .unwrap();
+    let cloned = app.finished(1, &cloned.id).await;
+    assert_eq!(cloned.status, OperationStatus::Succeeded, "{cloned:?}");
+}
+
+#[tokio::test]
+async fn a_clone_that_fails_keeps_a_folder_with_a_file_of_somebody_else() {
+    let source = TempRepo::with_commit().await;
+    let root = source.root.path().to_path_buf();
+    let app = TestBackend::builder()
+        .runner(Arc::new(FailedCheckout {
+            inner: test_runner(),
+            foreign: Some("notes.txt"),
+        }))
+        .build();
+    let failed: RepositoryOperation = app
+        .call(
+            1,
+            channels::REPOSITORY_CLONE,
+            json!({ "url": text(&source.path), "parentPath": text(&root), "name": "copy" }),
+        )
+        .await
+        .unwrap();
+    let failed = app.finished(1, &failed.id).await;
+    assert_eq!(failed.status, OperationStatus::Failed, "{failed:?}");
+    assert!(failed.message.contains("The new folder was kept"), "{}", failed.message);
+    assert_eq!(std::fs::read_to_string(root.join("copy/notes.txt")).unwrap(), "mine\n");
+}
+
+#[tokio::test]
+async fn a_cancelled_clone_leaves_no_folder_behind() {
+    let source = TempRepo::with_commit().await;
+    let root = source.root.path().to_path_buf();
+    // The clone waits, so that it is cancelled before it is complete.
+    let slow = DelayedRunner {
+        inner: test_runner(),
+        matches: |args| args.iter().any(|argument| argument == "clone"),
+        delay: Duration::from_millis(300),
+    };
+    let app = TestBackend::builder().runner(Arc::new(slow)).build();
+    let accepted: RepositoryOperation = app
+        .call(
+            1,
+            channels::REPOSITORY_CLONE,
+            json!({ "url": text(&source.path), "parentPath": text(&root), "name": "copy" }),
+        )
+        .await
+        .unwrap();
+    app.eventually(|| root.join("copy").exists().then_some(())).await;
+    let _: Value = app
+        .call(
+            1,
+            channels::REPOSITORY_CANCEL_OPERATION,
+            json!({ "operationId": accepted.id }),
+        )
+        .await
+        .unwrap();
+    let cancelled = app.finished(1, &accepted.id).await;
+    assert_eq!(cancelled.status, OperationStatus::Cancelled, "{cancelled:?}");
+    assert_eq!(cancelled.message, "The clone was cancelled.");
+    assert!(!root.join("copy").exists());
 }
 
 // ----- tests/unit/p05-network.test.ts -----

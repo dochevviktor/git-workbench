@@ -20,6 +20,7 @@ pub mod working_tree;
 pub mod network;
 pub mod push_preview;
 pub mod remote;
+pub(crate) mod unfinished_clone;
 
 pub mod file_history;
 pub mod patch;

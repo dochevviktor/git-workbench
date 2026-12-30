@@ -23,7 +23,7 @@ use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome, OperationStart};
 use crate::repositories::network::{display_command, run_network_operation, NetworkPlan};
 use crate::repositories::remote::{is_remote_url, is_standalone_repository_url, read_remotes};
-use crate::text::truncate_utf16;
+use crate::repositories::unfinished_clone::{remove_unfinished_clone, Leftover};
 
 /// Without the white space JavaScript's `trim` removes from both ends.
 fn trimmed(value: &str) -> &str {
@@ -109,10 +109,10 @@ where
 
 /// `repository:clone`: clones into a new folder and opens it as a tab of the window.
 ///
-/// The folder is created by the operation and must not exist. Whatever a failed or cancelled
-/// clone left in it stays for inspection. The clone is opened only in the window as it was when
-/// the request arrived: after the window's document was loaded again or the window was closed,
-/// the clone succeeds without opening anything.
+/// The folder is created by the operation and must not exist. After a failed or cancelled clone it
+/// is removed again, unless it holds a file the clone did not write. The clone is opened only in
+/// the window as it was when the request arrived: after the window's document was loaded again or
+/// the window was closed, the clone succeeds without opening anything.
 pub(super) async fn clone_repository(
     backend: &Arc<Backend>,
     owner_id: OwnerId,
@@ -185,18 +185,29 @@ pub(super) async fn clone_repository(
             .application_action(|| {
                 run_network_operation(runner.as_ref(), &plan, Path::new(&parent), &handle, AuthPolicy::Prompt)
             })
-            .await?;
-        if !outcome.succeeded || handle.is_cancelled() {
-            let message = format!(
-                "{} The destination is retained for inspection: {shown}",
-                outcome.message
-            );
-            return Ok(OperationOutcome {
-                succeeded: false,
-                message: truncate_utf16(&message, 512).to_owned(),
-                ..outcome
-            });
-        }
+            .await;
+        let cancelled = handle.is_cancelled();
+        let outcome = match outcome {
+            Ok(outcome) if outcome.succeeded && !cancelled => outcome,
+            unfinished => {
+                let left = backend
+                    .application_action(|| remove_unfinished_clone(runner.as_ref(), &destination))
+                    .await;
+                let mut outcome = unfinished?;
+                if cancelled {
+                    outcome = OperationOutcome::failed("The clone was cancelled.", outcome.output)
+                        .reason(FailureReason::Cancelled);
+                }
+                outcome.message.push_str(match left {
+                    Leftover::Nothing => "",
+                    Leftover::Removed => " The unfinished folder was removed.",
+                    Leftover::Kept => {
+                        " The new folder was kept, because it may hold files that are not from the clone. Look through it and delete it, or choose another name."
+                    }
+                });
+                return Ok(outcome);
+            }
+        };
         if backend.owner_generation(owner_id) != generation || !backend.has_window(owner_id) {
             return Ok(OperationOutcome::succeeded(
                 "Cloned. Open the destination to inspect it.",
