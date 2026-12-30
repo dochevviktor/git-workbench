@@ -25,13 +25,21 @@ async fn a_transport_that_runs_a_program_is_never_started() {
     let evil = f.submodule("evil").await;
     assert_eq!(evil.url, url);
     for action in [init(&evil, true), update(&evil, false), sync(&evil, false)] {
-        let runner = Recorder::new(&f);
-        f.apply_with(&runner, action).await.unwrap();
-        assert!(!commands_name(&runner, "ext::"));
+        assert_eq!(
+            f.refused(action, Reason::Other).await,
+            "The URL of submodule 'evil' makes Git run a program instead of contacting a repository, so this application does not use it. Correct the URL in .gitmodules."
+        );
         assert!(!marker.exists());
     }
+    assert!(!f.read("parent/.git/config").contains("ext::"));
+    // The URL Git goes by is the one the user registered.
+    let registered = ["config", "submodule.evil.url", text(&f.source)];
+    f.git(&f.parent, &registered).await;
     let result = f.apply(update(&evil, false)).await;
-    assert!(result.output().contains("transport 'ext' not allowed"));
+    assert_eq!(result.message(), "Updated the selected submodule.");
+    f.git(&f.parent, &["submodule", "deinit", "--force", "--", "evil"])
+        .await;
+    std::fs::remove_dir_all(f.parent.join("evil")).unwrap();
     f.refused(add(&url, "direct", false), Reason::Other).await;
     assert!(!marker.exists() && !f.parent.join("direct").exists());
     assert!(!f.submodule("evil").await.initialized);

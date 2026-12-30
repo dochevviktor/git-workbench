@@ -17,7 +17,7 @@ use crate::error::{Error, GitError, Result};
 use crate::git::{redact_url_credentials, sanitize_git_output, AuthPolicy, CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::repositories::network::ProgressCollector;
-use crate::repositories::remote::remote_url_problem;
+use crate::repositories::remote::{remote_url_problem, RemoteUrlProblem};
 use crate::repositories::topology_paths::{
     find_unrelated_repository, RepositorySearch, SearchObstacle, REPOSITORY_SEARCH_TIMEOUT,
 };
@@ -112,6 +112,9 @@ pub async fn apply_to_submodule_context(
         .submodule_id()
         .and_then(|id| before.submodules.iter().find(|item| item.id == id));
     if let Some(refusal) = review(root, action, selected, &before).await? {
+        return Ok(blocked(action.kind(), refusal, before, String::new()));
+    }
+    if let Some(refusal) = refuse_program(runner, root, action, selected).await? {
         return Ok(blocked(action.kind(), refusal, before, String::new()));
     }
     let cwd = match selected {
@@ -298,6 +301,43 @@ pub async fn apply_to_submodule_context(
         },
     };
     Ok(blocked(action.kind(), refusal, context, output))
+}
+
+/// Refuses a submodule whose URL names a program instead of a repository, such as `ext::`. Git would
+/// refuse the clone as well, but only after it has recorded that URL in the user's configuration.
+/// A submodule that is there already is not cloned, so only `sync` would record it.
+async fn refuse_program(
+    runner: &dyn GitRun,
+    root: &Path,
+    action: &RepositorySubmoduleAction,
+    selected: Option<&RepositorySubmodule>,
+) -> Result<Option<Refusal>> {
+    let Some(submodule) = selected else {
+        return Ok(None);
+    };
+    let url = match action {
+        RepositorySubmoduleAction::Sync { .. } => Some(submodule.url.clone()),
+        RepositorySubmoduleAction::Init { .. } | RepositorySubmoduleAction::Update { .. } if !submodule.initialized => {
+            let sources = read_sources(runner, &resolve(root, &submodule.owner_path)).await?;
+            sources
+                .into_iter()
+                .find(|(path, _)| *path == submodule.relative_path)
+                .map(|(_, url)| url)
+        }
+        _ => None,
+    };
+    if url.as_deref().and_then(remote_url_problem) != Some(RemoteUrlProblem::Transport) {
+        return Ok(None);
+    }
+    let message = format!(
+        "The URL of submodule '{}' makes Git run a program instead of contacting a repository, so this application does not use it. Correct the URL in .gitmodules.",
+        truncate_utf16(&submodule.path, 200)
+    );
+    Ok(Some(Refusal::new(
+        RepositorySubmoduleFailureReason::Other,
+        message,
+        &[&submodule.path],
+    )))
 }
 
 /// The first submodule the failed command had to fetch from a local path although the user's
