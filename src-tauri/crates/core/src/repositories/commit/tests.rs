@@ -10,6 +10,7 @@ use super::RepositoryCommitPendingOperation as Pending;
 use super::*;
 use crate::error::{GitCommandError, GitError, OutputStream};
 use crate::git::{CommandResult, GitRunner, GitRunnerOptions, GitVersion};
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::repositories::raw_changes::RepositoryCommitChangeStatus;
 use crate::repositories::signing::fixture::SigningFixture;
 use crate::repositories::signing::{
@@ -261,6 +262,14 @@ fn command_failure(stdout: &str, stderr: &str) -> Error {
         stderr: stderr.to_owned(),
     }))
     .into()
+}
+
+/// The same failure of Git once more.
+fn error_again(error: &Error) -> Error {
+    match error {
+        Error::Git(error) => error.clone().into(),
+        other => panic!("no failure of Git: {other:?}"),
+    }
 }
 
 /// Waits until `ready` holds, for as long as a loaded machine may need.
@@ -1861,35 +1870,104 @@ async fn failing_commit(
     commit_through(&runner, repository, "Subject", change).await
 }
 
+/// What a stopped `git commit` ends with.
+fn stops_of_git() -> [Error; 3] {
+    [
+        GitError::Cancelled.into(),
+        GitError::Timeout.into(),
+        GitError::OutputLimit(OutputStream::Stdout).into(),
+    ]
+}
+
 #[tokio::test]
-async fn a_timeout_leaves_the_result_open_and_other_stops_are_errors() {
+async fn a_commit_that_was_stopped_before_it_was_made_says_so() {
     let repository = TempRepo::with_commit().await;
     stage(&repository, "file.txt", "two\n").await;
-    let timeout = failing_commit(&repository, |_| {}, || GitError::Timeout.into())
-        .await
-        .unwrap();
+    let [cancelled, timeout, flooded] =
+        stops_of_git().map(|error| failing_commit(&repository, |_| {}, move || error_again(&error)));
+    assert!(cancelled.await.unwrap_err().is_cancelled());
     assert_eq!(
-        failure(timeout),
+        failure(timeout.await.unwrap()),
         (
             Reason::Other,
-            "Git was stopped before it reported the result. Refresh the repository to see whether the commit was created."
+            "Git took too long and was stopped, so nothing was committed. A hook or a signing program may be waiting \
+             for an answer."
                 .to_owned(),
             String::new(),
             false
         )
     );
-    let cancelled = failing_commit(&repository, |_| {}, || GitError::Cancelled.into())
-        .await
-        .unwrap_err();
-    assert!(cancelled.is_cancelled());
-    let flooded = failing_commit(
-        &repository,
-        |_| {},
-        || GitError::OutputLimit(OutputStream::Stdout).into(),
-    )
-    .await
-    .unwrap_err();
-    assert!(flooded.is_output_limit());
+    let (reason, message, ..) = failure(flooded.await.unwrap());
+    assert_eq!(reason, Reason::Other);
+    assert!(message.ends_with("so nothing was committed."), "{message}");
+}
+
+#[tokio::test]
+async fn a_stopped_commit_is_left_open_when_the_current_commit_cannot_be_read() {
+    let repository = TempRepo::with_commit().await;
+    stage(&repository, "file.txt", "two\n").await;
+    for error in stops_of_git() {
+        let runner = Scripted::new(&repository, move |args| {
+            if is_commit(args) {
+                return Some(Err(error_again(&error)));
+            }
+            (args[0] == "rev-list" && args[1] == "--parents").then(|| Err(GitError::Timeout.into()))
+        });
+        let result = commit_through(&runner, &repository, "Subject", |_| {}).await.unwrap();
+        assert_eq!(
+            failure(result).1,
+            "Git was stopped before it reported the result. Refresh the repository to see whether the commit was created."
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_commit_that_exists_is_reported_however_git_ended() {
+    let failed = command_failure("", "fatal: cannot store reflog: No space left on device");
+    for (error, note) in stops_of_git().into_iter().chain([failed]).zip([
+        "It existed already when Git was stopped.",
+        "Git took too long to finish after that and was stopped.",
+        "After that, Git or a hook printed more than can be read and was stopped.",
+        "Git reported a problem after that. The disk is full. Free some space and try again.",
+    ]) {
+        // The first commit of a branch, one on top of it, and an amend.
+        let repository = repository().await;
+        let runner = InterferingRunner::transforming(repository.runner.clone(), move |args, result| {
+            if is_commit(args) {
+                result.unwrap();
+                return Err(error_again(&error));
+            }
+            result
+        });
+        for (index, amend) in [false, false, true].into_iter().enumerate() {
+            stage(&repository, "file.txt", &format!("{index}\n")).await;
+            let input = input(&repository).await;
+            let snapshot = read_commit_context(&runner, &input).await.unwrap().snapshot;
+            let mut request = request("Made", &snapshot);
+            request.amend = amend;
+            let outcome = commit_changes(&runner, &input, &request, None, None).await.unwrap();
+            assert_eq!(committed_id(&outcome.result), repository.head().await);
+            assert_eq!(outcome.notes, [note]);
+        }
+        assert_eq!(repository.git(&["rev-list", "--count", "HEAD"]).await, "2");
+    }
+}
+
+/// The commit of another program is not taken for the one that failed.
+#[tokio::test]
+async fn a_commit_that_somebody_else_made_meanwhile_is_not_reported_as_this_one() {
+    let repository = TempRepo::with_commit().await;
+    let before = repository.head().await;
+    repository.commit_file("other.txt", "other\n", "other").await;
+    let made = async |before, amend| {
+        made_commit(&*repository.runner, &repository.path, before, amend)
+            .await
+            .unwrap()
+    };
+    assert!(made(Some(before.as_str()), false).await);
+    assert!(!made(Some(before.as_str()), true).await);
+    let elsewhere = "1".repeat(40);
+    assert!(!made(Some(elsewhere.as_str()), false).await);
 }
 
 #[tokio::test]

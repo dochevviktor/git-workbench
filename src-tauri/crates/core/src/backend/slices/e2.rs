@@ -12,13 +12,13 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use crate::backend::{map_git_failure, operation_cancellation, Backend, MutationTrust, Session};
-use crate::dto::{OperationKind, OperationResult, OperationSource, RepositoryOperation};
+use crate::dto::{FailureReason, OperationKind, OperationResult, OperationSource, RepositoryOperation};
 use crate::error::{Error, GitError, Result};
 use crate::ipc::{channels, Caller, OwnerId, RepositorySession, Router};
 use crate::operations::{OperationDescriptor, OperationOutcome};
 use crate::repositories::commit::{
     commit_changes, read_amend_changes, read_commit_context, AmendUnavailableError, CommitCommandObserver,
-    CommitContextInput, RepositoryAmendChanges, RepositoryCommitContext, RepositoryCommitRequest,
+    CommitContextInput, CommitOutcome, RepositoryAmendChanges, RepositoryCommitContext, RepositoryCommitRequest,
     RepositoryCommitResult, StaleCommitSnapshotError,
 };
 use crate::repositories::conflict::{
@@ -229,7 +229,7 @@ async fn commit(
     request: &RepositoryCommitRequest,
     cancel: Option<CancellationToken>,
     on_command: Option<CommitCommandObserver<'_>>,
-) -> Result<RepositoryCommitResult> {
+) -> Result<CommitOutcome> {
     let cached = backend.worktree_session(owner_id, &request.id).await?;
     backend
         .with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
@@ -247,7 +247,7 @@ async fn commit(
                     for failure in &outcome.follow_up_failures {
                         backend.log_failure(&format!("After a commit, {} failed", failure.step), &failure.error);
                     }
-                    Ok(outcome.result)
+                    Ok(outcome)
                 }
                 Err(error) if error.downcast_ref::<StaleCommitSnapshotError>().is_some() => {
                     Err(Error::stale_snapshot(error.to_string()))
@@ -282,7 +282,7 @@ fn start_commit(
                 .collect();
             handle.set_command(&shown.join(" "));
         };
-        let value = commit(
+        let CommitOutcome { result, notes, .. } = commit(
             &work,
             caller.owner_id,
             &request,
@@ -290,16 +290,23 @@ fn start_commit(
             Some(&show_command),
         )
         .await?;
-        let outcome = match &value {
-            RepositoryCommitResult::Committed { commit_id, output, .. } => OperationOutcome::succeeded(
-                format!("Created commit {}.", commit_id.get(..7).unwrap_or(commit_id)),
-                output.clone(),
-            ),
+        let with_notes = |message: String| [&[message], notes.as_slice()].concat().join(" ");
+        let outcome = match &result {
+            RepositoryCommitResult::Committed { commit_id, output, .. } => {
+                let created = format!("Created commit {}.", commit_id.get(..7).unwrap_or(commit_id));
+                OperationOutcome::succeeded(with_notes(created), output.clone())
+            }
             RepositoryCommitResult::Failed { message, output, .. } => {
-                OperationOutcome::failed(message.clone(), output.clone())
+                let outcome = OperationOutcome::failed(with_notes(message.clone()), output.clone());
+                if handle.is_cancelled() {
+                    // The message says what is known of the commit. A plain cancellation would not.
+                    outcome.reason(FailureReason::Cancelled)
+                } else {
+                    outcome
+                }
             }
         };
-        Ok(outcome.result(OperationResult::new("commit", &value)?))
+        Ok(outcome.result(OperationResult::new("commit", &result)?))
     })
 }
 

@@ -241,6 +241,8 @@ pub type CommitCommandObserver<'a> = &'a (dyn Fn(&[String]) + Send + Sync);
 pub struct CommitOutcome {
     /// The answer for the renderer.
     pub result: RepositoryCommitResult,
+    /// What the user should know beside the result.
+    pub notes: Vec<String>,
     /// What went wrong after Git had made the commit. Meant for the log, not for the user: the state
     /// that was left behind is still there, and the worktree shows it as an operation in progress.
     pub follow_up_failures: Vec<CommitFollowUpFailure>,
@@ -250,6 +252,7 @@ impl From<RepositoryCommitResult> for CommitOutcome {
     fn from(result: RepositoryCommitResult) -> Self {
         Self {
             result,
+            notes: Vec::new(),
             follow_up_failures: Vec::new(),
         }
     }
@@ -427,10 +430,10 @@ pub async fn read_amend_changes(runner: &dyn GitRun, input: &CommitContextInput)
 ///
 /// `input` names the worktree; the request's `id` is not read here. Fails with
 /// [`StaleCommitSnapshotError`] when the token does not match, and with the runner's cancellation
-/// error when `cancel` fires while Git runs. `on_command` is called once, just before `git commit`
-/// starts, and not at all when the commit is refused beforehand.
+/// error when `cancel` fires before Git has made the commit. `on_command` is called once, just
+/// before `git commit` starts, and not at all when the commit is refused beforehand.
 ///
-/// Once `git commit` has succeeded there is no error any more: the result is
+/// Once the commit exists there is no error any more, also when Git was stopped or failed later: the result is
 /// [`RepositoryCommitResult::Committed`] and failures of later steps are listed beside it. The one
 /// exception is a commit whose ID cannot be read, which the result type cannot express as
 /// committed; it is a `Failed` whose message says that the commit was created.
@@ -488,37 +491,55 @@ pub async fn commit_changes(
         .max_output_bytes(COMMIT_READ_OUTPUT_LIMIT)
         .stdin(message.as_bytes())
         .cancel(cancel);
-    let result = match runner.run(&args, options).await {
-        Ok(result) => result,
-        Err(error) if error.is_timeout() => {
-            return Ok(failed(
-                RepositoryCommitFailureReason::Other,
-                "Git was stopped before it reported the result. Refresh the repository to see whether the commit was created."
-                    .to_owned(),
-                String::new(),
-                false,
-            )
-            .into());
-        }
+    let mut notes = Vec::new();
+    let output = match runner.run(&args, options).await {
+        Ok(result) => display_output(&result.text(), &result.stderr),
+        Err(error) if error.is_git_executable() => return Err(error),
         Err(error) => {
-            let Some(command) = error.git_command() else {
-                return Err(error);
-            };
-            let output = display_output(&command.stdout_text(), &command.stderr);
-            let reason = if SIGNING_FAILURE.is_match(&output) {
-                RepositoryCommitFailureReason::Signing
-            } else {
-                classify_failure(&output, &context, request.skip_hooks)
-            };
-            return Ok(failed(
-                reason,
-                failure_message(reason, &context).to_owned(),
-                if signing { String::new() } else { output },
-                reason == RepositoryCommitFailureReason::Hook && !request.skip_hooks,
-            )
-            .into());
+            let made = made_commit(runner, &input.cwd, input.head.commit.as_deref(), request.amend).await;
+            match (made, error.git_command()) {
+                (Ok(true), command) => {
+                    notes.push(problem_after_commit(&error));
+                    command.map_or_else(String::new, |command| {
+                        display_output(&command.stdout_text(), &command.stderr)
+                    })
+                }
+                (_, Some(command)) => {
+                    let output = display_output(&command.stdout_text(), &command.stderr);
+                    let reason = if SIGNING_FAILURE.is_match(&output) {
+                        RepositoryCommitFailureReason::Signing
+                    } else {
+                        classify_failure(&output, &context, request.skip_hooks)
+                    };
+                    return Ok(failed(
+                        reason,
+                        failure_message(reason, &context).to_owned(),
+                        if signing { String::new() } else { output },
+                        reason == RepositoryCommitFailureReason::Hook && !request.skip_hooks,
+                    )
+                    .into());
+                }
+                (made, None) => {
+                    let message = if !error.is_timeout() && !error.is_output_limit() && !error.is_cancelled() {
+                        return Err(error);
+                    } else if made.is_err() {
+                        "Git was stopped before it reported the result. Refresh the repository to see whether the \
+                         commit was created."
+                    } else if error.is_cancelled() {
+                        return Err(error);
+                    } else if error.is_timeout() {
+                        "Git took too long and was stopped, so nothing was committed. A hook or a signing program may \
+                         be waiting for an answer."
+                    } else {
+                        "Git or a hook printed more than can be read and was stopped, so nothing was committed."
+                    };
+                    let reason = RepositoryCommitFailureReason::Other;
+                    return Ok(failed(reason, message.to_owned(), String::new(), false).into());
+                }
+            }
         }
     };
+    let output = if signing { String::new() } else { output };
 
     // The commit exists. From here on nothing may be reported as if it did not.
     let mut follow_up_failures = Vec::new();
@@ -566,11 +587,6 @@ pub async fn commit_changes(
             note(CommitFollowUpStep::EndSequencer, quit.map(drop));
         }
     }
-    let output = if signing {
-        String::new()
-    } else {
-        display_output(&result.text(), &result.stderr)
-    };
     let result = match commit_id {
         Some(commit_id) => RepositoryCommitResult::Committed {
             repository_id: input.repository_id.clone(),
@@ -589,8 +605,46 @@ pub async fn commit_changes(
     };
     Ok(CommitOutcome {
         result,
+        notes,
         follow_up_failures,
     })
+}
+
+/// Whether a `git commit` that did not end as it should has made its commit all the same: `HEAD` is
+/// another commit than `before`, and that one is its parent, or was replaced when it was amended.
+async fn made_commit(runner: &dyn GitRun, cwd: &Path, before: Option<&str>, amend: bool) -> Result<bool> {
+    let args = git_args!["rev-list", "--parents", "--max-count=1", "HEAD"];
+    let Some(line) = optional_output(runner, cwd, &args).await? else {
+        return match before {
+            None => Ok(false),
+            Some(_) => Err(Error::internal("Git did not report the current commit.")),
+        };
+    };
+    let mut ids = line.split(' ');
+    let head = ids.next().filter(|id| is_object_id(id));
+    let head = head.ok_or_else(|| Error::internal("Git did not report the current commit."))?;
+    Ok(match before {
+        None => true,
+        Some(before) => head != before && ids.any(|parent| parent == before) != amend,
+    })
+}
+
+/// How `git commit` ended after it had made the commit.
+fn problem_after_commit(error: &Error) -> String {
+    if error.is_cancelled() {
+        "It existed already when Git was stopped.".to_owned()
+    } else if error.is_timeout() {
+        "Git took too long to finish after that and was stopped.".to_owned()
+    } else if error.is_output_limit() {
+        "After that, Git or a hook printed more than can be read and was stopped.".to_owned()
+    } else {
+        format!(
+            "Git reported a problem after that. {}",
+            error.cause().unwrap_or_default()
+        )
+        .trim_end()
+        .to_owned()
+    }
 }
 
 /// Joins the composer fields the way Git reads a message file: subject, blank line, then the body.
