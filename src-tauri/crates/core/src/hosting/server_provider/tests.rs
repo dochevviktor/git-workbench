@@ -697,6 +697,25 @@ async fn explains_the_distinct_bitbucket_workspace_scope() {
 }
 
 #[tokio::test]
+async fn refuses_a_bitbucket_workspace_whose_name_is_a_step_in_a_path() {
+    for name in [".", ".."] {
+        let http = Arc::new(FakeHttp::new());
+        http.respond_with(move |_| ok(json!({ "values": [{ "workspace": { "slug": name } }] })));
+        let provider = BitbucketProvider::new(HostingProviderId::Bitbucket, None, http.clone()).unwrap();
+        let credential = bitbucket_credential("example@email.test", P11_TOKEN);
+        let error = provider.repositories(&credential, 1, &cancel()).await.unwrap_err();
+        assert_eq!(
+            failure(&error),
+            (
+                ErrorCode::Unavailable,
+                "Bitbucket returned an unsupported or oversized response.".to_owned()
+            )
+        );
+        assert_eq!(http.request_count(), 1, "nothing is asked of {name}");
+    }
+}
+
+#[tokio::test]
 async fn pages_all_bitbucket_workspaces_shared_repositories_and_server_cursors_without_trusting_link_destinations() {
     let http = Arc::new(FakeHttp::new());
     http.respond_with(|request| {

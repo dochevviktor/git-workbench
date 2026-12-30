@@ -551,7 +551,8 @@ impl BitbucketProvider {
                         .iter()
                         .map(|value| {
                             let slug = string(object(field(object(value)?, "workspace")?)?, "slug")?;
-                            require(is_login(slug))?;
+                            // The name becomes a segment of a path, where these two mean another place.
+                            require(is_login(slug) && !matches!(slug, "." | ".."))?;
                             Ok(slug.to_owned())
                         })
                         .collect::<Shape<Vec<_>>>()?;
