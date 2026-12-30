@@ -2512,6 +2512,8 @@ async fn obstacles_ignore_case_where_the_repository_says_so() {
         ("private.txt", "Private.TXT"),
         ("private/file.txt", "PRIVATE"),
         ("private", "Private/deep/file.txt"),
+        // Git folds ASCII letters only. The file system folds these too.
+        ("änderung.txt", "Änderung.txt"),
     ] {
         let repository = TempRepo::init().await;
         repository.commit_file("value.txt", "base\n", "Base").await;

@@ -1187,8 +1187,9 @@ async fn hard_reset_obstacles(runner: &dyn GitRun, cwd: &Path, target: &str) -> 
         runner.run(&listing, read_options(cwd)),
         ignores_case(runner, cwd),
     )?;
-    // Git folds ASCII letters only when it ignores case, whatever the file system does.
-    let folded = |text: String| if ignores_case { text.to_ascii_lowercase() } else { text };
+    // Git compares names with their ASCII letters folded, but the file system that ignores case also
+    // takes `Ä` and `ä` for the same file.
+    let folded = |text: String| if ignores_case { text.to_lowercase() } else { text };
     let (untracked, tree) = (untracked.text(), folded(tree.text()));
     let destinations: HashSet<&str> = tree.split('\0').filter(|path| !path.is_empty()).collect();
     let directories: HashSet<&str> = destinations.iter().flat_map(|path| ancestors(path)).collect();
