@@ -1311,9 +1311,10 @@ async fn leave_operation(
         git_args![pending_operation.as_str(), format!("--{}", action.as_str())]
     };
     let kept = match pending_operation {
-        _ if action == Action::Continue => KeptEdits::default(),
-        // Leaving a rebase resets hard, which also replaces edits the user was never shown.
+        // Leaving a rebase resets hard, which also replaces edits the user was never shown, and so
+        // does a merge of several branches that Git cannot do again.
         Pending::Rebase => keep_hidden_edits(runner, context.cwd, context.git_dir, Threat::Reset).await?,
+        _ if action == Action::Continue => KeptEdits::default(),
         // Leaving the others resets every conflicted file, also one that Git had left alone with an
         // edit from before because the other side only deleted it.
         _ => {

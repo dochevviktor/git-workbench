@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::files_in_the_way::{refuse_overwriting_ignored, Incoming};
+use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, create_interactive_rebase_artifacts, read_rebase_backups, rebase_backup_ref,
     write_rebase_plan, RepositoryRebaseBackup, INTERACTIVE_REBASE_ARTIFACT_ROOT,
@@ -1015,19 +1016,32 @@ async fn carry_out(
                     .any(|copy| !known.contains(copy)),
                 None => false,
             };
+            // A merge of several branches that Git cannot do again is taken back with a hard reset.
+            let kept = if current.commits.iter().any(|row| row.parents.len() > 2) {
+                keep_hidden_edits(runner, cwd, git_dir, Threat::Reset).await?
+            } else {
+                KeptEdits::default()
+            };
             started.store(true, Ordering::SeqCst);
             let options = RunOptions::new(cwd)
                 .timeout_ms(REBASE_TIMEOUT_MS)
                 .max_output_bytes(REBASE_OUTPUT_LIMIT)
                 .cancel(Some(handle.cancel.clone()))
                 .env("GIT_SEQUENCE_EDITOR", &artifacts.sequence_editor);
-            let outcome = match runner.run(&args, options).await {
+            let result = runner.run(&args, options).await;
+            let put_back = kept.put_back(runner).await;
+            let outcome = match result {
                 Ok(result) => {
                     let output = display_output(&result.stdout, &result.stderr);
-                    rebase_outcome(runner, context, output, true).await?
+                    rebase_outcome(runner, context, output, true).await
                 }
-                Err(error) => rebase_failure(runner, context, error).await?,
+                Err(error) => rebase_failure(runner, context, error).await,
             };
+            let mut outcome = match outcome {
+                Ok(outcome) => outcome,
+                Err(error) => return Err(put_back.left.map_or(error, Error::operation_failed)),
+            };
+            put_back.report(&mut outcome);
             if outcome.succeeded {
                 let _ = completed.set(outcome.clone());
             } else if saved {

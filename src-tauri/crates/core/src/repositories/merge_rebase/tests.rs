@@ -1995,3 +1995,58 @@ async fn a_merge_without_conflicts_is_not_said_to_have_had_any() {
         outcome.message
     );
 }
+
+/// `HEAD` merges two branches at once, and doing that again fails at the first. Git then resets hard.
+async fn conflicting_octopus(repository: &TempRepo) -> String {
+    repository.commit_file("marked.txt", "committed\n", "marked").await;
+    let base = repository.commit_file("shared.txt", "base\n", "base").await;
+    for (branch, path) in [("one", "shared.txt"), ("two", "two.txt")] {
+        repository.git(&["checkout", "--quiet", "-b", branch, &base]).await;
+        repository.commit_file(path, format!("{branch}\n"), branch).await;
+    }
+    repository.git(&["checkout", "--quiet", "main"]).await;
+    repository.commit_file("shared.txt", "main\n", "main").await;
+    let octopus = repository
+        .git(&[
+            "commit-tree",
+            "-m",
+            "octopus",
+            "-p",
+            "HEAD",
+            "-p",
+            "one",
+            "-p",
+            "two",
+            "HEAD^{tree}",
+        ])
+        .await;
+    repository.git(&["reset", "--quiet", "--hard", &octopus]).await;
+    repository
+        .git(&["update-index", "--assume-unchanged", "marked.txt"])
+        .await;
+    repository.write("marked.txt", "mine\n");
+    base
+}
+
+#[tokio::test]
+async fn a_rebase_that_merges_several_branches_again_keeps_edits_git_was_told_to_ignore() {
+    let repository = TempRepo::init().await;
+    let base = conflicting_octopus(&repository).await;
+    repository.git(&["config", "rebase.rebaseMerges", "true"]).await;
+    repository.git(&["checkout", "--quiet", "-b", "feature", &base]).await;
+    let source = repository.commit_file("feature.txt", "feature\n", "feature").await;
+    repository.git(&["checkout", "--quiet", "main"]).await;
+    let before = repository.head().await;
+    let bench = Bench {
+        repository,
+        source,
+        before,
+    };
+    let outcome = bench.run(rebase()).await.unwrap();
+    assert!(!outcome.succeeded);
+    assert!(outcome.output.contains("octopus"), "{}", outcome.output);
+    assert_eq!(bench.repository.read("marked.txt"), "mine\n");
+    bench.worktree().recover(Action::Abort).await.unwrap();
+    assert_eq!(bench.repository.read("marked.txt"), "mine\n");
+    assert_eq!(bench.state().await.head, bench.before);
+}

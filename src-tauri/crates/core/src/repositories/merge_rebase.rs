@@ -26,7 +26,7 @@ use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, len_between, Validate, Validation};
 use crate::operations::{OperationHandle, OperationOutcome};
 use crate::repositories::files_in_the_way::{refuse_overwriting_ignored, Incoming};
-use crate::repositories::history_operation::{keep_hidden_edits, KeptEdits, Threat};
+use crate::repositories::history_operation::{keep_hidden_edits, Threat};
 use crate::repositories::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, IntegrationPreviewState,
     RepositoryIntegrationPreview,
@@ -524,11 +524,12 @@ async fn run_plan(
         .env("GIT_EDITOR", ":")
         .env("GIT_SEQUENCE_EDITOR", ":");
     // A merge that Git refuses is taken back with a hard reset, which also replaces edits in files
-    // the merge has nothing to do with. A rebase that is refused touches nothing.
-    let kept = match action.kind() {
-        MergeRebaseKind::Merge => keep_hidden_edits(runner, &input.cwd, &input.git_dir, Threat::Merge).await?,
-        MergeRebaseKind::Rebase => KeptEdits::default(),
+    // the merge has nothing to do with. A rebase does such merges with `rebase.rebaseMerges`.
+    let threat = match action.kind() {
+        MergeRebaseKind::Merge => Threat::Merge,
+        MergeRebaseKind::Rebase => Threat::Reset,
     };
+    let kept = keep_hidden_edits(runner, &input.cwd, &input.git_dir, threat).await?;
     let result = runner.run(&plan.args, options).await;
     let result = match kept.put_back(runner).await.explain(result) {
         Ok(result) => result,

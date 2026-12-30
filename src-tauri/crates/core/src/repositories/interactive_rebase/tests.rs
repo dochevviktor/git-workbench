@@ -2608,3 +2608,51 @@ async fn an_edit_after_a_dropped_commit_waits_for_the_amend() {
     f.act(Action::Continue).await.unwrap();
     assert_eq!(f.subjects(&format!("{}..HEAD~4", f.base)).await, "Beta amended",);
 }
+
+/// Rebuilding a merge of several branches can fail, and Git then resets hard.
+#[tokio::test]
+async fn a_plan_with_a_merge_of_several_branches_keeps_edits_git_was_told_to_ignore() {
+    let f = Fixture::new().await;
+    f.git(&["checkout", "--quiet", "-b", "one", &f.base]).await;
+    f.repository.commit_file("shared.txt", "one\n", "One").await;
+    f.git(&["checkout", "--quiet", "-b", "two", &f.base]).await;
+    f.repository.commit_file("two.txt", "two\n", "Two").await;
+    f.git(&["checkout", "--quiet", "-b", "topic", &f.base]).await;
+    f.repository.commit_file("shared.txt", "topic\n", "Topic").await;
+    let octopus = f
+        .git(&[
+            "commit-tree",
+            "-m",
+            "Octopus",
+            "-p",
+            "HEAD",
+            "-p",
+            "one",
+            "-p",
+            "two",
+            "HEAD^{tree}",
+        ])
+        .await;
+    f.git(&["reset", "--quiet", "--hard", &octopus]).await;
+    f.git(&["update-index", "--assume-unchanged", "base.txt"]).await;
+    f.repository.write("base.txt", "mine\n");
+    let plan = f.plan(Some(&f.base)).await;
+    let mut actions = with_actions(&plan, &[("Topic", Reword)]);
+    let topic = actions.iter_mut().find(|row| row.action == Reword).unwrap();
+    topic.subject = "Topic reworded".to_owned();
+    let outcome = f.start(&request(&plan, actions)).await.unwrap();
+    assert!(!outcome.succeeded);
+    assert!(outcome.output.contains("octopus"), "{}", outcome.output);
+    assert_eq!(f.repository.read("base.txt"), "mine\n");
+    f.act(Action::Abort).await.unwrap();
+    assert_eq!(f.repository.read("base.txt"), "mine\n");
+
+    // The merge can also come after a stop.
+    let plan = f.plan(Some(&f.base)).await;
+    let actions = with_actions(&plan, &[("Topic", Edit)]);
+    assert!(!f.start(&request(&plan, actions)).await.unwrap().succeeded);
+    f.amend("Topic amended", "").await;
+    let error = f.act(Action::Continue).await.unwrap_err();
+    assert!(error.git_command().unwrap().stderr.contains("octopus"), "{error:?}");
+    assert_eq!(f.repository.read("base.txt"), "mine\n");
+}
