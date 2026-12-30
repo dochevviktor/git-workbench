@@ -53,6 +53,8 @@ struct Progress {
     tag: Option<String>,
     /// A checkout moved HEAD although Git exited with a failure.
     hook_failed: bool,
+    /// The tag this finish had created and somebody has deleted since.
+    deleted_tag: Option<String>,
 }
 
 impl Progress {
@@ -65,12 +67,14 @@ impl Progress {
         self.output.push(failure_output(error));
     }
 
-    fn message(&self, message: String) -> String {
-        if self.hook_failed {
-            message + HOOK_NOTICE
-        } else {
-            message
+    fn message(&self, mut message: String) -> String {
+        if let Some(tag) = &self.deleted_tag {
+            message += &format!(" The tag '{tag}' was deleted before the finish ended and was not created again.");
         }
+        if self.hook_failed {
+            message += HOOK_NOTICE;
+        }
+        message
     }
 }
 
@@ -719,7 +723,8 @@ async fn contains_topic(
     succeeds(runner, &input.context.cwd, args).await
 }
 
-/// Tags the first destination's result, or accepts the tag an earlier attempt created there.
+/// Tags the first destination's result, or accepts the tag an earlier attempt created there. A tag
+/// that was created and is gone was deleted on purpose: it stays deleted.
 async fn finish_tag(
     runner: &dyn GitRun,
     input: &GitFlowActionInput,
@@ -739,6 +744,11 @@ async fn finish_tag(
             return Err(request_error(
                 "The version tag changed during the finish. Review it before continuing.",
             ));
+        }
+        None if journal.tagged => {
+            progress.tag = None;
+            progress.deleted_tag = Some(tag);
+            return Ok(());
         }
         None => {
             let args = git_args![

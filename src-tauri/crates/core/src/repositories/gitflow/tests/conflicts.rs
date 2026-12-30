@@ -285,10 +285,31 @@ async fn refuses_a_tag_that_changed_during_the_finish() {
         // The merge the user resolved is recorded, the topic is still there.
         assert_eq!(state.journal.as_ref().unwrap().next, 2);
         assert_eq!(state.branches["release/one"], before.branches["release/one"]);
+        // Deleting it as well leaves the finish without a tag.
         flow.git(&["tag", "-d", "vone"]).await;
         assert_applied(&flow.apply(resume()).await);
-        flow.assert_finished(&before, Release, &DEFAULTS).await;
+        assert!(flow.state().await.tags.is_empty());
     }
+}
+
+#[tokio::test]
+async fn does_not_create_a_tag_again_that_was_deleted_while_the_finish_was_stopped() {
+    let (flow, before) = conflicted(Release, "develop").await;
+    let main = flow.rev("main").await;
+    resolve(&flow).await;
+    flow.git(&["tag", "-d", "vone"]).await;
+    let result = flow.apply(resume()).await;
+    assert_applied(&result);
+    assert_eq!(
+        result.message(),
+        "Finished release 'one'. The tag 'vone' was deleted before the finish ended and was not created again."
+    );
+    let state = flow.state().await;
+    assert!(state.tags.is_empty() && state.journal.is_none());
+    assert_eq!(state.branches["main"], main);
+    assert!(!state.branches.contains_key("release/one"));
+    assert_eq!(changes(&result)[2], None);
+    assert!(before.branches.contains_key("release/one"));
 }
 
 #[tokio::test]
