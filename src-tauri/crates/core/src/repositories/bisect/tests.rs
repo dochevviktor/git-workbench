@@ -127,12 +127,20 @@ async fn keeps_linked_worktree_bisect_state_separate_and_restores_a_detached_ori
         .await;
     apply_in(runner, &input, Action::Good).await.unwrap();
     std::fs::write(linked.join("value.txt"), "local test edit").unwrap();
-    let (code, message) = expected(apply_in(runner, &input, Action::Reset).await.unwrap_err());
+    let (code, message) = expected(apply_in(runner, &input, Action::Bad).await.unwrap_err());
     assert_eq!(code, ErrorCode::InvalidRequest);
     assert_eq!(
         message,
         "Commit or stash local changes, including untracked files, before bisecting."
     );
+    // Git ends a bisect only where it can keep the edit.
+    let (code, message) = expected(apply_in(runner, &input, Action::Reset).await.unwrap_err());
+    assert_eq!(code, ErrorCode::OperationFailed);
+    assert_eq!(
+        message,
+        "The original checkout would overwrite local changes. Commit or stash them, then abort the bisect again."
+    );
+    assert!(context_of(runner, &input).await.active);
     assert_eq!(
         std::fs::read_to_string(linked.join("value.txt")).unwrap(),
         "local test edit"
@@ -333,24 +341,58 @@ async fn an_unborn_branch_cannot_be_bisected() {
 }
 
 #[tokio::test]
-async fn leaves_an_external_bisect_it_does_not_understand_to_git() {
-    let unsupported =
-        "This externally started bisect uses unsupported terms or no-checkout mode. Use Git to finish it.";
+async fn ends_a_bisect_beside_local_changes_and_keeps_them() {
     let f = fixture().await;
+    f.repository.commit_file("other.txt", "one\n", "Another file").await;
+    f.apply(Action::Start).await;
+    f.repository.write("other.txt", "staged\n");
+    f.repository.git(&["add", "other.txt"]).await;
+    f.repository.write("other.txt", "edited\n");
+    f.repository.write("untracked.txt", "keep me");
+    let context = f.read().await;
+    assert_eq!(context.can_reset, Some(true));
+    assert!(context.blocked_reason.is_some());
+    let reset = f.apply(Action::Reset).await;
+    assert_eq!((reset.active, reset.can_reset), (false, None));
+    assert_eq!(f.repository.git(&["show", ":other.txt"]).await, "staged");
+    assert_eq!(f.repository.read("other.txt"), "edited\n");
+    assert_eq!(f.repository.read("untracked.txt"), "keep me");
+    assert_eq!(f.repository.git(&["symbolic-ref", "--short", "HEAD"]).await, "main");
+}
+
+#[tokio::test]
+async fn an_external_bisect_it_does_not_understand_can_only_be_ended() {
+    let unsupported = "This externally started bisect uses unsupported terms or no-checkout mode. \
+                       Continue it with Git, or abort it here.";
+    let f = fixture().await;
+    let terms = ["bisect", "start", "--term-new=broken", "--term-old=working"];
     f.repository
-        .git(&["bisect", "start", "--term-new=broken", "--term-old=working"])
+        .git(&[&terms[..], &[f.commits[8].as_str(), f.commits[0].as_str()]].concat())
         .await;
     assert_eq!(f.read().await.blocked_reason.as_deref(), Some(unsupported));
-    f.repository.git(&["bisect", "reset"]).await;
+    assert_eq!(f.repository.head().await, f.commits[4]);
+    assert_eq!(
+        expected(f.try_apply(Action::Bad).await.unwrap_err()),
+        (ErrorCode::InvalidRequest, unsupported.to_owned())
+    );
+    assert!(!f.apply(Action::Reset).await.active);
+    assert_eq!(f.repository.git(&["symbolic-ref", "--short", "HEAD"]).await, "main");
 
     f.repository
         .git(&["bisect", "start", "--no-checkout", &f.commits[8], &f.commits[0]])
         .await;
     assert_eq!(f.read().await.blocked_reason.as_deref(), Some(unsupported));
+    // Another operation in progress has to end first.
+    let merge_head = f.input.git_dir.join("MERGE_HEAD");
+    std::fs::write(&merge_head, &f.commits[0]).unwrap();
+    assert_eq!(f.read().await.can_reset, Some(false));
     assert_eq!(
         expected(f.try_apply(Action::Reset).await.unwrap_err()),
-        (ErrorCode::InvalidRequest, unsupported.to_owned())
+        (ErrorCode::InvalidRequest, "Finish or abort the merge first.".to_owned())
     );
+    std::fs::remove_file(merge_head).unwrap();
+    assert!(!f.apply(Action::Reset).await.active);
+    assert_eq!(f.repository.git(&["for-each-ref", "refs/bisect/"]).await, "");
 }
 
 /// An external bisect with the usual terms is continued like the application's own.

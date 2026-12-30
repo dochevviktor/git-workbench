@@ -66,8 +66,15 @@ test('F26 start, mark, skip, restart, abort and first bad outcome', async () => 
     page = await app.firstWindow();
     const banner = page.getByRole('region', { name: 'Bisect', exact: true });
     await expect(banner).toContainText('Skipped:');
+    // Local changes stop the search, but not its end, which keeps them.
+    const notes = join(cwd, 'notes.txt');
+    await writeFile(notes, 'keep me');
+    await expect(banner.getByRole('alert')).toContainText('Commit or stash local changes');
+    await expect(banner.getByRole('button', { name: 'Bad', exact: true })).toBeDisabled();
     await banner.getByRole('button', { name: 'Abort', exact: true }).click();
     await expect(banner).toHaveCount(0);
+    expect(await readFile(notes, 'utf8')).toBe('keep me');
+    await rm(notes);
     expect(await run('symbolic-ref', '--short', 'HEAD')).toBe('main');
     expect(await run('show-ref')).toBe(originalRefs);
     await start();

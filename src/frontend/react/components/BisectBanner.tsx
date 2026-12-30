@@ -70,7 +70,7 @@ export function BisectBanner({
           <button
             className="button button-small"
             type="button"
-            disabled={disabled}
+            disabled={busy || (Boolean(context.blockedReason) && !context.canReset)}
             onClick={() => onAction('reset')}
           >
             Abort

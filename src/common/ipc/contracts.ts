@@ -1938,6 +1938,8 @@ export const repositoryBisectContextSchema = z.strictObject({
     .nullable(),
   candidates: z.array(z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u)).max(10000),
   blockedReason: z.string().max(4096).nullable(),
+  // An active bisect can be ended, also where `blockedReason` forbids to go on.
+  canReset: z.boolean().optional(),
   snapshot: z.string().regex(/^[0-9a-f]{64}$/u),
 });
 export const repositoryBisectActionRequestSchema = z.strictObject({

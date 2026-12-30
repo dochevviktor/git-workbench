@@ -4,8 +4,8 @@
 //! Git's own files are the only state. The context is read from the worktree's Git directory each
 //! time, so a bisect survives a restart and one started or advanced on the command line is shown as
 //! it is. Every action carries the token of the context the user saw and is refused when that
-//! context has changed, when local changes could be overwritten, or when another operation is in
-//! progress.
+//! context has changed, when there are local changes, or when another operation is in progress.
+//! Only the end of a bisect is left to Git, which keeps local changes or refuses to overwrite them.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -62,9 +62,16 @@ pub struct RepositoryBisectContext {
     pub first_bad: Option<String>,
     /// The possible answers when skipped commits prevent a unique one.
     pub candidates: Vec<String>,
-    /// Why no action is possible at present.
+    /// Why no action is possible at present, except the end of the bisect if `can_reset` says so.
     #[serde(deserialize_with = "strict::nullable")]
     pub blocked_reason: Option<String>,
+    /// Whether an active bisect can be ended here, also where `blocked_reason` forbids to go on.
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub can_reset: Option<bool>,
     pub snapshot: String,
 }
 
@@ -193,6 +200,7 @@ pub async fn read_bisect_context(runner: &dyn GitRun, input: &BisectContextInput
         pending,
     );
     let snapshot = hex::encode(Sha256::digest(serde_json::to_vec(&state)?));
+    let can_reset = (!original.is_empty()).then_some(head.is_some() && pending.is_none());
     let context = RepositoryBisectContext {
         repository_id: input.repository_id.clone(),
         active: !original.is_empty(),
@@ -204,6 +212,7 @@ pub async fn read_bisect_context(runner: &dyn GitRun, input: &BisectContextInput
         first_bad,
         candidates,
         blocked_reason,
+        can_reset,
         snapshot,
     };
     check_context(&context)?;
@@ -231,7 +240,7 @@ fn blocked_reason(
         Some("Commit or stash local changes, including untracked files, before bisecting.".to_owned())
     } else if !no_checkout.is_empty() || (!terms.is_empty() && terms != "bad\ngood") {
         Some(
-            "This externally started bisect uses unsupported terms or no-checkout mode. Use Git to finish it."
+            "This externally started bisect uses unsupported terms or no-checkout mode. Continue it with Git, or abort it here."
                 .to_owned(),
         )
     } else {
@@ -280,7 +289,8 @@ pub async fn apply_bisect_action(
             "Bisect or the checkout changed. Refresh and try again.",
         ));
     }
-    if let Some(reason) = before.blocked_reason {
+    let ends = request.action == Action::Reset && before.can_reset == Some(true);
+    if let Some(reason) = before.blocked_reason.filter(|_| !ends) {
         return Err(Error::invalid_request(reason));
     }
     if (request.action == Action::Start) == before.active {
@@ -317,6 +327,11 @@ pub async fn apply_bisect_action(
         let ambiguous =
             command.exit_code == Some(2) && !read_bisect_context(runner, input).await?.candidates.is_empty();
         if !ambiguous {
+            if request.action == Action::Reset && command.stderr.contains("would be overwritten by checkout") {
+                return Err(Error::operation_failed(
+                    "The original checkout would overwrite local changes. Commit or stash them, then abort the bisect again.",
+                ));
+            }
             let detail = if command.stderr.is_empty() {
                 command.stdout_text()
             } else {
