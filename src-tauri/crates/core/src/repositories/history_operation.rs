@@ -27,6 +27,7 @@ use crate::ipc::validate::{check, int_between, is_object_id, is_repository_id, i
 use crate::operations::{OperationHandle, OperationOutcome};
 use crate::text::{contract_len, truncate_utf16, utf16_len};
 
+use super::files_in_the_way::{refuse_overwriting_ignored, Incoming};
 use super::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, RepositoryIntegrationPreview,
 };
@@ -666,6 +667,18 @@ pub async fn run_history_operation(runner: &dyn GitRun, input: &HistoryOperation
     }
     if pick.autostash && pick.changes_snapshot != Some(reviewed.changes.snapshot.as_str()) {
         return Err(StaleHistoryOperationError.into());
+    }
+    let parent = pick.mainline_parent.unwrap_or(1) as usize - 1;
+    let (parent, commit) = (target.parents.get(parent).map(String::as_str), Some(target.id.as_str()));
+    let (from, to) = match pick.command {
+        PickCommand::CherryPick => (parent, commit),
+        PickCommand::Revert => (commit, parent),
+    };
+    let what = format!("the {}", pick.command.git_name());
+    if let Some(refusal) =
+        refuse_overwriting_ignored(runner, &context.cwd, Incoming::Change { from, to }, &what).await?
+    {
+        return Ok(OperationOutcome::failed(refusal, "").reason(FailureReason::LocalChanges));
     }
 
     let title = format!("{} '{}'", pick.command.name(), target.label());

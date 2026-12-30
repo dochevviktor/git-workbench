@@ -2676,3 +2676,31 @@ fn requests_are_validated_like_the_contract() {
     assert!(!parse::<Action>(&without(&actions[2], "confirmDiscard")));
     assert!(parse::<Action>(&without(&actions[2], "changesSnapshot")));
 }
+
+/// Git replaces an ignored file without a word when the change adds a file of that name.
+#[tokio::test]
+async fn an_ignored_file_in_the_way_stops_a_pick_and_a_revert_before_they_start() {
+    let repository = TempRepo::with_commit().await;
+    let added = repository.commit_file("built", "tracked\n", "track built").await;
+    repository.git(&["rm", "--quiet", "built"]).await;
+    let removed = repository.commit_file("other", "other\n", "stop tracking built").await;
+    repository.ignore("built");
+    repository.write("built", "mine\n");
+    let bench = Bench::new(repository);
+    let before = bench.state().await;
+    for (request, what) in [(pick(&added), "cherry-pick"), (revert(&removed), "revert")] {
+        for choice in [COMMIT, NO_COMMIT] {
+            let outcome = bench.perform(&request, choice).await;
+            assert_failed(
+                &outcome,
+                FailureReason::LocalChanges,
+                &format!(
+                    "Git ignores 'built' here, and the {what} would overwrite it, so it was not started. Move or \
+                     rename it first, then try again."
+                ),
+            );
+            assert_eq!(bench.state().await, before);
+            assert_eq!(bench.repository.read("built"), "mine\n");
+        }
+    }
+}

@@ -27,6 +27,7 @@ use crate::ipc::validate::is_reference_name;
 use crate::repositories::branch_deletion::{
     branch_in_use, deletion_command, deletion_output, forget_configuration, ReviewedBranch,
 };
+use crate::repositories::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use crate::repositories::gitflow_journal::{
     clear_git_flow_journal, read_git_flow_journal, write_git_flow_journal, GitFlowJournal, GitFlowJournalTarget,
 };
@@ -340,7 +341,15 @@ async fn start_topic(
             format!("The branch '{branch}' already exists."),
         )));
     }
-    let args = git_args!["checkout", "-b", branch.as_str(), base.target.as_str(), "--"];
+    refuse_ignored(runner, input, Incoming::Files(&base.target), "the checkout").await?;
+    let args = git_args![
+        "checkout",
+        KEEP_IGNORED,
+        "-b",
+        branch.as_str(),
+        base.target.as_str(),
+        "--"
+    ];
     match run_git(runner, input, args, None).await {
         Ok(result) => progress.record(&result),
         Err(error) => {
@@ -630,6 +639,7 @@ async fn merge_topic(
     target: &GitFlowJournalTarget,
     progress: &mut Progress,
 ) -> Result<()> {
+    refuse_ignored(runner, input, Incoming::Merge(&journal.source.target), "the merge").await?;
     // `--commit --no-squash` override `branch.<name>.mergeOptions`, with which Git would report
     // success without having moved the branch.
     let args = git_args![
@@ -659,10 +669,7 @@ async fn run_merge(
     // was never shown.
     let kept = keep_hidden_edits(runner, &input.context.cwd, &input.context.git_dir, Threat::Merge)
         .await
-        .map_err(|error| match error.as_expected() {
-            Some(expected) => request_error(expected.message.clone()),
-            None => error,
-        })?;
+        .map_err(as_request_error)?;
     let result = run_git(runner, input, args, None).await;
     let error = match kept.put_back(runner).await.explain(result) {
         Ok(result) => {
@@ -796,6 +803,20 @@ async fn is_planned_tag(
     ))
 }
 
+/// Refuses a step that would replace files Git ignores.
+async fn refuse_ignored(
+    runner: &dyn GitRun,
+    input: &GitFlowActionInput,
+    incoming: Incoming<'_>,
+    what: &str,
+) -> Result<()> {
+    match refuse_overwriting_ignored(runner, &input.context.cwd, incoming, what).await {
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(request_error(refusal)),
+        Err(error) => Err(as_request_error(error)),
+    }
+}
+
 /// Checks out a destination at the commit it is known to have. Git runs `post-checkout` after HEAD,
 /// the index and the files are in place and returns the hook's status as its own; taking that for a
 /// failed checkout would stop the finish at the same point every time it is continued.
@@ -807,7 +828,9 @@ async fn checkout_branch(
     commit: &str,
     progress: &mut Progress,
 ) -> Result<()> {
-    match run_git(runner, input, git_args!["checkout", "--no-guess", branch, "--"], None).await {
+    refuse_ignored(runner, input, Incoming::Files(commit), "the checkout").await?;
+    let args = git_args!["checkout", KEEP_IGNORED, "--no-guess", branch, "--"];
+    match run_git(runner, input, args, None).await {
         Ok(result) => progress.record(&result),
         Err(error) => {
             if !recover(runner, input, &error, |context| is_on_branch(context, branch, commit)).await {
@@ -1067,6 +1090,14 @@ fn find_source<'a>(
 
 fn request_error(message: impl Into<String>) -> Error {
     GitFlowRequestError(message.into()).into()
+}
+
+/// Reports a refusal in its own words.
+fn as_request_error(error: Error) -> Error {
+    match error.as_expected() {
+        Some(expected) => request_error(expected.message.clone()),
+        None => error,
+    }
 }
 
 fn applied(

@@ -211,7 +211,45 @@ async fn assert_edited(repository: &TempRepo, tracked: &str) {
     assert_eq!(repository.read("untracked.txt"), "untracked\n");
 }
 
-// Edits Git was told to ignore.
+// Files and edits Git was told to ignore.
+
+/// Git replaces an ignored file without a word when the other branch tracks one of its name.
+#[tokio::test]
+async fn an_ignored_file_that_the_other_branch_tracks_stops_a_merge_and_a_rebase_before_they_start() {
+    for bench in [Bench::linear().await, Bench::divergent().await] {
+        let repository = &bench.repository;
+        repository.ignore("feature.txt");
+        repository.write("feature.txt", "mine\n");
+        let before = bench.state().await;
+        for (action, what) in [
+            (merge("default"), "merge"),
+            (merge("no-ff"), "merge"),
+            (merge("squash"), "merge"),
+            (merge("no-commit"), "merge"),
+            (rebase(), "rebase"),
+        ] {
+            assert_failed(
+                bench.run(action).await,
+                FailureReason::LocalChanges,
+                &format!(
+                    "Git ignores 'feature.txt' here, and the {what} would overwrite it, so it was not started. Move \
+                     or rename it first, then try again."
+                ),
+            );
+            assert_eq!(bench.state().await, before);
+            assert_eq!(repository.read("feature.txt"), "mine\n");
+        }
+        // The local changes are not saved for a merge that does not start.
+        edit(repository, "base.txt").await;
+        let outcome = bench.run(stashing(merge("default"))).await.unwrap();
+        assert!(
+            outcome.message.starts_with("Git ignores 'feature.txt' here"),
+            "{outcome:?}"
+        );
+        assert_edited(repository, "base.txt").await;
+        assert_eq!(bench.state().await.stashes, "");
+    }
+}
 
 /// Git takes a refused merge back with a hard reset, which replaces every such file.
 #[tokio::test]

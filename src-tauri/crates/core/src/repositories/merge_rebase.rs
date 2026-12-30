@@ -24,6 +24,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::ipc::strict;
 use crate::ipc::validate::{check, is_object_id, is_repository_id, is_snapshot, len_between, Validate, Validation};
 use crate::operations::{OperationHandle, OperationOutcome};
+use crate::repositories::files_in_the_way::{refuse_overwriting_ignored, Incoming};
 use crate::repositories::history_operation::{keep_hidden_edits, KeptEdits, Threat};
 use crate::repositories::integration_preview::{
     preview_integration, IntegrationKind, IntegrationPreviewInput, IntegrationPreviewState,
@@ -361,6 +362,13 @@ pub async fn run_merge_rebase(
             "",
         )
         .reason(FailureReason::LocalChanges));
+    }
+    let (incoming, what) = match action.kind() {
+        MergeRebaseKind::Merge => (Incoming::Merge(&source_commit), "the merge"),
+        MergeRebaseKind::Rebase => (Incoming::Rebase(&source_commit), "the rebase"),
+    };
+    if let Some(refusal) = refuse_overwriting_ignored(runner, &input.cwd, incoming, what).await? {
+        return Ok(OperationOutcome::failed(refusal, "").reason(FailureReason::LocalChanges));
     }
 
     // Set once Git has done the work, so a later error is known to come from putting the saved

@@ -10,8 +10,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::{
-    InteractiveRebaseRequestError, RepositoryInteractiveRebaseCommand as Command, RepositoryInteractiveRebaseCommit,
-    RepositoryInteractiveRebasePlan, RepositoryInteractiveRebaseRequest,
+    InteractiveRebaseRequestError, RepositoryInteractiveRebaseBranch, RepositoryInteractiveRebaseCommand as Command,
+    RepositoryInteractiveRebaseCommit, RepositoryInteractiveRebasePlan, RepositoryInteractiveRebaseRequest,
 };
 use crate::repositories::pending_operation::is_javascript_whitespace;
 use crate::repositories::rebase_sequence_editor::{shell_quote, SequencePlan, SequenceReplacement, MERGE_PLACEHOLDER};
@@ -329,6 +329,31 @@ pub(super) fn build_plan(
         });
     }
     Ok(document)
+}
+
+/// The commit the rebase starts from. Git leaves the first picks alone while they stand on what they
+/// stood on before, and everything they wrote stays in the files.
+pub(super) fn unchanged_base<'a>(
+    plan: &'a RepositoryInteractiveRebasePlan,
+    rows: &'a [Row],
+    update_refs: bool,
+) -> Option<&'a str> {
+    let mut base = plan.onto_commit_id.as_deref();
+    if plan.merge_commit_count > 0 || base.is_none() {
+        return base;
+    }
+    for row in rows {
+        if row.action != Command::Pick || row.parents.first().map(String::as_str) != base {
+            break;
+        }
+        base = Some(&row.commit_id);
+        let moves_a_branch =
+            |branch: &RepositoryInteractiveRebaseBranch| !branch.checked_out && branch.commit_id == row.commit_id;
+        if update_refs && plan.dependent_branches.iter().any(moves_a_branch) {
+            break;
+        }
+    }
+    base
 }
 
 /// The rebase command. Every setting of the repository that could change what a reviewed plan

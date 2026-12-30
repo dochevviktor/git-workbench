@@ -187,8 +187,9 @@ async fn measures_checkout_process_work_with_1000_local_branches() {
         assert_eq!(applied(&ended)["head"]["name"], name);
         // The original's bound is nine. The reference service lists branches, tags and
         // remote-tracking branches with three commands where the original used one; the facade
-        // adds none: the head (2), the list (5) and the status, the checkout, the head again (2).
+        // adds none: the head (2), the list (5) and the status, the files that the checkout brings
+        // (ignored ones may be in their way), the checkout, the head again (2).
         let commands = recording.take();
-        assert!(commands.len() <= 11, "{} commands: {commands:?}", commands.len());
+        assert!(commands.len() <= 12, "{} commands: {commands:?}", commands.len());
     }
 }

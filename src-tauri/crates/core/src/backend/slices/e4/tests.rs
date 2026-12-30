@@ -1166,6 +1166,196 @@ async fn a_fast_forward_that_would_replace_local_files_says_so_and_changes_nothi
     }
 }
 
+/// A site where the remote added `built`, which is ignored here and there all the same.
+async fn with_an_ignored_file(diverged: bool) -> Site {
+    let site = Site::published().await;
+    let peer = site.fixture.peer("peer").await;
+    if diverged {
+        site.fixture.local.commit_file("local.txt", "local\n", "local").await;
+    }
+    site.fixture.peer_commit(&peer, "built", "remote\n", "remote").await;
+    site.fixture.local.ignore("built");
+    site.fixture.local.write("built", "mine\n");
+    site
+}
+
+/// Git replaces an ignored file without a word when the commits it brings track one of that name.
+#[tokio::test]
+async fn an_ignored_file_that_the_remote_tracks_stops_a_pull_and_a_fast_forward_before_a_file_changes() {
+    for (diverged, rebase) in [
+        (false, None),
+        (false, Some(false)),
+        (false, Some(true)),
+        (true, Some(false)),
+        (true, Some(true)),
+    ] {
+        let site = with_an_ignored_file(diverged).await;
+        let before = site.fixture.local.head().await;
+        let mut request = json!({ "kind": "pull", "prune": false });
+        if let Some(rebase) = rebase {
+            request["rebase"] = json!(rebase);
+        }
+        let refused = site.network(request.clone()).await;
+        assert_eq!(refused.status, OperationStatus::Failed, "{refused:?}");
+        assert_eq!(refused.failure_reason, Some(FailureReason::LocalChanges));
+        assert_eq!(
+            refused.message,
+            "Git ignores 'built' here, and the pull would overwrite it, so it was not started. Move or rename it \
+             first, then try again."
+        );
+        assert_eq!(site.fixture.local.head().await, before);
+        assert_eq!(site.fixture.local.read("built"), "mine\n");
+        assert_eq!(site.recovery().await.pending_operation, None);
+
+        // Out of the way, the same pull completes.
+        std::fs::remove_file(site.fixture.local.path.join("built")).unwrap();
+        let pulled = site.network(request).await;
+        assert_eq!(pulled.status, OperationStatus::Succeeded, "{pulled:?}");
+        assert_eq!(site.fixture.local.read("built"), "remote\n");
+    }
+
+    let site = with_an_ignored_file(false).await;
+    let before = site.fixture.local.head().await;
+    let snapshot = site.references().await.snapshot;
+    let refused = site
+        .network(json!({ "kind": "fast-forward", "fullName": "refs/heads/main", "snapshot": snapshot }))
+        .await;
+    assert_eq!(refused.status, OperationStatus::Failed, "{refused:?}");
+    assert_eq!(
+        refused.message,
+        "Git ignores 'built' here, and the fast-forward would overwrite it, so it was not started. Move or rename \
+         it first, then try again."
+    );
+    assert_eq!(site.fixture.local.head().await, before);
+    assert_eq!(site.fixture.local.read("built"), "mine\n");
+}
+
+/// The pull is carried out in steps, and each has to do what `git pull` does.
+#[tokio::test]
+async fn a_pull_ends_as_git_pull_does() {
+    let site = Site::published().await;
+    let peer = site.fixture.peer("peer").await;
+    let local = &site.fixture.local;
+    let up_to_date = site.network(json!({ "kind": "pull", "prune": false })).await;
+    assert_eq!(up_to_date.status, OperationStatus::Succeeded, "{up_to_date:?}");
+    assert_eq!(up_to_date.message, "Already up to date.");
+
+    site.fixture.peer_commit(&peer, "one.txt", "one\n", "one").await;
+    let forwarded = site.network(json!({ "kind": "pull", "prune": false })).await;
+    assert_eq!(forwarded.message, "Fast-forwarded to the upstream branch.");
+    assert!(
+        site.git(&["reflog", "-1", "--format=%gs"])
+            .await
+            .starts_with("pull --progress --ff-only"),
+        "the reflog names the pull"
+    );
+
+    // A merge names the branch and where it came from.
+    local.commit_file("local.txt", "local\n", "local").await;
+    site.fixture.peer_commit(&peer, "two.txt", "two\n", "two").await;
+    let diverged = site.network(json!({ "kind": "pull", "prune": false })).await;
+    assert_eq!(
+        diverged.failure_reason,
+        Some(FailureReason::NotFastForward),
+        "{diverged:?}"
+    );
+    assert_eq!(
+        diverged.message,
+        "The upstream branch has diverged, so a fast-forward pull is not possible. Choose Merge or Rebase, then \
+         resolve any conflicts in Recovery."
+    );
+    let merged = site
+        .network(json!({ "kind": "pull", "rebase": false, "prune": false }))
+        .await;
+    assert_eq!(merged.message, "Pulled remote changes.", "{merged:?}");
+    assert!(merged.output.contains("two.txt"), "{merged:?}");
+    assert_eq!(
+        merged.command,
+        "git fetch --progress --no-auto-gc --no-all && git merge --progress --no-autostash --ff \
+         --no-overwrite-ignore FETCH_HEAD"
+    );
+    let subject = site.git(&["show", "-s", "--format=%s", "HEAD"]).await;
+    assert_eq!(
+        subject,
+        format!(
+            "Merge branch 'main' of {}",
+            text(&site.fixture.remote).trim_end_matches(".git")
+        )
+    );
+
+    // The remote dropped a commit that is still below the ones made here: it is not applied again.
+    site.git(&["push", "--quiet"]).await;
+    local.git_in(&peer, &["pull", "--quiet"]).await;
+    let kept = local.git_in(&peer, &["rev-parse", "HEAD"]).await;
+    site.fixture
+        .peer_commit(&peer, "dropped.txt", "dropped\n", "dropped")
+        .await;
+    site.network(json!({ "kind": "pull", "prune": false })).await;
+    local.commit_file("mine.txt", "mine\n", "mine").await;
+    local.git_in(&peer, &["reset", "--quiet", "--hard", &kept]).await;
+    local
+        .git_in(&peer, &["commit", "--quiet", "--allow-empty", "-m", "instead"])
+        .await;
+    local.git_in(&peer, &["push", "--quiet", "--force"]).await;
+    let rebased = site
+        .network(json!({ "kind": "pull", "rebase": true, "prune": false }))
+        .await;
+    assert_eq!(rebased.message, "Pulled changes with rebase.", "{rebased:?}");
+    assert_eq!(
+        site.git(&["log", "-3", "--format=%s"])
+            .await
+            .lines()
+            .take(2)
+            .collect::<Vec<_>>(),
+        ["mine", "instead"]
+    );
+    assert!(!local.path.join("dropped.txt").exists());
+}
+
+/// With `submodule.recurse`, `git pull` checks out the commits that the new files record.
+#[tokio::test]
+async fn a_pull_updates_submodules_when_the_repository_asks_for_it() {
+    let site = Site::published().await;
+    let local = &site.fixture.local;
+    let child = TempRepo::with_commit().await;
+    let first = child.head().await;
+    let second = child.commit_file("second.txt", "second\n", "second").await;
+    let file = ["-c", "protocol.file.allow=always"];
+    site.git(&[&file[..], &["submodule", "--quiet", "add", text(&child.path), "module"]].concat())
+        .await;
+    site.git(&["commit", "--quiet", "-m", "add module"]).await;
+    site.git(&["push", "--quiet"]).await;
+    let peer = site.fixture.peer("peer").await;
+    let gitlink = format!("160000,{first},module");
+    local.git_in(&peer, &["update-index", "--cacheinfo", &gitlink]).await;
+    local.git_in(&peer, &["commit", "--quiet", "-m", "older module"]).await;
+    local.git_in(&peer, &["push", "--quiet"]).await;
+
+    let module = local.path.join("module");
+    for (recurses, checked_out) in [("false", &second), ("true", &first)] {
+        site.git(&["config", "submodule.recurse", recurses]).await;
+        let pulled = site.network(json!({ "kind": "pull", "prune": false })).await;
+        assert_eq!(pulled.status, OperationStatus::Succeeded, "{pulled:?}");
+        assert_eq!(
+            local.git_in(&module, &["rev-parse", "HEAD"]).await,
+            *checked_out,
+            "{recurses}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_pull_without_an_upstream_says_what_is_missing() {
+    let site = Site::published().await;
+    site.git(&["checkout", "--quiet", "-b", "topic"]).await;
+    let nothing = site.network(json!({ "kind": "pull", "prune": false })).await;
+    assert_eq!(nothing.failure_reason, Some(FailureReason::NoUpstream), "{nothing:?}");
+    site.git(&["push", "--quiet", "-u", "origin", "topic"]).await;
+    site.git(&["push", "--quiet", "origin", "--delete", "topic"]).await;
+    let gone = site.network(json!({ "kind": "pull", "prune": false })).await;
+    assert_eq!(gone.failure_reason, Some(FailureReason::NotFound), "{gone:?}");
+}
+
 #[tokio::test]
 async fn pulls_an_explicit_source_and_preserves_saved_local_edits() {
     for rebase in [false, true] {

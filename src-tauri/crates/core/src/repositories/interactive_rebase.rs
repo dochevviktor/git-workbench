@@ -19,6 +19,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::files_in_the_way::{refuse_overwriting_ignored, Incoming};
 use super::interactive_rebase_artifacts::{
     cleanup_interactive_rebase_artifacts, create_interactive_rebase_artifacts, read_rebase_backups, rebase_backup_ref,
     write_rebase_plan, RepositoryRebaseBackup, INTERACTIVE_REBASE_ARTIFACT_ROOT,
@@ -45,8 +46,8 @@ use crate::text::{contract_len, truncate_utf16};
 mod plan;
 
 use plan::{
-    apply_autosquash, build_plan, collect_message_contents, rebase_args, validate_actions, validate_merge_plan,
-    validate_rows,
+    apply_autosquash, build_plan, collect_message_contents, rebase_args, unchanged_base, validate_actions,
+    validate_merge_plan, validate_rows,
 };
 
 const PLAN_READ_TIMEOUT_MS: u64 = 15_000;
@@ -804,6 +805,11 @@ pub async fn run_interactive_rebase(
         rows = apply_autosquash(&rows, &current.commits);
     }
     validate_actions(&rows)?;
+    let kept = unchanged_base(&current, &rows, request.update_refs == Some(true));
+    if let Some(refusal) = refuse_overwriting_ignored(runner, context.cwd, Incoming::Replay(kept), "the rebase").await?
+    {
+        return Ok(OperationOutcome::failed(refusal, "").reason(FailureReason::LocalChanges));
+    }
 
     let backup = Backup {
         runner,

@@ -37,6 +37,9 @@ pub use actions::{apply_submodule_action, apply_to_submodule_context};
 pub use comparison::read_submodule_comparison;
 pub use read::read_submodule_context;
 
+pub(super) use actions::has_entries;
+pub(super) use read::read_child_head;
+
 const READ_TIMEOUT_MS: u64 = 15_000;
 const READ_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 

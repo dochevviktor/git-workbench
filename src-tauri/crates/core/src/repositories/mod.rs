@@ -56,6 +56,7 @@ pub mod conflict;
 pub mod recovery;
 
 mod branch_deletion;
+pub(crate) mod files_in_the_way;
 pub mod reference;
 
 pub mod complete_stash;

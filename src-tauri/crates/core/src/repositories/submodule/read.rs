@@ -791,7 +791,7 @@ pub(super) async fn read_sources(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<
 
 /// The commit checked out in the child, or `None` when the directory is not a repository of its
 /// own. An existing empty submodule directory otherwise discovers the parent repository's `HEAD`.
-pub(super) async fn read_child_head(runner: &dyn GitRun, child_cwd: &Path) -> Result<Option<String>> {
+pub(in crate::repositories) async fn read_child_head(runner: &dyn GitRun, child_cwd: &Path) -> Result<Option<String>> {
     let marker = tokio::fs::symlink_metadata(child_cwd.join(".git")).await?;
     if marker.is_symlink() {
         return Ok(None);

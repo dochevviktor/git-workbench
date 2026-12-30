@@ -119,7 +119,7 @@ async fn runs_the_steps_of_a_release_in_order() {
             source.as_str()
         ]
     };
-    let checkout = |target: &str| crate::git_args!["checkout", "--no-guess", target, "--"];
+    let checkout = |target: &str| crate::git_args!["checkout", "--no-overwrite-ignore", "--no-guess", target, "--"];
     let expected = [
         checkout("main"),
         merge("main"),
@@ -563,4 +563,21 @@ async fn refuses_a_tag_message_whose_journal_could_not_be_read_back() {
     flow.assert_finished(&before, Release, &DEFAULTS).await;
     let stored = flow.git(&["tag", "--list", "--format=%(contents)", "vone"]).await;
     assert!(stored == text, "the whole message is in the tag");
+}
+
+/// Git replaces an ignored file without a word where a branch has a file of that name.
+#[tokio::test]
+async fn an_ignored_file_that_a_destination_tracks_stops_the_finish_and_can_be_moved_away() {
+    let flow = Flow::with_topic(Feature).await;
+    flow.commit_on("develop", "built", "tracked\n").await;
+    flow.repository.ignore("built");
+    flow.repository.write("built", "mine\n");
+    let refused = flow.apply(finish(Feature, "one")).await;
+    assert_blocked(
+        &refused,
+        Reason::Other,
+        "Git ignores 'built' here, and the checkout would overwrite it, so it was not started. Move or rename it \
+         first, then try again.",
+    );
+    assert_eq!(flow.read("built"), "mine\n");
 }

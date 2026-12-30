@@ -20,6 +20,7 @@ use crate::ipc::validate::is_repository_id;
 use crate::repositories::branch_deletion::{
     branch_in_use, branches_changed, deletion_command, deletion_output, forget_configuration, ReviewedBranch,
 };
+use crate::repositories::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use crate::repositories::network::{classify_network_failure, last_fetched_commit, ProgressCollector};
 use crate::repositories::remote::is_allowed_remote_url;
 use crate::repositories::signing::RepositorySigningMode;
@@ -169,6 +170,13 @@ pub async fn apply_reference_action(
             if latest.snapshot != input.snapshot {
                 return blocked(input, ActionRefusal::new(Reason::Other, REMOTE_DELETED_ONLY));
             }
+        }
+    }
+
+    if let Some(target) = checkout_target(&context, action).filter(|_| input.context.head.commit.is_some()) {
+        let incoming = Incoming::Files(target);
+        if let Some(refusal) = refuse_overwriting_ignored(runner, cwd, incoming, "the checkout").await? {
+            return blocked(input, ActionRefusal::new(Reason::LocalChanges, refusal));
         }
     }
 
@@ -346,6 +354,23 @@ pub async fn apply_reference_action(
         head: read_head(runner, cwd).await?,
         requires_recovery: None,
     })
+}
+
+/// The revision whose files a checkout brings.
+fn checkout_target<'a>(context: &'a RepositoryReferenceContext, action: &'a Action) -> Option<&'a str> {
+    match action {
+        Action::CreateBranch {
+            checkout: true,
+            start_point,
+            ..
+        } => resolve_start_point(context, start_point),
+        Action::CheckoutBranch { full_name, .. } => {
+            find_branch(context, full_name).map(|branch| branch.target.as_str())
+        }
+        Action::CheckoutRemoteBranch { full_name, .. } => Some(full_name),
+        Action::CheckoutCommit { commit_id, .. } => Some(commit_id),
+        _ => None,
+    }
 }
 
 /// Whether a checkout that Git reported as failed has nevertheless moved HEAD to what was asked for.
@@ -699,7 +724,7 @@ fn plan_action(
                 RepositoryReferenceTracking::Auto => None,
             };
             if *checkout {
-                let mut args = git_args!["checkout", "-b", name.as_str()];
+                let mut args = git_args!["checkout", KEEP_IGNORED, "-b", name.as_str()];
                 args.extend(tracking);
                 args.extend(git_args![revision, "--"]);
                 ActionPlan::write(args, format!("Created and checked out '{name}'."))
@@ -758,7 +783,7 @@ fn plan_action(
         Action::CheckoutBranch { full_name, .. } => {
             let name = branch(full_name)?;
             ActionPlan::write(
-                git_args!["checkout", "--no-guess", name, "--"],
+                git_args!["checkout", KEEP_IGNORED, "--no-guess", name, "--"],
                 format!("Checked out '{name}'."),
             )
         }
@@ -768,12 +793,20 @@ fn plan_action(
                 return Err(not_found("That remote branch is no longer in this repository."));
             }
             ActionPlan::write(
-                git_args!["checkout", "-b", name.as_str(), "--track", full_name.as_str(), "--"],
+                git_args![
+                    "checkout",
+                    KEEP_IGNORED,
+                    "-b",
+                    name.as_str(),
+                    "--track",
+                    full_name.as_str(),
+                    "--"
+                ],
                 format!("Checked out '{name}' tracking '{remote}'."),
             )
         }
         Action::CheckoutCommit { commit_id, .. } => ActionPlan::write(
-            git_args!["checkout", "--detach", commit_id.as_str(), "--"],
+            git_args!["checkout", KEEP_IGNORED, "--detach", commit_id.as_str(), "--"],
             format!("Checked out {} with a detached HEAD.", truncate_utf16(commit_id, 7)),
         ),
         Action::CreateTag {

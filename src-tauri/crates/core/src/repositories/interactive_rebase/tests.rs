@@ -2501,3 +2501,39 @@ fn requests_accept_exactly_what_the_contract_allows() {
         json!({ "id": id, "ontoCommitId": null, "quickAction": { "commitId": "c", "action": "edit" } })
     ));
 }
+
+/// Git writes the files of every commit it applies again over ignored ones, without a word.
+#[tokio::test]
+async fn an_ignored_file_in_the_way_stops_the_rebase_only_when_its_commit_is_applied_again() {
+    let f = Fixture::new().await;
+    f.git(&["rm", "--quiet", "alpha.txt"]).await;
+    f.git(&["commit", "--quiet", "-m", "Stop tracking alpha.txt"]).await;
+    f.repository.commit_file("last.txt", "last\n", "Last").await;
+    f.repository.ignore("alpha.txt");
+    f.repository.write("alpha.txt", "mine\n");
+    let before = f.head().await;
+
+    let plan = f.plan(Some(&f.base)).await;
+    let mut rows: Vec<Row> = plan.commits.iter().map(Row::from).collect();
+    // Rows are newest first: this rewords the first commit after the one that added the file.
+    let beta = rows.len() - 2;
+    rows[beta].action = Reword;
+    rows[beta].subject = "Add Beta again".to_owned();
+    let outcome = f.start(&request(&plan, rows)).await.unwrap();
+    assert_stopped(
+        &outcome,
+        FailureReason::LocalChanges,
+        "Git ignores 'alpha.txt' here, and the rebase would overwrite it, so it was not started. Move or rename it \
+         first, then try again.",
+    );
+    assert_eq!(f.head().await, before);
+    assert_eq!(f.repository.read("alpha.txt"), "mine\n");
+    assert!(f.git(&["for-each-ref", "refs/git-workbench"]).await.is_empty());
+
+    // Git leaves everything before the first changed commit alone.
+    let mut rows: Vec<Row> = plan.commits.iter().map(Row::from).collect();
+    rows[0].action = Reword;
+    rows[0].subject = "The last one".to_owned();
+    assert_completed(&f.start(&request(&plan, rows)).await.unwrap());
+    assert_eq!(f.repository.read("alpha.txt"), "mine\n");
+}

@@ -46,7 +46,7 @@ use super::stash_application::journal_file::{
 };
 use super::stash_application::{
     abort_stash_application, begin_stash_application, finish_stash_application, forget_refused_stash_application,
-    read_stash_application, refuse_hidden_edits_in_stash, return_from_stash_checkout, StashCheckoutOrigin,
+    read_stash_application, refuse_stash_over_edits, return_from_stash_checkout, StashCheckoutOrigin,
 };
 use super::working_snapshot::create_working_snapshot;
 use super::working_tree::{
@@ -1191,7 +1191,7 @@ pub async fn recover(
                 ));
             }
             if let Some(commit_id) = &copy.commit_id {
-                refuse_hidden_edits_in_stash(runner, context.cwd, commit_id).await?;
+                refuse_stash_over_edits(runner, context.cwd, commit_id).await?;
             }
             save(context, &with_pending(&state.copies, true, |item| item.id == copy.id)).await?;
             reapply(runner, context, copy, false).await?;

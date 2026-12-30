@@ -159,6 +159,13 @@ impl TempRepo {
         path
     }
 
+    /// Makes Git ignore what matches `pattern`, without a file of the repository that says so.
+    pub fn ignore(&self, pattern: &str) {
+        let exclude = self.git_dir().join("info/exclude");
+        std::fs::create_dir_all(exclude.parent().expect("a folder")).expect("the folder exists");
+        std::fs::write(exclude, format!("{pattern}\n")).expect("the pattern is written");
+    }
+
     pub fn read(&self, relative: &str) -> String {
         std::fs::read_to_string(self.path.join(relative)).expect("a readable fixture file")
     }

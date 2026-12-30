@@ -19,6 +19,7 @@ use crate::git::{AuthPolicy, RunOptions};
 use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
+use crate::repositories::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use crate::repositories::interactive_rebase::has_conflicts;
 use crate::repositories::network::{
     check_branch_name, last_fetched_commit, plan_network_operation, refused_fast_forward, run_network_operation,
@@ -580,8 +581,15 @@ async fn fast_forward(
         }
         Err(error) => return Err(error),
     }
+    if branch.is_head {
+        let incoming = Incoming::Files(&target);
+        let refusal = refuse_overwriting_ignored(runner.as_ref(), cwd, incoming, "the fast-forward").await?;
+        if let Some(refusal) = refusal {
+            return Ok(OperationOutcome::failed(refusal, fetch.output).reason(FailureReason::LocalChanges));
+        }
+    }
     let args = if branch.is_head {
-        git_args!["merge", "--ff-only", "--no-autostash", &target]
+        git_args!["merge", "--ff-only", "--no-autostash", KEEP_IGNORED, &target]
     } else {
         git_args![
             "update-ref",

@@ -17,6 +17,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use self::journal_file::{read_regular_file, remove_if_present, temporary_sibling, write_new_private_file, LiteralOne};
+use super::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use super::history_operation::{read_hidden_edits, shown_hidden_edits, HiddenEdit, HIDDEN_LISTING_LIMIT};
 use super::staging::{nul_terminated, shown_paths};
 use super::working_tree::is_revision_path;
@@ -262,12 +263,13 @@ fn among<'a>(mut edits: Vec<HiddenEdit>, paths: impl Iterator<Item = &'a String>
 }
 
 /// Refuses to apply the stash commit `source` while it changes a file with an edit that Git was
-/// told to ignore. [`begin_stash_application`] does this itself; a caller that changes something
-/// before it asks first.
+/// told to ignore, or has a file where one is that Git ignores. [`begin_stash_application`] does
+/// this itself; a caller that changes something before it asks first.
 ///
-/// Git would refuse too, but only after the application is recorded, and with words about local
-/// changes that no list shows. Aborting the application would then restore the file over the edit.
-pub(super) async fn refuse_hidden_edits_in_stash(runner: &dyn GitRun, cwd: &Path, source: &str) -> Result<()> {
+/// Git replaces an ignored file without a word. It would refuse the rest too, but only after the
+/// application is recorded, and with words about local changes that no list shows. Aborting the
+/// application would then restore the file over the edit.
+pub(super) async fn refuse_stash_over_edits(runner: &dyn GitRun, cwd: &Path, source: &str) -> Result<()> {
     let edits = async {
         let edits = hidden_edits(runner, cwd).await?;
         if edits.is_empty() {
@@ -278,7 +280,15 @@ pub(super) async fn refuse_hidden_edits_in_stash(runner: &dyn GitRun, cwd: &Path
         Ok::<_, Error>(among(edits, paths.iter()))
     };
     match edits.await {
-        Ok(edits) if edits.is_empty() => Ok(()),
+        Ok(edits) if edits.is_empty() => {
+            let incoming = Incoming::Stash(source);
+            match refuse_overwriting_ignored(runner, cwd, incoming, "applying the stash").await? {
+                Some(refusal) => Err(Error::operation_failed(format!(
+                    "{refusal} The saved changes are retained."
+                ))),
+                None => Ok(()),
+            }
+        }
         Ok(edits) => Err(Error::operation_failed(format!(
             "Git is set to ignore changes to {}, which the saved changes also contain, so they were not applied. \
              Clear that setting with git update-index (--no-assume-unchanged or --no-skip-worktree), then commit, \
@@ -324,7 +334,7 @@ pub async fn begin_stash_application(
         .text()
         .trim()
         .to_owned();
-    refuse_hidden_edits_in_stash(runner, cwd, source).await?;
+    refuse_stash_over_edits(runner, cwd, source).await?;
     let changed = stash_paths(runner, source, &listing).await?;
     let head_tree = runner
         .run(
@@ -660,7 +670,13 @@ pub async fn return_from_stash_checkout(runner: &dyn GitRun, cwd: &Path, git_dir
         .await?;
         runner
             .run(
-                &git_args!["checkout", "--no-recurse-submodules", origin.branch.as_str(), "--"],
+                &git_args![
+                    "checkout",
+                    "--no-recurse-submodules",
+                    KEEP_IGNORED,
+                    origin.branch.as_str(),
+                    "--"
+                ],
                 options.clone(),
             )
             .await?;
@@ -693,7 +709,7 @@ pub async fn return_from_stash_checkout(runner: &dyn GitRun, cwd: &Path, git_dir
             "The original branch has local changes. Review them and continue the stash application; the saved stash is retained.",
         ));
     }
-    refuse_hidden_edits_in_stash(runner, cwd, &journal.source).await?;
+    refuse_stash_over_edits(runner, cwd, &journal.source).await?;
     runner
         .run(
             &git_args!["stash", "apply", "--index", journal.source.as_str()],

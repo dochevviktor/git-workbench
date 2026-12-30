@@ -684,7 +684,7 @@ pub(super) async fn refuse_unrelated_repository(
 }
 
 /// The directory exists and is not empty.
-pub(super) async fn has_entries(directory: &Path) -> Result<bool> {
+pub(in crate::repositories) async fn has_entries(directory: &Path) -> Result<bool> {
     match tokio::fs::read_dir(directory).await {
         Ok(mut entries) => Ok(entries.next_entry().await?.is_some()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),

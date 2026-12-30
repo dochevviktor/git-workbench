@@ -118,11 +118,15 @@ async fn return_to_origin(repository: &TempRepo) -> Result<()> {
     return_from_stash_checkout(&*repository.runner, &repository.path, &repository.git_dir()).await
 }
 
-/// Every command runs within `timeout_ms` and 4 MiB of output, except the listings of files.
+/// Every command runs within `timeout_ms` and 4 MiB of output, except the listings of files and the
+/// search for ignored files in the way.
 #[track_caller]
 fn assert_limits(observed: &Observed, timeout_ms: u64) {
     for (command, options) in observed.commands().iter().zip(observed.options()) {
         let (timeout_ms, limit) = match command.as_str() {
+            command if command.starts_with("diff-tree -r -z --raw") || command.starts_with("ls-files --others") => {
+                (120_000, 256)
+            }
             "ls-files -v -z" => (120_000, 64),
             command
                 if ["ls-files ", "ls-tree ", "diff-tree ", "show -s "]
@@ -136,6 +140,11 @@ fn assert_limits(observed: &Observed, timeout_ms: u64) {
         assert_eq!(options.timeout_ms, Some(timeout_ms), "{command}");
         assert_eq!(options.max_output_bytes, Some(limit * 1024 * 1024), "{command}");
     }
+}
+
+/// The command that lists what one part of a stash writes: its working files, or with `^2` its index.
+fn incoming(source: &str, part: &str) -> String {
+    format!("diff-tree -r -z --raw --no-renames --diff-filter=AMT {source}^1 {source}{part} --")
 }
 
 /// Saves every local change, untracked files included, and returns the stash commit.
@@ -237,6 +246,10 @@ async fn records_the_rollback_scope_before_the_stash_is_applied() {
         [
             "rev-parse --verify HEAD".to_owned(),
             "ls-files -v -z".to_owned(),
+            incoming(&source, ""),
+            incoming(&source, "^2"),
+            "ls-files --others --ignored --exclude-standard -z -- :(top,literal)base.txt :(top,literal)staged.txt"
+                .to_owned(),
             format!("show -s --format=%P {source}"),
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source} --"),
             format!("diff-tree --no-commit-id --name-only --no-renames -r -z {source}^1 {source}^2 --"),
@@ -524,6 +537,22 @@ async fn does_not_start_over_a_staged_file_that_is_missing_on_disk() {
     repository.git(&["restore", "added.txt"]).await;
     repository.git(&["rm", "--quiet", "--force", "added.txt"]).await;
     begin(&repository, &source, None).await.unwrap();
+}
+
+/// Git replaces an ignored file without a word when the stash holds an added file of that name.
+#[tokio::test]
+async fn does_not_start_over_an_ignored_file() {
+    let (repository, _, source) = mixed_stash().await;
+    repository.ignore("added.txt");
+    repository.write("added.txt", "mine\n");
+    let refused = begin(&repository, &source, None).await.unwrap_err();
+    assert_eq!(
+        message(&refused),
+        "Git ignores 'added.txt' here, and applying the stash would overwrite it, so it was not started. Move or \
+         rename it first, then try again. The saved changes are retained."
+    );
+    assert!(!journal_path(&repository).exists());
+    assert_eq!(repository.read("added.txt"), "mine\n");
 }
 
 #[tokio::test]
@@ -851,11 +880,14 @@ async fn returning_restores_the_original_branch_with_its_index_and_untracked_fil
                  --pathspec-file-nul"
             ),
             "update-index --force-remove -z --stdin".to_owned(),
-            "checkout --no-recurse-submodules main --".to_owned(),
+            "checkout --no-recurse-submodules --no-overwrite-ignore main --".to_owned(),
             "rev-parse --verify HEAD".to_owned(),
             "symbolic-ref --quiet HEAD".to_owned(),
             "status --porcelain --untracked-files=no --ignore-submodules=all".to_owned(),
             "ls-files -v -z".to_owned(),
+            incoming(&source, ""),
+            incoming(&source, "^2"),
+            "ls-files --others --ignored --exclude-standard -z -- :(top,literal)base.txt".to_owned(),
             format!("stash apply --index {source}"),
         ]
     );
@@ -1020,6 +1052,9 @@ async fn resumes_an_interrupted_return_without_rolling_back_twice() {
             "symbolic-ref --quiet HEAD".to_owned(),
             "status --porcelain --untracked-files=no --ignore-submodules=all".to_owned(),
             "ls-files -v -z".to_owned(),
+            incoming(&source, ""),
+            incoming(&source, "^2"),
+            "ls-files --others --ignored --exclude-standard -z -- :(top,literal)base.txt".to_owned(),
             format!("stash apply --index {source}"),
         ]
     );

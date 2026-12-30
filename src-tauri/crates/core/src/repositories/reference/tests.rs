@@ -208,7 +208,10 @@ impl RecordingRunner {
 
     /// The recorded commands that change something: everything but the reads around an action.
     fn mutations(&self) -> Vec<Call> {
-        const READS: [&str; 7] = [
+        const READS: [&str; 10] = [
+            "cat-file",
+            "diff-tree",
+            "ls-files",
             "for-each-ref",
             "remote",
             "worktree",

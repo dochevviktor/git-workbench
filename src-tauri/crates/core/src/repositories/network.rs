@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
 use crate::error::{ErrorCode, GitCommandError};
@@ -509,30 +510,56 @@ pub async fn run_network_operation(
     handle: &OperationHandle,
     authentication: AuthPolicy,
 ) -> Result<OperationOutcome> {
+    let options = RunOptions::new(cwd).authentication(authentication);
+    match run_step(runner, &plan.args, options, handle).await {
+        Ok(result) => Ok(OperationOutcome::succeeded(
+            success_message(plan, &result),
+            display_output(&result.stdout, &result.stderr),
+        )),
+        Err(error) => failed_network_step(plan, error),
+    }
+}
+
+/// Runs one Git command and reports its progress to the operation.
+async fn run_step(
+    runner: &dyn GitRun,
+    args: &[String],
+    options: RunOptions,
+    handle: &OperationHandle,
+) -> Result<CommandResult> {
     let progress = handle.clone();
     let output = handle.clone();
     let collector = Arc::new(ProgressCollector::new(
         move |update| progress.set_progress(Some(update)),
         move |line| output.append_output(&format!("{line}\n")),
     ));
-    let options = RunOptions::new(cwd)
+    let options = options
         .timeout_ms(NETWORK_TIMEOUT_MS)
         .max_output_bytes(NETWORK_OUTPUT_LIMIT)
         .cancel(Some(handle.cancel.clone()))
-        .authentication(authentication)
         .on_stderr(collector.callback());
-
-    let result = runner.run(&plan.args, options).await;
+    let result = runner.run(args, options).await;
     collector.flush();
-    let error = match result {
-        Ok(result) => {
-            return Ok(OperationOutcome::succeeded(
-                success_message(plan, &result),
-                display_output(&result.stdout, &result.stderr),
-            ));
+    result
+}
+
+/// The outcome of a command that contacted a remote and failed.
+fn failed_network_step(plan: &NetworkPlan, error: Error) -> Result<OperationOutcome> {
+    failed_step(error, |output| {
+        let failure = classify_network_failure(plan.kind, output);
+        let leased = plan
+            .args
+            .iter()
+            .any(|argument| argument.starts_with("--force-with-lease"));
+        NetworkFailure {
+            can_force_with_lease: failure.can_force_with_lease && !leased,
+            ..failure
         }
-        Err(error) => error,
-    };
+    })
+}
+
+/// The outcome of a command that failed. `classify` reads what Git printed.
+fn failed_step(error: Error, classify: impl FnOnce(&str) -> NetworkFailure) -> Result<OperationOutcome> {
     if let Some(expected) = error
         .as_expected()
         .filter(|expected| expected.code == ErrorCode::HostingAuth)
@@ -553,18 +580,17 @@ pub async fn run_network_operation(
         return Err(error);
     };
     let output = display_output(&command.stdout, &command.stderr);
-    let failure = classify_network_failure(plan.kind, &output);
-    let leased = plan
-        .args
-        .iter()
-        .any(|argument| argument.starts_with("--force-with-lease"));
+    let failure = classify(&output);
     Ok(OperationOutcome::failed(failure.message, output)
         .reason(failure.reason)
-        .force_with_lease(failure.can_force_with_lease && !leased))
+        .force_with_lease(failure.can_force_with_lease))
 }
 
-/// Runs a planned pull like [`run_network_operation`]. When Git refuses the merge of a pull, it takes
-/// it back with a hard reset, which also replaces edits it was told to ignore; those are kept.
+/// Runs a planned pull in the steps `git pull` consists of: a fetch, and then a merge or a rebase.
+///
+/// In between, what was fetched is examined: Git would replace files it ignores with it, and one
+/// `git pull` leaves no moment to ask. When Git refuses the merge, it takes it back with a hard
+/// reset, which also replaces edits it was told to ignore; those are kept.
 pub async fn run_pull(
     runner: &dyn GitRun,
     plan: &NetworkPlan,
@@ -573,23 +599,183 @@ pub async fn run_pull(
     handle: &OperationHandle,
     authentication: AuthPolicy,
 ) -> Result<OperationOutcome> {
-    let merges = !plan
-        .args
-        .iter()
-        .any(|argument| argument == "--rebase" || argument == "--ff-only");
-    let kept = if merges {
-        keep_hidden_edits(runner, cwd, git_dir, Threat::Merge).await?
+    let has = |flag: &str| plan.args.iter().any(|argument| argument == flag);
+    let (rebases, fast_forward_only) = (has("--rebase"), has("--ff-only"));
+    // `--`, a remote and the full name of its branch, or nothing for the upstream.
+    let named = plan.args.iter().position(|argument| argument == "--");
+    let source = named.map_or(&[][..], |separator| &plan.args[separator..]);
+
+    let fork = if rebases {
+        fork_point(runner, cwd, source).await?
     } else {
-        KeptEdits::default()
+        None
     };
-    let result = run_network_operation(runner, plan, cwd, handle, authentication).await;
+    let mut fetch = git_args!["fetch", "--progress", "--no-auto-gc"];
+    if has("--prune") {
+        fetch.push("--prune".to_owned());
+    }
+    if source.is_empty() {
+        // The setting `fetch.all` is not for a pull.
+        fetch.push("--no-all".to_owned());
+    }
+    fetch.extend_from_slice(source);
+    let fetch_command = display_command(&fetch);
+    handle.set_command(&fetch_command);
+    let options = RunOptions::new(cwd).authentication(authentication);
+    let fetched = match run_step(runner, &fetch, options.clone(), handle).await {
+        Ok(result) => display_output(&result.stdout, &result.stderr),
+        Err(error) => return failed_network_step(plan, error),
+    };
+    let failed = |message: &str, reason| Ok(OperationOutcome::failed(message, fetched.as_str()).reason(reason));
+
+    let heads = fetched_heads(git_dir).await?;
+    let Some(head) = heads.first() else {
+        return if source.is_empty() && !has_upstream(runner, cwd).await? {
+            failed(NO_UPSTREAM_BRANCH, FailureReason::NoUpstream)
+        } else {
+            failed(MISSING_ON_REMOTE, FailureReason::NotFound)
+        };
+    };
+    if rebases && heads.len() > 1 {
+        return failed(
+            "This branch has several upstream branches, so it cannot be rebased. Choose a remote and a branch to pull.",
+            FailureReason::Other,
+        );
+    }
+    let fast_forwards = heads.len() == 1 && is_ancestor(runner, cwd, "HEAD", head).await?;
+    for head in &heads {
+        let incoming = match () {
+            () if fast_forwards => Incoming::Files(head),
+            () if rebases => Incoming::Rebase(head),
+            // Git refuses this one itself.
+            () if fast_forward_only => break,
+            () => Incoming::Merge(head),
+        };
+        if let Some(refusal) = refuse_overwriting_ignored(runner, cwd, incoming, "the pull").await? {
+            return failed(&refusal, FailureReason::LocalChanges);
+        }
+    }
+
+    let replays = rebases && !fast_forwards;
+    let integrate = if replays {
+        // When the upstream was rewritten, only the commits made here since then are applied again.
+        let upstream = match &fork {
+            Some(fork) if !is_ancestor(runner, cwd, fork, head).await? => fork,
+            _ => head,
+        };
+        git_args!["rebase", "--no-autostash", "--onto", head, upstream]
+    } else {
+        let mode = if rebases || fast_forward_only {
+            "--ff-only"
+        } else {
+            "--ff"
+        };
+        git_args![
+            "merge",
+            "--progress",
+            "--no-autostash",
+            mode,
+            KEEP_IGNORED,
+            "FETCH_HEAD"
+        ]
+    };
+    handle.set_command(&format!("{fetch_command} && {}", display_command(&integrate)));
+    let kept = if replays || fast_forwards {
+        KeptEdits::default()
+    } else {
+        keep_hidden_edits(runner, cwd, git_dir, Threat::Merge).await?
+    };
+    // The reflog names the pull, as after `git pull`.
+    let options = options.env("GIT_REFLOG_ACTION", plan.args.join(" "));
+    let mut result = run_step(runner, &integrate, options.clone(), handle).await;
+    if result.is_ok() && recurses_into_submodules(runner, cwd).await? {
+        let mode = if rebases { "--rebase" } else { "--checkout" };
+        let update = git_args!["submodule", "update", "--recursive", mode];
+        if let Err(error) = run_step(runner, &update, options, handle).await {
+            result = Err(error);
+        }
+    }
     let put_back = kept.put_back(runner).await;
-    let mut outcome = match result {
+    let outcome = match result {
+        Ok(result) => Ok(OperationOutcome::succeeded(
+            success_message(plan, &result),
+            display_output(&result.stdout, &result.stderr),
+        )),
+        Err(error) => failed_step(error, refused_integration),
+    };
+    let mut outcome = match outcome {
         Ok(outcome) => outcome,
         Err(error) => return Err(put_back.left.map_or(error, Error::operation_failed)),
     };
+    if !fetched.is_empty() {
+        outcome.output = format!("{fetched}\n{}", outcome.output).trim_end().to_owned();
+    }
     put_back.report(&mut outcome);
     Ok(outcome)
+}
+
+/// The commits the last fetch brought to be merged, which are not all it fetched.
+async fn fetched_heads(git_dir: &Path) -> Result<Vec<String>> {
+    let fetched = tokio::fs::read(git_dir.join("FETCH_HEAD")).await?;
+    Ok(String::from_utf8_lossy(&fetched)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let commit = fields.next().filter(|commit| is_object_id(commit))?;
+            (fields.next() == Some("")).then(|| commit.to_owned())
+        })
+        .collect())
+}
+
+/// Where the branch left the upstream it is about to be rebased on, as `git pull --rebase` finds it:
+/// by what the upstream was here before, so it is asked before the fetch.
+async fn fork_point(runner: &dyn GitRun, cwd: &Path, source: &[String]) -> Result<Option<String>> {
+    let upstream = match source {
+        [_, remote, branch] => {
+            let branch = branch.strip_prefix(LOCAL_BRANCH_PREFIX).unwrap_or(branch);
+            format!("refs/remotes/{remote}/{branch}")
+        }
+        _ => "@{upstream}".to_owned(),
+    };
+    let args = git_args!["merge-base", "--fork-point", upstream, "HEAD"];
+    match runner.run(&args, RunOptions::new(cwd)).await {
+        Ok(result) => Ok(Some(result.line()).filter(|commit| is_object_id(commit))),
+        Err(error) if error.is_git_command() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+async fn is_ancestor(runner: &dyn GitRun, cwd: &Path, ancestor: &str, commit: &str) -> Result<bool> {
+    let args = git_args!["merge-base", "--is-ancestor", ancestor, commit];
+    match runner.run(&args, RunOptions::new(cwd)).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.git_command().is_some_and(|command| command.exit_code == Some(1)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the checked-out branch is set to merge a branch of a remote.
+async fn has_upstream(runner: &dyn GitRun, cwd: &Path) -> Result<bool> {
+    let branch = runner
+        .run(&git_args!["symbolic-ref", "--short", "HEAD"], RunOptions::new(cwd))
+        .await?
+        .line();
+    let args = git_args!["config", "--get-all", format!("branch.{branch}.merge")];
+    match runner.run(&args, RunOptions::new(cwd)).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.is_git_command() => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// `git pull` updates the submodules when this setting is on; a merge or a rebase does not.
+async fn recurses_into_submodules(runner: &dyn GitRun, cwd: &Path) -> Result<bool> {
+    let args = git_args!["config", "--type=bool", "--get", "submodule.recurse"];
+    match runner.run(&args, RunOptions::new(cwd)).await {
+        Ok(result) => Ok(result.line() == "true"),
+        Err(error) if error.is_git_command() => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn is_local_branch_ref(full_name: &str) -> bool {
@@ -667,10 +853,14 @@ static REMOTE_REJECTED: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)\[remote rejected\]|pre-receive hook declined|protected branch"));
 static NO_UPSTREAM: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)no tracking information|has no upstream branch|no upstream configured"));
+const NO_UPSTREAM_BRANCH: &str = "This branch has no upstream branch yet. Push it with \"Set upstream\" to create one.";
 static DIVERGED: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)not possible to fast-forward|diverging branches"));
+const UPSTREAM_DIVERGED: &str =
+    "The upstream branch has diverged, so a fast-forward pull is not possible. Choose Merge or Rebase, then resolve any conflicts in Recovery.";
+const INCOMPLETE: &str = "Git could not complete the operation. Its output is shown below.";
 static LOCAL_CHANGES: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)local changes to the following files would be overwritten|untracked working tree files would be (?:overwritten|removed)|please commit your changes|cannot pull with rebase|unmerged files",
+        r"(?i)local changes to the following files would be overwritten|untracked working tree files would be (?:overwritten|removed)|please commit your changes|cannot rebase|unmerged files",
     )
 });
 const LOCAL_CHANGES_IN_THE_WAY: &str = "Local changes would be overwritten. Commit or stash them first.";
@@ -679,6 +869,9 @@ static MISSING: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)couldn't find remote ref|no such ref was fetched|does not appear to be a git repository|repository not found|remote ref does not exist|no such remote",
     )
 });
+
+const MISSING_ON_REMOTE: &str =
+    "The remote or its branch no longer exists. Fetch with pruning, then choose another branch or update its tracking settings.";
 
 /// Turns Git's transport and receive-pack messages into one actionable sentence.
 pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFailure {
@@ -736,45 +929,56 @@ pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFai
         );
     }
     if NO_UPSTREAM.is_match(output) {
-        return plain(
-            FailureReason::NoUpstream,
-            "This branch has no upstream branch yet. Push it with \"Set upstream\" to create one.",
-        );
+        return plain(FailureReason::NoUpstream, NO_UPSTREAM_BRANCH);
     }
     if DIVERGED.is_match(output) {
-        return plain(
-            FailureReason::NotFastForward,
-            "The upstream branch has diverged, so a fast-forward pull is not possible. Choose Merge or Rebase, then resolve any conflicts in Recovery.",
-        );
+        return plain(FailureReason::NotFastForward, UPSTREAM_DIVERGED);
     }
     if LOCAL_CHANGES.is_match(output) {
         return plain(FailureReason::LocalChanges, LOCAL_CHANGES_IN_THE_WAY);
     }
     if MISSING.is_match(output) {
-        return plain(
-            FailureReason::NotFound,
-            "The remote or its branch no longer exists. Fetch with pruning, then choose another branch or update its tracking settings.",
-        );
+        return plain(FailureReason::NotFound, MISSING_ON_REMOTE);
     }
-    plain(
-        FailureReason::Other,
-        "Git could not complete the operation. Its output is shown below.",
-    )
+    plain(FailureReason::Other, INCOMPLETE)
 }
 
-/// The outcome of the local step of a fast-forward that Git refused. Nothing was contacted, and the
-/// output names files, so only the words about local changes are looked for.
+/// The outcome of the local step of a fast-forward that Git refused.
 pub(crate) fn refused_fast_forward(command: &GitCommandError) -> OperationOutcome {
     let output = display_output(&command.stdout, &command.stderr);
-    let (reason, message) = if LOCAL_CHANGES.is_match(&output) {
+    let failure = refused_integration(&output);
+    let message = match failure.reason {
+        FailureReason::Other => "Git could not move the branch. Its output is shown below.",
+        _ => failure.message,
+    };
+    OperationOutcome::failed(message, output).reason(failure.reason)
+}
+
+/// Why Git did not merge or rebase what was fetched. Nothing was contacted, and the output names
+/// files, so none of the words about remotes are looked for.
+fn refused_integration(output: &str) -> NetworkFailure {
+    let output = without_file_lists(output);
+    let (reason, message) = if DIVERGED.is_match(&output) {
+        (FailureReason::NotFastForward, UPSTREAM_DIVERGED)
+    } else if LOCAL_CHANGES.is_match(&output) {
         (FailureReason::LocalChanges, LOCAL_CHANGES_IN_THE_WAY)
     } else {
-        (
-            FailureReason::Other,
-            "Git could not move the branch. Its output is shown below.",
-        )
+        (FailureReason::Other, INCOMPLETE)
     };
-    OperationOutcome::failed(message, output).reason(reason)
+    NetworkFailure {
+        reason,
+        message,
+        can_force_with_lease: false,
+    }
+}
+
+/// Git lists files after a tab. Their names are not its words.
+fn without_file_lists(output: &str) -> String {
+    output
+        .lines()
+        .filter(|line| !line.starts_with('\t'))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Splits Git's stderr, which overwrites progress with carriage returns, into progress updates and

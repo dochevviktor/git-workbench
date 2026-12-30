@@ -314,7 +314,7 @@ async fn every_action_runs_its_exact_command() {
         ),
         (
             create(&remote, true, "no-track"),
-            vec![("checkout -b n --no-track refs/remotes/origin/main --".into(), WRITE)],
+            vec![("checkout --no-overwrite-ignore -b n --no-track refs/remotes/origin/main --".into(), WRITE)],
         ),
         (
             json!({ "kind": "rename-branch", "fullName": "refs/heads/topic", "name": "n" }),
@@ -356,15 +356,15 @@ async fn every_action_runs_its_exact_command() {
         ),
         (
             json!({ "kind": "checkout-branch", "fullName": "refs/heads/topic" }),
-            vec![("checkout --no-guess topic --".into(), WRITE)],
+            vec![("checkout --no-overwrite-ignore --no-guess topic --".into(), WRITE)],
         ),
         (
             json!({ "kind": "checkout-remote-branch", "fullName": "refs/remotes/origin/main", "name": "n" }),
-            vec![("checkout -b n --track refs/remotes/origin/main --".into(), WRITE)],
+            vec![("checkout --no-overwrite-ignore -b n --track refs/remotes/origin/main --".into(), WRITE)],
         ),
         (
             json!({ "kind": "checkout-commit", "commitId": id }),
-            vec![(format!("checkout --detach {id} --"), WRITE)],
+            vec![(format!("checkout --no-overwrite-ignore --detach {id} --"), WRITE)],
         ),
         (
             tag("gpg"),
