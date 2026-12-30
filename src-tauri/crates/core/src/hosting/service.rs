@@ -2211,12 +2211,13 @@ impl Inner {
             let server = Url::parse(&address).map_err(Error::other)?;
             let prefix = if server.path() == "/" { "" } else { server.path() };
             // The destination is on the account's server (same scheme, host and port), below the
-            // server's path as whole segments, and names at least an owner and a repository.
+            // server's path as whole segments, and names at least an owner and a repository. The
+            // empty text after a final slash is no name.
             let below = url
                 .path()
                 .strip_prefix(prefix)
                 .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|rest| rest.split('/').count() >= 2);
+                .is_some_and(|rest| rest.split('/').filter(|name| !name.is_empty()).count() >= 2);
             if origin == server.origin().ascii_serialization() && below {
                 matching.push((entry, utf16_len(&address)));
             }

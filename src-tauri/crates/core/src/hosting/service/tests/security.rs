@@ -170,21 +170,23 @@ async fn a_self_hosted_token_is_released_only_below_its_server_path_on_its_host_
     );
 }
 
-/// Kept from the original, which counts the empty text after a final slash as a path segment: one
-/// name below the server path passes when it ends in a slash. The destination is still on the
-/// account's own server and below its path.
 #[tokio::test]
-async fn a_trailing_slash_counts_as_a_path_segment_as_in_the_original() {
+async fn a_final_slash_is_no_name_of_a_repository() {
     let world = World::without_keyring().await;
     let service = Server::new().service(&world, None);
     connect_server(&service, "gitlab-server", "https://git.example:8443/lab", TOKEN).await;
     let git = service.git_credentials();
+    for path in ["lab/project", "lab/project/"] {
+        assert_eq!(
+            git.get(&context("git.example:8443", path, "")).await.unwrap(),
+            None,
+            "{path}"
+        );
+    }
     assert_eq!(
-        git.get(&context("git.example:8443", "lab/project", "")).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        git.get(&context("git.example:8443", "lab/project/", "")).await.unwrap(),
+        git.get(&context("git.example:8443", "lab/group/project/", ""))
+            .await
+            .unwrap(),
         credential("example", TOKEN)
     );
 }
