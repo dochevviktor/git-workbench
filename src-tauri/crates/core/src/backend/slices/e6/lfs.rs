@@ -84,9 +84,10 @@ pub(super) async fn context(backend: &Backend, owner_id: OwnerId, repository_id:
     read_lfs_context(backend.runner().as_ref(), session.require_worktree()?, repository_id)
         .await
         .map_err(|error| {
+            // The tracking rules are read with `git lfs track --json`, which came with Git LFS 3.2.
             lfs_read_failure(
                 error,
-                "Git LFS settings could not be read. Check the repository configuration and installed Git LFS version (3.8 or newer).",
+                "Git LFS settings could not be read. Check the repository configuration and installed Git LFS version (3.2 or newer).",
             )
         })
 }
