@@ -24,7 +24,7 @@ use crate::repositories::network::{
     NetworkFastForwardRequest, NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce,
     RepositoryNetworkRequest, RepositoryNetworkRequestEnvelope,
 };
-use crate::repositories::push_preview::INVALID_DESTINATION;
+use crate::repositories::push_preview::{INVALID_DESTINATION, MISSING_BRANCH};
 use crate::repositories::recovery::{
     read_recovery, with_local_changes, ChangesKeptInRecovery, CheckoutRecovery, LocalChangesInput, RecoveryContext,
     RepositoryLocalChangesPolicy,
@@ -216,7 +216,7 @@ impl Job {
         }
         let mut reviewed = None;
         match &request {
-            RepositoryNetworkRequest::Push(action) => self.prepare_push(&current, action, &handle).await?,
+            RepositoryNetworkRequest::Push(action) => self.prepare_push(action, &handle).await?,
             RepositoryNetworkRequest::DeleteRemoteBranch(action) => {
                 check_branch_name(
                     runner.as_ref(),
@@ -280,22 +280,22 @@ impl Job {
 
     /// Checks the branches of a push. A force push becomes exactly the push that was reviewed:
     /// its arguments are the review's, and a review that no longer fits is refused as stale.
-    async fn prepare_push(
-        &mut self,
-        current: &Session,
-        action: &NetworkPushRequest,
-        handle: &OperationHandle,
-    ) -> Result<()> {
+    async fn prepare_push(&mut self, action: &NetworkPushRequest, handle: &OperationHandle) -> Result<()> {
         let cwd = self.planned.cwd();
         let runner = self.backend.runner();
-        let context = reference_context(&self.backend, current).await?;
         for target in &action.targets {
-            if !context
-                .branches
-                .iter()
-                .any(|branch| branch.full_name == target.full_name)
-            {
-                return Err(Error::invalid_request("The selected local branch no longer exists."));
+            // Asked by name: the list of branches ends at a limit, and needs a working tree.
+            // This accepts a complete name only, never an expression that leads to a commit.
+            let known = runner
+                .run(
+                    &git_args!["show-ref", "--verify", "--quiet", &target.full_name],
+                    RunOptions::new(cwd),
+                )
+                .await;
+            match known {
+                Ok(_) => {}
+                Err(error) if error.is_git_command() => return Err(Error::invalid_request(MISSING_BRANCH)),
+                Err(error) => return Err(error),
             }
             check_branch_name(
                 runner.as_ref(),

@@ -185,6 +185,76 @@ async fn pushes_a_branch_sets_its_upstream_and_reports_the_tracking_counts() {
     assert_eq!((main.ahead, main.behind, main.upstream_gone), (Some(1), Some(0), false));
 }
 
+/// The list of branches the window shows ends at 10,000.
+#[tokio::test]
+async fn pushes_a_branch_beyond_the_ones_that_are_listed() {
+    let site = Site::published().await;
+    let head = site.git(&["rev-parse", "HEAD"]).await;
+    let created: String = (0..=10_000)
+        .map(|number| format!("create refs/heads/branch-{number:05} {head}\n"))
+        .chain([format!("create refs/heads/zebra {head}\n")])
+        .collect();
+    let local = &site.fixture.local;
+    local
+        .runner
+        .run(
+            &git_args!["update-ref", "--stdin"],
+            RunOptions::new(&local.path).stdin(created),
+        )
+        .await
+        .unwrap();
+    let push = |full_name: &str| {
+        let mut request = push_main(false);
+        request["targets"] = json!([{ "fullName": full_name, "remoteBranch": "pushed" }]);
+        request
+    };
+    assert!(!site
+        .references()
+        .await
+        .branches
+        .iter()
+        .any(|branch| branch.name == "zebra"));
+    let pushed = site.network(push("refs/heads/zebra")).await;
+    assert_eq!(pushed.status, OperationStatus::Succeeded, "{pushed:?}");
+    assert_eq!(site.fixture.remote_git(&["rev-parse", "refs/heads/pushed"]).await, head);
+
+    for name in ["refs/heads/missing", "refs/heads/main~0"] {
+        let refused = site.network(push(name)).await;
+        assert_eq!(refused.status, OperationStatus::Failed, "{refused:?}");
+        assert_eq!(refused.message, "The selected local branch no longer exists.");
+    }
+}
+
+#[tokio::test]
+async fn pushes_from_a_bare_repository() {
+    let app = TestBackend::new();
+    let bare = TempRepo::init_bare().await;
+    let source = TempRepo::with_commit().await;
+    source
+        .git(&["push", "--quiet", text(&bare.path), "main:refs/heads/main"])
+        .await;
+    let backup = bare.sibling("backup.git");
+    bare.git_in(bare.root.path(), &["init", "--quiet", "--bare", text(&backup)])
+        .await;
+    bare.git(&["remote", "add", "origin", text(&backup)]).await;
+    let opened = app.open_trusted(1, &bare).await;
+    assert!(opened.bare);
+    let accepted: RepositoryOperation = app
+        .call(
+            1,
+            channels::REPOSITORY_START_NETWORK_OPERATION,
+            json!({ "id": opened.id, "request": push_main(false) }),
+        )
+        .await
+        .unwrap();
+    let pushed = app.finished(1, &accepted.id).await;
+    assert_eq!(pushed.status, OperationStatus::Succeeded, "{pushed:?}");
+    assert_eq!(
+        bare.git_in(&backup, &["rev-parse", "refs/heads/main"]).await,
+        source.head().await
+    );
+}
+
 #[tokio::test]
 async fn refuses_a_second_network_operation_while_one_is_running_for_the_same_repository() {
     // A slow fetch keeps the first operation running while the second request arrives.
