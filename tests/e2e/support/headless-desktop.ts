@@ -274,6 +274,10 @@ export function privateEnvironment(
   environment.GTK_USE_PORTAL = '0';
   environment.GIO_USE_VFS = 'local';
   environment.GSETTINGS_BACKEND = 'memory';
+  // The page writes numbers and dates as the language of the system does, and the tests read them.
+  for (const name of Object.keys(environment))
+    if (name.startsWith('LC_') || name === 'LANGUAGE') delete environment[name];
+  environment.LANG = 'en_US.UTF-8';
   return environment;
 }
 
