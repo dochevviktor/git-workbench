@@ -1,5 +1,6 @@
 import type { DesktopApi } from '../../../common/ipc/api';
 import type {
+  RepositoryConflictFile,
   RepositoryConflictState,
   RepositoryOperation,
   RepositoryResolveConflictRequest,
@@ -15,6 +16,32 @@ export async function stageConflictResolution(api: DesktopApi, request: Reposito
   );
   if (operation.status !== 'succeeded') throw new Error(operation.message);
   return unwrapResult(await api.repository.getConflicts({ id: request.id }));
+}
+
+const conflictChoices = ['ours', 'theirs', 'delete', 'working'] as const;
+
+/** Whether a conflict can be edited as text; otherwise one of the four choices settles it. */
+export function isTextConflict(file: RepositoryConflictFile): boolean {
+  return file.kind === 'text' && file.result.state === 'text';
+}
+
+/** Why choices are not possible, each reason once. A text conflict offers only its two sides. */
+export function refusalReasons(file: RepositoryConflictFile): string[] {
+  const sides = ['ours', 'theirs'] as const;
+  // Why the working file cannot be taken only matters while there is another choice.
+  const others = [...sides, 'delete'] as const;
+  const offered = isTextConflict(file)
+    ? sides
+    : others.every((choice) => file.refusals?.[choice])
+      ? others
+      : conflictChoices;
+  return [...new Set(offered.flatMap((choice) => file.refusals?.[choice] ?? []))];
+}
+
+/** Why nothing in the application can resolve the conflict; undefined when something can. */
+export function unresolvableReason(file: RepositoryConflictFile): string | undefined {
+  if (isTextConflict(file) || conflictChoices.some((choice) => !file.refusals?.[choice])) return undefined;
+  return refusalReasons(file).join(' ');
 }
 
 export interface SavedMerge {

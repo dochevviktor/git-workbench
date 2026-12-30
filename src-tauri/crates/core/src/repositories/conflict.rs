@@ -76,6 +76,8 @@ const SYMLINK_MODE: &str = "120000";
 /// The message of the failure to read or resolve a path that is not, or no longer, conflicted.
 pub(crate) const NO_LONGER_CONFLICTED: &str = "That file is no longer conflicted. Refresh Local Changes.";
 const UNREADABLE_WORKING_FILE: &str = "The conflicted worktree file could not be read.";
+const SOURCE_TOO_LARGE: &str = "Use an external tool for conflict sources larger than 8 MiB.";
+const NOT_INITIALIZED: &str = "Initialize this submodule before selecting its checked-out commit.";
 const MARKERS_REMAIN: &str = "Resolve every conflict marker before staging this file.";
 
 /// `repositoryConflictContentSchema.state`.
@@ -175,6 +177,21 @@ pub struct RepositoryConflictFileSummary {
     pub unresolved_regions: Option<u32>,
 }
 
+/// `repositoryConflictRefusalsSchema`: why a choice is not possible for the file as it is. A choice
+/// without an entry can be made.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryConflictRefusals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ours: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theirs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working: Option<String>,
+}
+
 /// `repositoryConflictFileSchema`: everything about the selected conflict.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -194,6 +211,9 @@ pub struct RepositoryConflictFile {
     /// The file in the working tree, with Git's markers or the user's edits.
     pub result: RepositoryConflictContent,
     pub regions: Vec<RepositoryConflictRegion>,
+    /// `None` when every choice is possible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusals: Option<RepositoryConflictRefusals>,
 }
 
 /// `repositoryConflictStateSchema`: the response of `repository:get-conflicts` and
@@ -501,6 +521,7 @@ async fn read_state(
                 file.shape = RepositoryConflictShape::Rename;
                 file.previous_path = Some(origin.to_owned());
             }
+            file.refusals = choice_refusals(context.cwd, &file, location.as_ref().err()).await;
             Some(file)
         }
         None => None,
@@ -538,13 +559,10 @@ async fn read_state(
         "rebase-merge/onto",
         "sequencer/head",
     ];
-    let (head, metadata) = tokio::try_join!(
-        optional_trimmed_output(runner, context.cwd, &head_args),
-        async {
-            let anchors = metadata.iter().map(|name| operation_anchor(context.git_dir, name));
-            Ok(futures::future::join_all(anchors).await)
-        },
-    )?;
+    let (head, metadata) = tokio::try_join!(optional_trimmed_output(runner, context.cwd, &head_args), async {
+        let anchors = metadata.iter().map(|name| operation_anchor(context.git_dir, name));
+        Ok(futures::future::join_all(anchors).await)
+    },)?;
     let anchors: Vec<Option<String>> = std::iter::once(head).chain(metadata).collect();
     let anchors = serde_json::to_string(&anchors)?;
     let location = inspected.map(|(_, location)| location);
@@ -591,6 +609,90 @@ async fn operation_anchor(git_dir: &Path, name: &str) -> Option<String> {
             ),
             Err(_) => String::from("unreadable"),
         }),
+    }
+}
+
+/// Which choices [`resolve_conflict`] refuses for the file as it is, so that they are not offered.
+/// It checks them again: the file can change until then.
+async fn choice_refusals(
+    cwd: &Path,
+    file: &RepositoryConflictFile,
+    obstacle: Option<&Obstacle>,
+) -> Option<RepositoryConflictRefusals> {
+    let refusals = if let Some(obstacle) = obstacle {
+        let message = Some(obstacle.message().to_owned());
+        RepositoryConflictRefusals {
+            ours: message.clone(),
+            theirs: message.clone(),
+            delete: message.clone(),
+            working: message,
+        }
+    } else {
+        let details = match checked_worktree_path(cwd, &file.path, false).await {
+            Ok(target) => entry_details(&target).await.unwrap_or(None),
+            Err(_) => None,
+        };
+        let refusal = |stage: Option<&RepositoryConflictStage>, content: Option<&RepositoryConflictContent>| {
+            let length = content.and_then(|content| content.byte_length);
+            replacement_refusal(file, chosen_object(stage), length, details.as_ref()).map(str::to_owned)
+        };
+        RepositoryConflictRefusals {
+            ours: refusal(Some(&file.stages.ours), Some(&file.ours)),
+            theirs: refusal(Some(&file.stages.theirs), Some(&file.theirs)),
+            delete: refusal(None, None),
+            working: working_refusal(file).map(str::to_owned),
+        }
+    };
+    (refusals != RepositoryConflictRefusals::default()).then_some(refusals)
+}
+
+/// The mode and ID of what a choice puts at the path; `None` when it deletes the path.
+fn chosen_object(stage: Option<&RepositoryConflictStage>) -> Option<(&str, &str)> {
+    stage.and_then(|stage| stage.mode.as_deref().zip(stage.object_id.as_deref()))
+}
+
+/// Why the entry at the path cannot be replaced by the chosen side, or removed when that is `None`.
+fn replacement_refusal(
+    file: &RepositoryConflictFile,
+    source: Option<(&str, &str)>,
+    source_length: Option<u64>,
+    details: Option<&Metadata>,
+) -> Option<&'static str> {
+    if matches!(source, Some((GITLINK_MODE, _))) {
+        return None;
+    }
+    if let Some(details) = details {
+        if details.is_dir() {
+            return (file.kind != RepositoryConflictKind::Submodule || source.is_some())
+                .then_some("A directory occupies this path. Move its contents before resolving this entry.");
+        }
+        if !details.is_file() && !details.is_symlink() {
+            return Some("This worktree entry cannot be replaced safely.");
+        }
+        if details.len() > READ_OUTPUT_LIMIT as u64 {
+            return Some("Use an external tool for worktree conflict files larger than 8 MiB.");
+        }
+    }
+    let (mode, _) = source?;
+    if !["100644", "100755", SYMLINK_MODE].contains(&mode) {
+        return Some("This index mode cannot be selected as a file.");
+    }
+    source_length
+        .is_some_and(|length| length > READ_OUTPUT_LIMIT as u64)
+        .then_some(SOURCE_TOO_LARGE)
+}
+
+/// Why the working file, or the commit checked out in a submodule, cannot be taken as it is.
+fn working_refusal(file: &RepositoryConflictFile) -> Option<&'static str> {
+    if file.kind == RepositoryConflictKind::Submodule {
+        return file.working_commit_id.is_none().then_some(NOT_INITIALIZED);
+    }
+    match file.result.state {
+        RepositoryConflictContentState::Text => has_conflict_markers(&file.result.content).then_some(MARKERS_REMAIN),
+        RepositoryConflictContentState::Binary => None,
+        RepositoryConflictContentState::TooLarge | RepositoryConflictContentState::Unavailable => {
+            Some("Choose a source version or deletion for this unavailable worktree result.")
+        }
     }
 }
 
@@ -805,35 +907,22 @@ async fn resolve_choice(
         RepositoryConflictChoice::Delete => None,
     };
     // `None` deletes the path: chosen explicitly, or because the chosen side did.
-    let source = stage.and_then(|stage| stage.mode.as_deref().zip(stage.object_id.as_deref()));
+    let source = chosen_object(stage);
     if let Some((GITLINK_MODE, object_id)) = source {
         // Selecting a gitlink never checks out or modifies the child repository.
         return stage_object(runner, cwd, path, GITLINK_MODE, object_id, cancel).await;
     }
 
     let details = entry_details(&target).await?;
+    if let Some(refusal) = replacement_refusal(file, source, None, details.as_ref()) {
+        return Err(ConflictRequestError::new(refusal).into());
+    }
     if details.as_ref().is_some_and(Metadata::is_dir) {
-        if file.kind != RepositoryConflictKind::Submodule || source.is_some() {
-            return Err(ConflictRequestError::new(
-                "A directory occupies this path. Move its contents before resolving this entry.",
-            )
-            .into());
-        }
+        // Only the entry of a submodule goes; its directory stays.
         runner
             .run(&git_args!["update-index", "--force-remove", "--", path], options())
             .await?;
         return Ok(());
-    }
-    if let Some(details) = &details {
-        if !details.is_file() && !details.is_symlink() {
-            return Err(ConflictRequestError::new("This worktree entry cannot be replaced safely.").into());
-        }
-        if details.len() > READ_OUTPUT_LIMIT as u64 {
-            return Err(ConflictRequestError::new(
-                "Use an external tool for worktree conflict files larger than 8 MiB.",
-            )
-            .into());
-        }
     }
     let occupant = match &details {
         None => Occupant::Nothing,
@@ -857,18 +946,13 @@ async fn resolve_choice(
         }
     }
     let mut bytes = Vec::new();
-    if let Some((mode, object_id)) = source {
-        if !["100644", "100755", SYMLINK_MODE].contains(&mode) {
-            return Err(ConflictRequestError::new("This index mode cannot be selected as a file.").into());
-        }
+    if let Some((_, object_id)) = source {
         let size = runner
             .run(&git_args!["cat-file", "-s", object_id], options())
             .await?
             .text();
         if parse_byte_length(&size).is_none_or(|size| size > READ_OUTPUT_LIMIT as u64) {
-            return Err(
-                ConflictRequestError::new("Use an external tool for conflict sources larger than 8 MiB.").into(),
-            );
+            return Err(ConflictRequestError::new(SOURCE_TOO_LARGE).into());
         }
         bytes = runner
             .run(
@@ -955,17 +1039,8 @@ async fn resolve_with_working_state(
     cancel: Option<CancellationToken>,
 ) -> Result<()> {
     if file.kind != RepositoryConflictKind::Submodule {
-        if file.result.state == RepositoryConflictContentState::Text && has_conflict_markers(&file.result.content) {
-            return Err(ConflictRequestError::new(MARKERS_REMAIN).into());
-        }
-        if matches!(
-            file.result.state,
-            RepositoryConflictContentState::TooLarge | RepositoryConflictContentState::Unavailable
-        ) {
-            return Err(ConflictRequestError::new(
-                "Choose a source version or deletion for this unavailable worktree result.",
-            )
-            .into());
+        if let Some(refusal) = working_refusal(file) {
+            return Err(ConflictRequestError::new(refusal).into());
         }
         runner
             .run(&git_args!["add", "--", file.path.as_str()], write_options(cwd, cancel))
@@ -978,9 +1053,7 @@ async fn resolve_with_working_state(
         .await?
         .text();
     if normalize(Path::new(root.trim())) != target {
-        return Err(
-            ConflictRequestError::new("Initialize this submodule before selecting its checked-out commit.").into(),
-        );
+        return Err(ConflictRequestError::new(NOT_INITIALIZED).into());
     }
     let commit = runner
         .run(&git_args!["rev-parse", "--verify", "HEAD^{commit}"], options())
@@ -1151,6 +1224,7 @@ async fn read_conflict_file(
         theirs,
         result,
         regions,
+        refusals: None,
     })
 }
 

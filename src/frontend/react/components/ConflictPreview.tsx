@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { RepositoryConflictState } from '../../../common/ipc/contracts';
 import { unwrapResult } from '../../../common/ipc/result';
 import { BranchIcon, WarningIcon } from './Icons';
-import { stageConflictResolution } from '../lib/conflicts';
+import { stageConflictResolution, unresolvableReason } from '../lib/conflicts';
 
 /** Captured Local Changes side cards. Selecting both opens the editor; one stages that source. */
 export function ConflictPreview({
@@ -57,6 +57,8 @@ export function ConflictPreview({
     };
   }, [path, refreshSignal, repositoryId]);
   const file = state?.selected;
+  const single = ours === theirs ? undefined : ours ? 'ours' : 'theirs';
+  const refusal = file && ((single && file.refusals?.[single]) || unresolvableReason(file));
   const submit = async () => {
     if (ours && theirs) {
       onMerge();
@@ -99,6 +101,11 @@ export function ConflictPreview({
         {error && (
           <p className="inline-alert" role="alert">
             {error}
+          </p>
+        )}
+        {refusal && (
+          <p className="inline-alert" role="note" data-testid="conflict-refusal">
+            {refusal}
           </p>
         )}
         <div className="conflict-cards">
@@ -144,7 +151,7 @@ export function ConflictPreview({
         <button
           className="button"
           data-testid="open-conflict-resolver"
-          disabled={busy || saving || !file || (!ours && !theirs)}
+          disabled={busy || saving || !file || (!ours && !theirs) || Boolean(refusal)}
           onClick={() => void submit()}
         >
           {saving

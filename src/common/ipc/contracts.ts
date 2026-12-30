@@ -711,6 +711,15 @@ export const repositoryConflictFileSummarySchema = z.strictObject({
   unresolvedRegions: z.number().int().nonnegative().max(100_000).nullable(),
 });
 
+const repositoryConflictRefusalSchema = z.string().min(1).max(512).optional();
+/** Why a choice is not possible for the file as it is. */
+export const repositoryConflictRefusalsSchema = z.strictObject({
+  ours: repositoryConflictRefusalSchema,
+  theirs: repositoryConflictRefusalSchema,
+  delete: repositoryConflictRefusalSchema,
+  working: repositoryConflictRefusalSchema,
+});
+
 export const repositoryConflictFileSchema = repositoryConflictFileSummarySchema.extend({
   workingCommitId: gitObjectIdSchema.nullable(),
   shape: z.enum([
@@ -732,6 +741,7 @@ export const repositoryConflictFileSchema = repositoryConflictFileSummarySchema.
   theirs: repositoryConflictContentSchema,
   result: repositoryConflictContentSchema,
   regions: z.array(repositoryConflictRegionSchema).max(1_000),
+  refusals: repositoryConflictRefusalsSchema.optional(),
 });
 
 export const repositoryConflictOperationSchema = z.enum([

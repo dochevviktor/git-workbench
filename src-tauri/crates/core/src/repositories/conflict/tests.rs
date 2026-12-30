@@ -968,6 +968,9 @@ async fn bounds_what_the_editor_shows_and_accepts() {
         assert_eq!(side.content, "");
         assert!(side.byte_length.unwrap() > CONTENT_LIMIT as u64);
     }
+    let refusals = selected.refusals.unwrap();
+    assert_eq!((refusals.ours, refusals.theirs, refusals.delete), (None, None, None));
+    assert!(refusals.working.unwrap().starts_with("Choose a source version"));
     let error = fixture.choose("large.txt", Choice::Working).await.unwrap_err();
     assert!(request_error(&error).starts_with("Choose a source version"));
     fixture.choose("large.txt", Choice::Ours).await.unwrap();
@@ -996,11 +999,20 @@ async fn bounds_what_the_editor_shows_and_accepts() {
         .unwrap()
         .set_len(READ_OUTPUT_LIMIT as u64 + 1)
         .unwrap();
+    let too_large = "Use an external tool for worktree conflict files larger than 8 MiB.";
+    let refusals = fixture.read(None).await.selected.unwrap().refusals.unwrap();
+    assert_eq!(refusals.theirs.as_deref(), Some(too_large));
     let error = fixture.choose("value.txt", Choice::Theirs).await.unwrap_err();
-    assert_eq!(
-        request_error(&error),
-        "Use an external tool for worktree conflict files larger than 8 MiB."
-    );
+    assert_eq!(request_error(&error), too_large);
+
+    // A side that is too large is refused; the other one is not.
+    let fixture = merged("huge.bin", b"base\0", &vec![0; READ_OUTPUT_LIMIT + 1], b"feature\0").await;
+    std::fs::write(fixture.path("huge.bin"), b"small\0").unwrap();
+    let refusals = fixture.read(None).await.selected.unwrap().refusals.unwrap();
+    assert_eq!(refusals.ours.as_deref(), Some(SOURCE_TOO_LARGE));
+    assert_eq!((refusals.theirs, refusals.delete, refusals.working), (None, None, None));
+    let error = fixture.choose("huge.bin", Choice::Ours).await.unwrap_err();
+    assert_eq!(request_error(&error), SOURCE_TOO_LARGE);
 }
 
 #[tokio::test]
@@ -1040,10 +1052,19 @@ async fn a_directory_at_the_path_is_never_replaced() {
     std::fs::remove_file(fixture.path("value.txt")).unwrap();
     fixture.repository.write("value.txt/keep", "work\n");
     let state = fixture.read(None).await;
+    sample("repositoryConflictStateSchema", &state);
+    let selected = state.selected.unwrap();
     assert_eq!(
-        state.selected.unwrap().result.message.as_deref(),
+        selected.result.message.as_deref(),
         Some("The conflicted worktree file is missing.")
     );
+    // The refusal is known before anything is tried.
+    let occupied = Some("A directory occupies this path. Move its contents before resolving this entry.");
+    let refusals = selected.refusals.unwrap();
+    assert_eq!(refusals.ours.as_deref(), occupied);
+    assert_eq!(refusals.theirs.as_deref(), occupied);
+    assert_eq!(refusals.delete.as_deref(), occupied);
+    assert!(refusals.working.unwrap().starts_with("Choose a source version"));
     for choice in [Choice::Theirs, Choice::Delete] {
         let error = fixture.choose("value.txt", choice).await.unwrap_err();
         assert_eq!(
@@ -1300,9 +1321,14 @@ async fn paths_that_leave_the_working_tree_are_listed_but_refused() {
             .await
             .unwrap();
         sample("repositoryConflictStateSchema", &state);
-        let result = &state.selected.as_ref().unwrap().result;
+        let selected = state.selected.as_ref().unwrap();
+        let result = &selected.result;
         assert_eq!(result.state, RepositoryConflictContentState::Unavailable);
         assert_eq!(result.message.as_deref(), Some(message));
+        let refusals = selected.refusals.as_ref().unwrap();
+        for refusal in [&refusals.ours, &refusals.theirs, &refusals.delete, &refusals.working] {
+            assert_eq!(refusal.as_deref(), Some(message));
+        }
         for resolution in [
             edited("x\n"),
             chosen(Choice::Ours),

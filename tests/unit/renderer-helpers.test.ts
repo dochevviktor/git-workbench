@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  RepositoryConflictFile,
   RepositoryConflictState,
   RepositoryHistoryDecoration,
   RepositoryHistoryReference,
@@ -7,7 +8,14 @@ import type {
 } from '../../src/common/ipc/contracts';
 import { compactMenu, menuSeparator, planned } from '../../src/frontend/react/components/menu/menu-model';
 import { changeDetail, statusBadge } from '../../src/frontend/react/lib/change-status';
-import { keptMerge, mergeNotice, savedMerge, settleMerges } from '../../src/frontend/react/lib/conflicts';
+import {
+  keptMerge,
+  mergeNotice,
+  refusalReasons,
+  savedMerge,
+  settleMerges,
+  unresolvableReason,
+} from '../../src/frontend/react/lib/conflicts';
 import { buildPathTree, flattenPathTree, splitPath } from '../../src/frontend/react/lib/file-tree';
 import {
   emptySelection,
@@ -484,5 +492,31 @@ describe('merges saved in an external tool', () => {
     expect(mergeNotice(draft, { snapshot: 'new' } as RepositoryConflictState)).toMatch(/changed/u);
     expect(keptMerge(draft)).toContain('/tmp/merge');
     expect(keptMerge({ path: 'a.txt', snapshot: 'old', content: '' })).toBe('');
+  });
+});
+
+describe('choices a conflict does not allow', () => {
+  const file = (kind: 'text' | 'binary', refusals?: RepositoryConflictFile['refusals']) =>
+    ({ kind, result: { state: kind }, refusals }) as RepositoryConflictFile;
+  const markers = 'Resolve every conflict marker before staging this file.';
+
+  it('names the reasons of the choices that are offered', () => {
+    expect(refusalReasons(file('binary'))).toEqual([]);
+    expect(refusalReasons(file('binary', { ours: 'Large.', delete: 'Large.', working: markers }))).toEqual([
+      'Large.',
+      markers,
+    ]);
+    // The working file of a text conflict is edited here, not chosen.
+    expect(refusalReasons(file('text', { working: markers }))).toEqual([]);
+  });
+
+  it('knows a conflict nothing here can resolve', () => {
+    const reason = "This file's path is not valid.";
+    const all = { ours: reason, theirs: reason, delete: reason, working: reason };
+    expect(unresolvableReason(file('binary', all))).toBe(reason);
+    const occupied = { ...all, working: 'Choose a source version.' };
+    expect(unresolvableReason(file('binary', occupied))).toBe(reason);
+    expect(unresolvableReason(file('binary', { ...all, delete: undefined }))).toBeUndefined();
+    expect(unresolvableReason(file('text', { working: markers }))).toBeUndefined();
   });
 });

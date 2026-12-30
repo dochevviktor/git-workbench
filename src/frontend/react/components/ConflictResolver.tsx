@@ -10,7 +10,16 @@ import { unwrapResult } from '../../../common/ipc/result';
 import { CodePreview } from './CodePreview';
 import { useExternalTools } from './external-tools-context';
 import { BranchIcon, CloseIcon } from './Icons';
-import { keptMerge, mergeNotice, savedMerge, settleMerges, stageConflictResolution } from '../lib/conflicts';
+import {
+  isTextConflict,
+  keptMerge,
+  mergeNotice,
+  refusalReasons,
+  savedMerge,
+  settleMerges,
+  stageConflictResolution,
+  unresolvableReason,
+} from '../lib/conflicts';
 
 interface ConflictResolverProps {
   readonly repositoryId: string;
@@ -81,7 +90,7 @@ export function ConflictResolver({
   const regions = useMemo(() => conflictTextRegions(content), [content]);
   const selectedRegion = regions[Math.min(regionIndex, Math.max(0, regions.length - 1))];
   const total = file?.regions.length ?? 0;
-  const textCapable = file?.kind === 'text' && file.result.state === 'text';
+  const textCapable = file ? isTextConflict(file) : false;
   const disabled = busy || saving || loading;
   const merge = textCapable && file ? savedMerge(operations, repositoryId, file.path) : undefined;
   const canResolve = Boolean(file && !disabled && (choice || (textCapable && !hasConflictMarkers(content))));
@@ -203,7 +212,9 @@ export function ConflictResolver({
                   ? `${choice ? total : Math.max(0, total - regions.length)}/${total} conflict regions resolved`
                   : choice
                     ? 'Resolution selected'
-                    : 'Choose a resolution'}
+                    : unresolvableReason(file)
+                      ? 'Cannot be resolved here'
+                      : 'Choose a resolution'}
               </strong>
               <button
                 className="button button-small"
@@ -222,6 +233,11 @@ export function ConflictResolver({
                 ›
               </button>
             </div>
+            {refusalReasons(file).map((reason) => (
+              <p key={reason} className="inline-alert" role="note" data-testid="conflict-refusal">
+                {reason}
+              </p>
+            ))}
             <div className="conflict-source-grid">
               {(['theirs', 'ours'] as const).map((side) => (
                 <section
@@ -234,7 +250,8 @@ export function ConflictResolver({
                     <strong>{side === 'ours' ? state?.oursLabel : state?.theirsLabel}</strong>
                     <button
                       className="button button-small"
-                      disabled={disabled}
+                      disabled={disabled || Boolean(file.refusals?.[side])}
+                      title={file.refusals?.[side]}
                       aria-pressed={choice === side}
                       onClick={() => choose(side)}
                     >
@@ -335,11 +352,8 @@ export function ConflictResolver({
                 )}
                 <button
                   className="button button-small"
-                  disabled={
-                    disabled ||
-                    (file.kind === 'submodule' && !file.workingCommitId) ||
-                    (file.kind !== 'submodule' && !['text', 'binary'].includes(file.result.state))
-                  }
+                  disabled={disabled || Boolean(file.refusals?.working)}
+                  title={file.refusals?.working}
                   onClick={() => choose('working')}
                   aria-pressed={choice === 'working'}
                 >
@@ -349,7 +363,8 @@ export function ConflictResolver({
                 </button>
                 <button
                   className="button button-small"
-                  disabled={disabled}
+                  disabled={disabled || Boolean(file.refusals?.delete)}
+                  title={file.refusals?.delete}
                   onClick={() => choose('delete')}
                   aria-pressed={choice === 'delete'}
                 >
