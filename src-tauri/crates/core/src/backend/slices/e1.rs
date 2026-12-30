@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use crate::backend::{map_git_failure, Backend, Session};
 use crate::error::{Error, Result};
+use crate::git::GitRun;
 use crate::ipc::{channels, Caller, OwnerId, Router};
 use crate::repositories::diff::{
     read_repository_diff, ReadRepositoryDiffInput, RepositoryDiff, RepositoryDiffCancel, RepositoryDiffRequest,
@@ -184,7 +185,11 @@ async fn read_diff(
         Some(read_id) => Some(reads(backend).begin(ReadKind::Diff, owner_id, &request.id, Some(read_id))?),
         None => None,
     };
-    let runner = backend.runner();
+    // Every command of a named diff ends with it, also those that only prepare it.
+    let runner: Arc<dyn GitRun> = match &read {
+        Some(read) => Arc::new(read.runner(backend)),
+        None => backend.runner(),
+    };
     read_of_tab(backend, owner_id, &request.id, |session| {
         let input = ReadRepositoryDiffInput {
             repository_id: request.id.clone(),

@@ -570,7 +570,6 @@ async fn a_named_diff_is_superseded_by_name_and_cancelled_by_name() {
     let read_id = uuid();
     let mut request = f.commit_diff(&commit, "file.txt", None);
     request["options"] = json!({ "readId": read_id });
-    // The check that the commit exists, which comes first, carries no cancellation.
     f.hold(Some("diff-tree"));
     let older = f.send(REPOSITORY_GET_DIFF, request.clone());
     f.arrived(1).await;
@@ -583,6 +582,33 @@ async fn a_named_diff_is_superseded_by_name_and_cancelled_by_name() {
     refused(newer.await.unwrap(), ErrorCode::OperationFailed, CANCELLED);
     f.hold(None);
     assert_eq!(f.call(REPOSITORY_GET_DIFF, request).await.unwrap()["state"], "text");
+}
+
+/// The commands before and after the patch itself, the lookup of an LFS object included.
+#[tokio::test]
+async fn a_cancelled_diff_ends_every_command_it_runs() {
+    let f = Fixture::new().await;
+    let pointer = |digit: &str| {
+        let oid = digit.repeat(64);
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 10\n")
+    };
+    f.repository.commit_file("image.png", pointer("a"), "one").await;
+    let commit = f.repository.commit_file("image.png", pointer("b"), "two").await;
+    for word in ["^{commit}", "diff-tree", "lfs.storage", "--git-common-dir"] {
+        let read_id = uuid();
+        let mut request = f.commit_diff(&commit, "image.png", None);
+        request["options"] = json!({ "readId": read_id, "includeImages": true });
+        f.hold(Some(word));
+        let (arrived, cancelled) = (*f.probe.arrived.lock().unwrap(), f.cancelled());
+        let pending = f.send(REPOSITORY_GET_DIFF, request);
+        f.arrived(arrived + 1).await;
+        f.call(REPOSITORY_CANCEL_DIFF, json!({ "id": f.id, "readId": read_id }))
+            .await
+            .unwrap();
+        refused(pending.await.unwrap(), ErrorCode::OperationFailed, CANCELLED);
+        assert_eq!(f.cancelled(), cancelled + 1, "{word}");
+        f.hold(None);
+    }
 }
 
 #[tokio::test]
