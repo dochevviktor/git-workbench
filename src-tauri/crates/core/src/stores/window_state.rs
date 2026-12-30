@@ -5,15 +5,15 @@
 //! depends on a desktop. Reading and writing are synchronous: a bounded synchronous write at close
 //! also survives an immediate quit after the last window closed.
 
-use std::io::Write;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::support::{integral_numbers, parent_directory, with_suffix};
+use super::support::{integral_numbers, with_suffix};
 use crate::error::{Error, Result};
 use crate::ipc::validate::{check, int_between, Validate, Validation};
+use crate::storage::write_atomic_blocking;
 
 /// The largest window-state file that is read.
 const MAX_WINDOW_STATE_BYTES: u64 = 4096;
@@ -194,18 +194,7 @@ impl WindowStateStore {
         document.validate().map_err(|invalid| Error::internal(invalid.0))?;
         let mut content = serde_json::to_string(&document)?;
         content.push('\n');
-        if let Some(parent) = parent_directory(&self.path) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temporary = with_suffix(&self.path, &format!(".{}.tmp", uuid::Uuid::new_v4()));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&temporary)?;
-        file.write_all(content.as_bytes())?;
-        drop(file);
-        std::fs::rename(&temporary, &self.path)?;
+        write_atomic_blocking(&self.path, content.as_bytes())?;
         Ok(())
     }
 }
@@ -333,6 +322,17 @@ mod tests {
         }
         assert_eq!(store.read(), Some(state(-100_000, 100_000, 1, 32_768, false)));
         assert_eq!(names_in(path.parent().unwrap()), ["window-state.json"]);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temporary_file() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("window-state.json");
+        // A directory with something in it cannot be replaced by the document.
+        std::fs::create_dir_all(path.join("keep")).unwrap();
+        let store = WindowStateStore::new(&path);
+        assert!(store.write(&state(40, 50, 1100, 700, true)).is_err());
+        assert_eq!(names_in(root.path()), ["window-state.json"]);
     }
 
     #[test]
