@@ -198,7 +198,9 @@ export class ControlConnection {
       this.buffered += chunk.toString('utf8');
       this.read();
     });
-    socket.on('close', () => this.end(new Error('The application closed the control channel.')));
+    const closed = () => this.end(new Error('The application closed the control channel.'));
+    socket.on('end', closed);
+    socket.on('close', closed);
     socket.on('error', (error) => this.end(error));
     this.read();
   }

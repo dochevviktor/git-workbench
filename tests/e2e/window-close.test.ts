@@ -15,11 +15,8 @@ for (const route of ['titlebar', 'native', 'quit'] as const) {
       application = launched.app;
       const page = launched.page;
       const { control, desktop, tauri } = application;
-      // A panic, an error of the process or a native message box, whichever window it belongs to.
-      const troubled = async () => ({
-        output: tauri.output().filter((line) => /panicked|FATAL|CRITICAL/u.test(line)),
-        dialogs: control.closed ? [] : await desktop.dialogsAsked(),
-      });
+      // A panic or an error of the process, whichever window it belongs to.
+      const troubles = () => tauri.output().filter((line) => /panicked|FATAL|CRITICAL/u.test(line));
       const opened = await page.evaluate((path) => window.desktop!.repository.open({ path }), fixture.cwd);
       if (!opened.ok || !opened.value.head.commit) throw new Error('Fixture repository did not open.');
       const request = {
@@ -48,7 +45,8 @@ for (const route of ['titlebar', 'native', 'quit'] as const) {
       expect(await second.evaluate(() => window.desktop!.repository.getCommitDetailsContext())).toMatchObject(
         { ok: true },
       );
-      expect(await troubled()).toEqual({ output: [], dialogs: [] });
+      expect(troubles()).toEqual([]);
+      expect(await desktop.dialogsAsked()).toEqual([]);
 
       const mainClosed = page.waitForEvent('close');
       const childClosed = second.waitForEvent('close');
@@ -72,7 +70,8 @@ for (const route of ['titlebar', 'native', 'quit'] as const) {
       await Promise.all([mainClosed, childClosed]);
       // Nothing but the route under test ended the application, and no signal did (128 + its number).
       expect(await tauri.waitForExit()).toBe(0);
-      expect(await troubled()).toEqual({ output: [], dialogs: [] });
+      // Whether it showed a native message box can only be asked while it runs.
+      expect(troubles()).toEqual([]);
     } finally {
       await application?.close();
       await fixture.cleanup();

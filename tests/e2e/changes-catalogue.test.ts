@@ -77,11 +77,13 @@ test('catalogue Local Changes selection, full-file hunk focus, popup, discard an
       const line = element.querySelector<HTMLElement>('[data-line-anchor="109"]');
       if (line) element.scrollTop += line.getBoundingClientRect().top - element.getBoundingClientRect().top;
     });
-    const scrollBefore = await page.getByTestId('diff-content').evaluate((element) => element.scrollTop);
     await page
       .getByTestId('diff-change-region')
       .nth(1)
       .hover({ position: { x: 120, y: 4 } });
+    await expect(page.getByTestId('diff-hunk-stage').nth(1)).toBeVisible();
+    // Measured after the hover: when the driver has to repeat that, it scrolls the element itself.
+    const scrollBefore = await page.getByTestId('diff-content').evaluate((element) => element.scrollTop);
     await page.getByTestId('diff-hunk-stage').nth(1).click();
     await expect(staged.getByTestId('working-change').filter({ hasText: 'long.txt' })).toBeVisible();
     await expect(page.getByTestId('diff-hunk-stage')).toHaveCount(2);
