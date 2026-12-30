@@ -814,7 +814,7 @@ pub async fn supervise(request: Supervised) -> Result<ProgramOutput, Stopped> {
             })
         }
         Err(reason) => {
-            let mut reading = Some(reading).filter(|_| request.read_while_stopping);
+            let mut reading = request.read_while_stopping.then_some(reading);
             if let Some(pid) = pid {
                 terminate_process_tree(pid, Termination::Graceful).await;
                 let ended = async {

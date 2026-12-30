@@ -793,12 +793,12 @@ impl ExternalToolService {
                 files.write("LOCAL", file.ours.content.as_bytes()).await?;
                 files.write("REMOTE", file.theirs.content.as_bytes()).await?;
                 let output = files.write("MERGED", file.result.content.as_bytes()).await?;
-                return Ok(Some(Given::Draft(GivenConflict {
+                return Ok(Some(Given::Draft(Box::new(GivenConflict {
                     path: path.clone(),
                     snapshot: snapshot.clone(),
                     file: file.clone(),
                     output,
-                })));
+                }))));
             }
         }
         Ok(None)
@@ -854,7 +854,7 @@ fn conflict_context(summary: &RepositorySummary) -> ConflictContext<'_> {
 /// What a merge tool was given.
 enum Given {
     /// Copies. What it saves is returned for review.
-    Draft(GivenConflict),
+    Draft(Box<GivenConflict>),
     /// Copies of the versions, and the working file itself.
     InPlace(GivenWorkingFile),
 }
