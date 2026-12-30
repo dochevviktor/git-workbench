@@ -532,6 +532,20 @@ async fn finds_gits_global_write_destination() {
     // Neither file exists: Git would create the one in the home directory.
     let plain = Environment::from_pairs([("HOME", home_text.clone())]);
     assert_eq!(global_config_path(&plain).await.unwrap(), home.join(".gitconfig"));
+    // Empty variables mean to Git what they mean here: `git var GIT_CONFIG_GLOBAL` lists the same.
+    #[cfg(unix)]
+    {
+        let mut empty = Environment::from_pairs([("HOME", std::ffi::OsString::new())]);
+        empty.set("XDG_CONFIG_HOME", root.path().join("absent").into_os_string());
+        assert_eq!(global_config_path(&empty).await.unwrap(), PathBuf::from("/.gitconfig"));
+        let configuration = home.join(".config").join("git").join("config");
+        std::fs::create_dir_all(configuration.parent().unwrap()).unwrap();
+        std::fs::write(&configuration, "").unwrap();
+        let mut unset = plain.clone();
+        unset.set("XDG_CONFIG_HOME", "");
+        assert_eq!(global_config_path(&unset).await.unwrap(), configuration);
+        std::fs::remove_file(&configuration).unwrap();
+    }
     // An existing XDG file is used, also in a relocated configuration directory.
     let xdg_home = root.path().join("xdg");
     std::fs::create_dir_all(xdg_home.join("git")).unwrap();

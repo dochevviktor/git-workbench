@@ -359,16 +359,20 @@ fn home_directory() -> Result<PathBuf> {
 
 /// Git's global write destination: explicit override, existing home config, then existing XDG
 /// config. When neither file exists Git creates the one in the home directory.
+///
+/// Git puts `/.gitconfig` behind an empty `HOME`, which makes it the root directory, and takes an
+/// empty `XDG_CONFIG_HOME` for one that is not set.
 pub async fn global_config_path(environment: &Environment) -> Result<PathBuf> {
     if let Some(explicit) = environment.get("GIT_CONFIG_GLOBAL").filter(|value| !value.is_empty()) {
         return Ok(resolve(Path::new(""), Path::new(explicit)));
     }
     let home = match environment.get("HOME") {
+        Some(home) if home.is_empty() => PathBuf::from("/"),
         Some(home) => PathBuf::from(home),
         None => home_directory()?,
     };
     let home_config = lexically_normal(&home.join(".gitconfig"));
-    let xdg_home = match environment.get("XDG_CONFIG_HOME") {
+    let xdg_home = match environment.get("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         Some(directory) => PathBuf::from(directory),
         None => home.join(".config"),
     };
