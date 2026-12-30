@@ -798,6 +798,17 @@ async fn a_merge_tool_is_shown_every_side_and_what_it_saved_decides_the_result()
     ] {
         assert!(path.ends_with(&format!("/{key}/conflict.txt")), "{path}");
     }
+    // Neither the files nor the folders they are in are open to others.
+    let mode = |path: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    };
+    for path in [&parts[0], &parts[2], &parts[4], &parts[6]] {
+        assert_eq!(
+            (mode(Path::new(path)), mode(Path::new(path).parent().unwrap())),
+            (0o600, 0o700)
+        );
+    }
     // The tool saved nothing: the file with its conflict markers is never offered as a merge.
     let nothing_saved = "The tool closed without saving a merge. The conflicted file is unchanged.";
     assert_eq!(sides.record.status, OperationStatus::Failed);

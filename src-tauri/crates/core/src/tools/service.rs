@@ -296,7 +296,10 @@ impl Materialized<'_> {
             None => self.directory.insert(self.files.directory()?),
         };
         let folder = directory.path().join(key);
-        tokio::fs::create_dir(&folder).await?;
+        let mut private = tokio::fs::DirBuilder::new();
+        #[cfg(unix)]
+        private.mode(0o700);
+        private.create(&folder).await?;
         let file = folder.join(&self.name);
         let mut options = tokio::fs::OpenOptions::new();
         options.write(true).create_new(true);
