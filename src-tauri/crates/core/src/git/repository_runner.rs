@@ -225,9 +225,9 @@ impl RepositoryGitRunner {
             .await
             .ok()?;
         let text = topology.text();
-        canonicalize(resolve(&options.cwd, strip_final_newline(&text)))
-            .await
-            .ok()
+        // Git answers relative to where a symbolic link to the directory leads, not to the link.
+        let cwd = canonicalize(&options.cwd).await.ok()?;
+        canonicalize(resolve(&cwd, strip_final_newline(&text))).await.ok()
     }
 }
 
@@ -635,6 +635,26 @@ mod tests {
         let calls = outside.recorder.calls();
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[2].0, restricted(&["config", "--get", "user.name"]));
+    }
+
+    /// A link in a trusted repository to a folder of another one must not lend it the trust.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_directory_reached_through_a_link_is_judged_by_where_the_link_leads() {
+        let gate = gate(Some("../.git\n"));
+        gate.trust.set(&gate.common, true).await.unwrap();
+        let other = temporary_directory("git-workbench-gate-other-");
+        let (common, folder) = (other.path().join(".git"), other.path().join("folder"));
+        std::fs::create_dir(&common).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let link = gate.work.join("link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let status = git_args!["status"];
+        let error = gate.runner.run(&status, RunOptions::new(&link)).await.unwrap_err();
+        assert_eq!(code(&error), ErrorCode::RepositoryUntrusted);
+        gate.trust.set(&common, true).await.unwrap();
+        gate.runner.run(&status, RunOptions::new(&link)).await.unwrap();
+        assert_eq!(gate.recorder.calls().last().unwrap().0, status);
     }
 
     #[tokio::test]
