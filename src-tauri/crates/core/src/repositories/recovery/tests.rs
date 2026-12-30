@@ -3325,3 +3325,31 @@ async fn does_not_reapply_over_an_edit_that_became_ignored_during_the_work() {
     let copy = state.copies[0].commit_id.clone().unwrap();
     assert_eq!(repository.git(&["show", &format!("{copy}:base.txt")]).await, "edit");
 }
+
+/// Git was stopped while it wrote the files of a commit: one is there, but not in the index.
+#[tokio::test]
+async fn aborting_a_rebase_names_the_new_files_it_does_not_remove() {
+    let repository = with_topic().await;
+    repository.write("written.txt", "from main\n");
+    repository.git(&["add", "written.txt"]).await;
+    repository.commit_file("base.txt", "main\n", "main").await;
+    repository.git(&["checkout", "--quiet", "topic"]).await;
+    let original = repository.head().await;
+    assert!(repository.try_git(&["rebase", "main"]).await.is_err());
+    repository
+        .git(&["rm", "--quiet", "--cached", "--force", "written.txt"])
+        .await;
+    repository.write("mine.txt", "made during the stop\n");
+    let bench = Bench::new(&repository);
+    let note = bench.act(Action::Abort, None).await.unwrap();
+    assert_eq!(
+        note.as_deref(),
+        Some(
+            "Git may have written 'written.txt' before the rebase stopped, and the abort does not remove new files. \
+             Delete them if you do not need them."
+        )
+    );
+    assert_eq!(repository.head().await, original);
+    assert_eq!(repository.read("written.txt"), "from main\n");
+    assert_eq!(repository.read("mine.txt"), "made during the stop\n");
+}

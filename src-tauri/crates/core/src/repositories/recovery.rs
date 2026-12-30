@@ -37,10 +37,11 @@ use super::interactive_rebase_artifacts::{
 };
 use super::network::display_output;
 use super::pending_operation::{
-    detect_pending_operation, read_operation_info, read_rebase_edit_state,
+    detect_pending_operation, read_git_dir_text, read_operation_info, read_rebase_edit_state,
     read_single_no_commit_operation, RebaseEditState, RepositoryCommitPendingOperation,
 };
 use super::reference::read_head;
+use super::staging::shown_paths;
 use super::stash::{drop_stash, read_stash_list, StashListLine};
 use super::stash_application::journal_file::{
     remove_if_present, temporary_sibling, write_new_private_file, LiteralOne,
@@ -1320,6 +1321,10 @@ async fn leave_operation(
             keep_edits_from_before(runner, context.cwd, context.git_dir, stopped).await?
         }
     };
+    let replayed = match (pending_operation, action) {
+        (Pending::Rebase, Action::Abort) => replayed_commits(context).await,
+        _ => Vec::new(),
+    };
     // These commands reuse the message Git prepared. An editor would wait for input nobody can give.
     let result = runner
         .run(
@@ -1346,6 +1351,7 @@ async fn leave_operation(
             remove_if_present(&context.git_dir.join("SQUASH_MSG")).await?;
         }
         if detect_pending_operation(context.git_dir).await?.is_none() {
+            notes.extend(written_by_rebase(runner, context, &replayed).await);
             let pending = state.copies.iter().find(|copy| copy.pending);
             if let Some(pending) = pending.filter(|_| !no_commit_resolved) {
                 // The operation is over, whatever becomes of the saved changes.
@@ -1369,6 +1375,54 @@ async fn leave_operation(
         Some(left) => Err(Error::operation_failed(left)),
         None => settled,
     }
+}
+
+/// The commits whose files a rebase wrote last: the one it goes on from, and the one it applied when
+/// it stopped.
+async fn replayed_commits(context: RecoveryContext<'_>) -> Vec<String> {
+    let mut commits = Vec::from_iter(context.head.commit.clone());
+    for name in ["rebase-merge/onto", "rebase-apply/onto"] {
+        commits.extend(read_git_dir_text(context.git_dir, name).await);
+    }
+    let done = read_git_dir_text(context.git_dir, "rebase-merge/done").await;
+    let step = done.iter().flat_map(|done| done.lines()).rfind(|line| !line.is_empty());
+    commits.extend(step.and_then(|step| step.split(' ').nth(1)).map(str::to_owned));
+    commits.retain(|commit| is_object_id(commit));
+    commits
+}
+
+/// What to say about new files that an aborted rebase leaves. When Git is stopped while it writes
+/// files, they are not in its index yet, so the abort does not know them. They are only named,
+/// because a file of the same name may be the user's.
+async fn written_by_rebase(runner: &dyn GitRun, context: RecoveryContext<'_>, commits: &[String]) -> Option<String> {
+    let untracked = git_args!["ls-files", "--others", "--exclude-standard", "-z"];
+    if commits.is_empty() {
+        return None;
+    }
+    let paths = |text: String| {
+        text.split('\0')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let mut files = paths(runner.run(&untracked, options(context.cwd)).await.ok()?.text());
+    if files.is_empty() {
+        return None;
+    }
+    let mut written = HashSet::new();
+    for commit in commits {
+        let listing = git_args!["ls-tree", "-r", "--name-only", "-z", commit.as_str()];
+        let listed = runner.run(&listing, options(context.cwd)).await;
+        written.extend(listed.map(|result| paths(result.text())).unwrap_or_default());
+    }
+    files.retain(|path| written.contains(path));
+    (!files.is_empty()).then(|| {
+        format!(
+            "Git may have written {} before the rebase stopped, and the abort does not remove new files. Delete them if \
+             you do not need them.",
+            shown_paths(&files)
+        )
+    })
 }
 
 /// When Git stopped a merge, pick or revert: it writes this file once, as its last step. `None` when
