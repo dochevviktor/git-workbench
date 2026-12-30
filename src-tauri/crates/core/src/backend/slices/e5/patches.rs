@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::operations::local_changes;
-use super::{closed_meanwhile, patches};
+use super::{closed_meanwhile, patches, recovery_context};
 use crate::backend::{map_git_failure, Backend, MutationTrust};
 use crate::chosen_file::write_chosen_file;
 use crate::dto::{OperationKind, OperationSource, RepositoryOperation};
@@ -14,6 +14,7 @@ use crate::git::RunOptions;
 use crate::git_args;
 use crate::ipc::{Caller, OwnerId};
 use crate::operations::{OperationDescriptor, OperationOutcome};
+use crate::repositories::interactive_rebase::has_conflicts;
 use crate::repositories::patch::{
     checked_patch, read_patch_file, validate_patch, PatchExportStatus, PatchSource, RepositoryPatchApplyRequest,
     RepositoryPatchExportRequest, RepositoryPatchExportResult, RepositoryPatchImportRequest, RepositoryPatchPreview,
@@ -21,7 +22,6 @@ use crate::repositories::patch::{
 };
 use crate::repositories::recovery::{preview_local_changes, RecoveryContext};
 use crate::repositories::stash::{read_patch, ReadPatchInput};
-use crate::repositories::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChanges};
 use crate::shell::{FileFilter, OpenDialog, SaveDialog};
 use crate::text::utf16_len;
 
@@ -29,20 +29,6 @@ use crate::text::utf16_len;
 const DESTINATION_LIMIT: usize = 32_768;
 const APPLY_TIMEOUT_MS: u64 = 120_000;
 const APPLY_OUTPUT_LIMIT: usize = 64 * 1024;
-
-/// The working changes of the tab, read as `repository:get-working-changes` reads them.
-async fn working_changes(
-    backend: &Backend,
-    owner_id: OwnerId,
-    id: &str,
-    include_untracked: bool,
-) -> Result<RepositoryWorkingChanges> {
-    let session = backend.session_without_head(owner_id, id).await?;
-    let input = ReadWorkingChangesInput::new(id, session.require_worktree()?).untracked(include_untracked);
-    read_working_changes(backend.runner().as_ref(), input)
-        .await
-        .map_err(|error| map_git_failure(error, "Git could not read the working tree changes."))
-}
 
 /// The patch of the request as text. The service's failures are passed on as they are.
 async fn patch_export_content(
@@ -91,7 +77,7 @@ pub(super) async fn preview_patch(
 ) -> Result<Option<RepositoryPatchPreview>> {
     let generation = backend.session_generation(owner_id, &request.id);
     // The repository is authorized before a picker opens or the clipboard is read.
-    working_changes(backend, owner_id, &request.id, false).await?;
+    let mut session = backend.worktree_session(owner_id, &request.id).await?;
     let (bytes, location) = match request.source {
         PatchSource::Clipboard => {
             let text = backend.shell().read_clipboard_text().await?;
@@ -110,14 +96,16 @@ pub(super) async fn preview_patch(
             let Some(path) = chosen.into_iter().next().filter(|path| !path.as_os_str().is_empty()) else {
                 return Ok(None);
             };
+            // The dialog may have been open for a long time.
+            session = backend.worktree_session(owner_id, &request.id).await?;
             (read_patch_file(&path).await?, path.to_string_lossy().into_owned())
         }
     };
 
-    let session = backend.worktree_session(owner_id, &request.id).await?;
-    let preview = local_changes(backend, owner_id, &request.id).await?;
-    let changes = working_changes(backend, owner_id, &request.id, true).await?;
-    if preview.pending_operation.is_some() || changes.counts.conflicted > 0 {
+    let cwd = session.require_worktree()?;
+    let runner = backend.runner();
+    let changes = preview_local_changes(runner.as_ref(), recovery_context(&session, &request.id)?).await?;
+    if changes.pending_operation.is_some() || has_conflicts(runner.as_ref(), cwd).await? {
         return Err(Error::unavailable(
             "Resolve the current conflicts or finish the pending operation before applying a patch.",
         ));
@@ -126,13 +114,13 @@ pub(super) async fn preview_patch(
     let preview = previews
         .previews
         .prepare(
-            backend.runner().as_ref(),
+            runner.as_ref(),
             owner_id,
             &request.id,
-            session.require_worktree()?,
+            cwd,
             bytes,
             &location,
-            &preview.snapshot,
+            &changes.snapshot,
         )
         .await?;
     // A tab that was closed meanwhile has no use for the preview, also when it is open again.

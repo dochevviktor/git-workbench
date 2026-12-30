@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{refused, succeeded, Answer, Fixture};
+use super::{refused, succeeded, Answer, Fixture, Recording};
 use crate::backend::testing::TestBackend;
 use crate::dto::{OperationStatus, RepositoryOperation};
 use crate::error::ErrorCode;
@@ -408,4 +408,16 @@ async fn inspects_and_exports_commit_stash_and_selected_working_patches() {
         .contains("Subject: [PATCH] base"));
     let suggested = f.app.shell.save_dialogs().pop().unwrap().1.default_path;
     assert_eq!(suggested, Some(PathBuf::from(format!("{}.patch", &head[..12]))));
+}
+
+#[tokio::test]
+async fn a_preview_reads_the_changes_once() {
+    let mut p = fixture().await;
+    let recording = Recording::new();
+    let app = TestBackend::builder().runner(recording.clone()).build();
+    p.f.id = app.open_trusted(1, &p.f.repository).await.id;
+    p.f.app = app;
+    recording.count("status");
+    assert_eq!(p.preview().await["state"], "clean");
+    assert_eq!(recording.count("status"), 1);
 }

@@ -10,14 +10,18 @@ mod merge_modes;
 mod patches;
 mod recovery;
 
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use crate::backend::testing::TestBackend;
 use crate::dto::{FailureReason, OperationKind, OperationStatus, RepositoryOperation};
-use crate::error::{BackendError, ErrorCode};
+use crate::error::{BackendError, ErrorCode, Result};
+use crate::git::{CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
 use crate::ipc::{Caller, Envelope, InspectorKind, WindowKind};
-use crate::testing::TempRepo;
+use crate::testing::{test_runner, TempRepo};
 
 type Answer = std::result::Result<Value, BackendError>;
 
@@ -50,6 +54,46 @@ fn failed(operation: &RepositoryOperation, reason: FailureReason) {
         operation.message,
         operation.output
     );
+}
+
+/// Git, with every command recorded.
+struct Recording {
+    inner: Arc<dyn GitRun>,
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl Recording {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: test_runner(),
+            calls: Mutex::default(),
+        })
+    }
+
+    /// How often `command` ran since the last time this was asked.
+    fn count(&self, command: &str) -> usize {
+        let calls = std::mem::take(&mut *self.calls.lock().unwrap());
+        calls
+            .iter()
+            .filter(|call| call.iter().any(|argument| argument == command))
+            .count()
+    }
+}
+
+#[async_trait]
+impl GitRun for Recording {
+    fn executable(&self) -> String {
+        self.inner.executable()
+    }
+
+    async fn version(&self) -> Result<GitVersion> {
+        self.inner.version().await
+    }
+
+    async fn run(&self, args: &[String], options: RunOptions) -> Result<CommandResult> {
+        self.calls.lock().unwrap().push(args.to_vec());
+        self.inner.run(args, options).await
+    }
 }
 
 /// Installs a hook. POSIX only: Git runs it through its `#!` line.
