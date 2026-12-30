@@ -794,6 +794,65 @@ async fn quitting_during_the_exchange_lets_the_renewal_finish_and_save_its_pair(
     assert_eq!(r.github.request_count(), 1);
 }
 
+/// Five seconds are not enough for every exchange. Without a window nobody waits for the
+/// application to disappear, so it takes the time to keep the account authorized.
+#[tokio::test(start_paused = true)]
+async fn quitting_waits_longer_for_the_exchange_once_every_window_is_closed() {
+    for window_open in [false, true] {
+        let r = Renewal::new().await;
+        let service = r.service();
+        r.connect_expired(&service, true).await;
+        service.attach_owner(1);
+        if !window_open {
+            service.dispose_owner(1);
+        }
+        let mut exchange = r.late.hold_next();
+        r.github.reply_json(200, renewed_pair()).reply_json(200, renewed_pair());
+        let read = r.read(&service);
+        exchange.entered().await;
+        let quitting = tokio::spawn({
+            let service = service.clone();
+            async move { service.shutdown().await }
+        });
+        advance(8_000).await;
+        assert_eq!(quitting.is_finished(), window_open);
+        exchange.release();
+        quitting.await.unwrap();
+        let renewed = read.await.unwrap();
+        assert_eq!(renewed.is_ok(), !window_open);
+        if !window_open {
+            // The next start has the new pair and exchanges nothing.
+            let next = r.read(&r.service()).await.unwrap().unwrap();
+            assert_eq!(next, credential("example", RENEWED));
+            assert_eq!(r.github.request_count(), 1);
+        }
+    }
+}
+
+/// Other work gets no more time than before.
+#[tokio::test(start_paused = true)]
+async fn quitting_does_not_wait_longer_for_anything_else() {
+    let world = World::with_inbox().await;
+    let (service, account) = world.polling_service().await;
+    let mut held = world.provider.activity_held(Ok(page_of(Vec::new(), 1, None)));
+    service.attach_owner(1);
+    let preference = HostingNotificationPreference {
+        account_id: account.id.clone(),
+        enabled: true,
+    };
+    service.set_notifications(preference).await.unwrap();
+    // The check began for a window that is closed by now, and its server does not answer.
+    held.entered().await;
+    service.dispose_owner(1);
+    let quitting = tokio::spawn({
+        let service = service.clone();
+        async move { service.shutdown().await }
+    });
+    advance(5_100).await;
+    assert!(quitting.is_finished());
+    held.release();
+}
+
 #[tokio::test]
 async fn quitting_before_the_exchange_cancels_the_renewal_and_spends_nothing() {
     let r = Renewal::new().await;

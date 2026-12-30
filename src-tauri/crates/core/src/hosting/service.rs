@@ -88,6 +88,9 @@ const RENEWAL_MARGIN_MS: i64 = 60_000;
 const MAX_NOTIFICATION_BACKOFF_MS: i64 = 3_600_000;
 /// How long [`HostingService::shutdown`] waits for cancelled work before it aborts what is left.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+/// How long a token renewal that has asked GitHub for the new pair may take to end when no window is
+/// left. GitHub has [`HOSTING_TIMEOUT`](super::http::HOSTING_TIMEOUT) to answer.
+const RENEWAL_GRACE: Duration = Duration::from_secs(15);
 
 fn auth(message: &str) -> Error {
     Error::expected(ErrorCode::HostingAuth, message)
@@ -459,6 +462,11 @@ impl State {
                 renewal.cancel.cancel();
             }
         }
+    }
+
+    /// Whether a refresh token is with GitHub and the pair it buys is not yet saved.
+    fn is_exchanging(&self) -> bool {
+        self.renewals.iter().any(|renewal| renewal.exchanging)
     }
 
     fn stop_notifications(&mut self, account_id: &str) {
@@ -977,17 +985,28 @@ impl HostingService {
     /// not cancelled. That token may be spent, so the renewal finishes and saves the new pair. A
     /// renewed pair that could not be saved earlier is written once more.
     ///
-    /// All of this has five seconds. What has not ended by then is aborted, and a pair that was
+    /// All of this has five seconds, or fifteen while such a renewal is under way and no window is
+    /// left that would seem to hang. What has not ended by then is aborted, and a pair that was
     /// still on its way then is lost: the account needs a new authorization at the next start.
     pub async fn shutdown(&self) {
+        let unseen = self.inner.state().notification_owners.is_empty();
         self.inner.stop(true);
         let mut tasks = std::mem::take(&mut locked(&self.inner.tasks).set);
-        let ended = tokio::time::timeout(SHUTDOWN_GRACE, async {
-            while tasks.join_next().await.is_some() {}
-            self.inner.save_unsaved().await;
-        })
-        .await;
-        if ended.is_err() {
+        let ended = {
+            let mut work = std::pin::pin!(async {
+                while tasks.join_next().await.is_some() {}
+                self.inner.save_unsaved().await;
+            });
+            let ended = tokio::time::timeout(SHUTDOWN_GRACE, &mut work).await.is_ok();
+            if !ended && unseen && self.inner.state().is_exchanging() {
+                tokio::time::timeout(RENEWAL_GRACE - SHUTDOWN_GRACE, &mut work)
+                    .await
+                    .is_ok()
+            } else {
+                ended
+            }
+        };
+        if !ended {
             tasks.shutdown().await;
         }
     }
