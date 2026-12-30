@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::overwritten::refuse_overwriting;
+use super::programs::{program_message, refuse_program, RecordedUrls};
 use super::read::{read_child_head, read_sources};
 use super::unregistered::{exists, NewClone};
 use super::{
@@ -17,7 +18,7 @@ use crate::error::{Error, GitError, Result};
 use crate::git::{redact_url_credentials, sanitize_git_output, AuthPolicy, CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::repositories::network::ProgressCollector;
-use crate::repositories::remote::{remote_url_problem, RemoteUrlProblem};
+use crate::repositories::remote::remote_url_problem;
 use crate::repositories::topology_paths::{
     find_unrelated_repository, RepositorySearch, SearchObstacle, REPOSITORY_SEARCH_TIMEOUT,
 };
@@ -40,7 +41,7 @@ pub(super) struct Refusal {
 }
 
 impl Refusal {
-    fn new(reason: RepositorySubmoduleFailureReason, message: impl Into<String>, paths: &[&str]) -> Self {
+    pub(super) fn new(reason: RepositorySubmoduleFailureReason, message: impl Into<String>, paths: &[&str]) -> Self {
         Self {
             reason,
             message: message.into(),
@@ -114,7 +115,7 @@ pub async fn apply_to_submodule_context(
     if let Some(refusal) = review(root, action, selected, &before).await? {
         return Ok(blocked(action.kind(), refusal, before, String::new()));
     }
-    if let Some(refusal) = refuse_program(runner, root, action, selected).await? {
+    if let Some(refusal) = refuse_program(runner, root, action, selected, &before).await? {
         return Ok(blocked(action.kind(), refusal, before, String::new()));
     }
     let cwd = match selected {
@@ -148,6 +149,7 @@ pub async fn apply_to_submodule_context(
     ) {
         examined = refuse_overwriting(runner, input, &path, commit, *recursive).await;
     }
+    let recorded = RecordedUrls::read(runner, root, action, &path, &before).await?;
     let execution = match examined {
         Ok(None) => execute(runner, input, &cwd, &before).await,
         Ok(Some(refusal)) => return Ok(blocked(action.kind(), refusal, before, String::new())),
@@ -158,10 +160,14 @@ pub async fn apply_to_submodule_context(
         .as_ref()
         .filter(|error| error.is_cancelled() || error.is_timeout())
     {
-        if let Some(clone) = &new_clone {
-            let context = read_submodule_context(runner, &input.repository).await;
-            if context.is_ok_and(|context| unregistered(&context)) {
-                clone.remove(runner, root).await;
+        if let Ok(context) = read_submodule_context(runner, &input.repository).await {
+            match &new_clone {
+                Some(clone) if unregistered(&context) => {
+                    clone.remove(runner, root).await;
+                }
+                _ => {
+                    recorded.forget_programs(runner, root, &context).await;
+                }
             }
         }
         return Err(match error.is_cancelled() {
@@ -202,6 +208,7 @@ pub async fn apply_to_submodule_context(
         Some(clone) if unregistered(&context) => clone.remove(runner, root).await,
         _ => Leftover::Nothing,
     };
+    let program = recorded.forget_programs(runner, root, &context).await;
     let refused = if error.is_git_command() {
         refused_local_source(runner, root, action, &path, &context).await
     } else {
@@ -228,6 +235,15 @@ pub async fn apply_to_submodule_context(
             message,
             paths: vec![refused],
         };
+        return Ok(blocked(action.kind(), refusal, context, output));
+    }
+
+    if let Some(program) = program {
+        let message = program_message(&program);
+        if selected_done {
+            return Ok(applied(format!("{}. {message}", done_so_far(action)), context));
+        }
+        let refusal = Refusal::new(RepositorySubmoduleFailureReason::Other, message, &[&program]);
         return Ok(blocked(action.kind(), refusal, context, output));
     }
 
@@ -301,43 +317,6 @@ pub async fn apply_to_submodule_context(
         },
     };
     Ok(blocked(action.kind(), refusal, context, output))
-}
-
-/// Refuses a submodule whose URL names a program instead of a repository, such as `ext::`. Git would
-/// refuse the clone as well, but only after it has recorded that URL in the user's configuration.
-/// A submodule that is there already is not cloned, so only `sync` would record it.
-async fn refuse_program(
-    runner: &dyn GitRun,
-    root: &Path,
-    action: &RepositorySubmoduleAction,
-    selected: Option<&RepositorySubmodule>,
-) -> Result<Option<Refusal>> {
-    let Some(submodule) = selected else {
-        return Ok(None);
-    };
-    let url = match action {
-        RepositorySubmoduleAction::Sync { .. } => Some(submodule.url.clone()),
-        RepositorySubmoduleAction::Init { .. } | RepositorySubmoduleAction::Update { .. } if !submodule.initialized => {
-            let sources = read_sources(runner, &resolve(root, &submodule.owner_path)).await?;
-            sources
-                .into_iter()
-                .find(|(path, _)| *path == submodule.relative_path)
-                .map(|(_, url)| url)
-        }
-        _ => None,
-    };
-    if url.as_deref().and_then(remote_url_problem) != Some(RemoteUrlProblem::Transport) {
-        return Ok(None);
-    }
-    let message = format!(
-        "The URL of submodule '{}' makes Git run a program instead of contacting a repository, so this application does not use it. Correct the URL in .gitmodules.",
-        truncate_utf16(&submodule.path, 200)
-    );
-    Ok(Some(Refusal::new(
-        RepositorySubmoduleFailureReason::Other,
-        message,
-        &[&submodule.path],
-    )))
 }
 
 /// The first submodule the failed command had to fetch from a local path although the user's
@@ -692,7 +671,7 @@ pub(in crate::repositories) async fn has_entries(directory: &Path) -> Result<boo
     }
 }
 
-fn is_below(path: &str, parent: &str) -> bool {
+pub(super) fn is_below(path: &str, parent: &str) -> bool {
     path.strip_prefix(parent).is_some_and(|rest| rest.starts_with('/'))
 }
 

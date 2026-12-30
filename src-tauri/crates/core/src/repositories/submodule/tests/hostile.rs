@@ -63,9 +63,25 @@ async fn a_nested_program_transport_is_not_started_by_a_recursive_update() {
     f.git(&f.source, &["add", ".gitmodules"]).await;
     f.git(&f.source, &["commit", "--quiet", "-m", "evil"]).await;
     let result = f.apply(add(text(&f.source), "tree", true)).await;
-    assert!(result.message().contains("not everything in it could be initialized"));
+    let refused = "The URL of submodule 'tree/evil' makes Git run a program instead of contacting a repository, so this application does not use it. Correct the URL in .gitmodules.";
+    assert_eq!(result.message(), format!("Added submodule 'tree'. {refused}"));
     assert!(!marker.exists());
     assert!(!find(result.context(), "tree/evil").initialized);
+    let settings = || f.read("parent/.git/modules/tree/config");
+    assert!(!settings().contains("evil"), "{}", settings());
+
+    // The submodule is in place now, and only the nested one is left to do.
+    let tree = f.submodule("tree").await;
+    let updated = f.apply(update(&tree, true)).await;
+    assert_eq!((updated.reason(), updated.message()), (Some(Reason::Other), refused));
+    assert_eq!(f.refused(sync(&tree, true), Reason::Other).await, refused);
+    assert!(!settings().contains("evil"), "{}", settings());
+    // What was recorded before is the user's.
+    f.git(&f.parent.join("tree"), &["config", "submodule.evil.url", &url])
+        .await;
+    assert_eq!(f.apply(update(&tree, true)).await.message(), refused);
+    assert!(settings().contains("ext::"));
+    assert!(!marker.exists());
 }
 
 #[tokio::test]
