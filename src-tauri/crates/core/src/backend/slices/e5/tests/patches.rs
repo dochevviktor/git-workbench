@@ -409,6 +409,50 @@ async fn inspects_and_exports_commit_stash_and_selected_working_patches() {
     assert_eq!(suggested, Some(PathBuf::from(format!("{}.patch", &head[..12]))));
 }
 
+/// The dialog asks before it replaces a file, but not whether the file is Git's or in Git.
+#[tokio::test]
+async fn saves_a_patch_into_the_working_tree_but_over_no_tracked_file_and_not_into_the_git_folder() {
+    let p = fixture().await;
+    let target = json!({ "kind": "commit", "commitId": p.head });
+    let repository = &p.f.repository;
+    let inside = repository.write("notes/mine.patch", "an earlier patch");
+    let saved = p.save(target.clone(), &inside).await.expect("a saved patch");
+    assert_eq!(saved["path"], inside.to_str().unwrap());
+    assert!(repository
+        .read("notes/mine.patch")
+        .contains("Subject: [PATCH] Baseline"));
+
+    let before = p.snapshot().await;
+    let git_dir = repository.git_dir();
+    for destination in [
+        git_dir.join("config"),
+        git_dir.join("refs/heads/new"),
+        git_dir.join("x.patch"),
+    ] {
+        refused(
+            p.save(target.clone(), &destination).await,
+            ErrorCode::InvalidRequest,
+            "Save the patch outside the .git folder of the repository.",
+        );
+    }
+    refused(
+        p.save(target.clone(), &repository.path.join("notes/../change.txt"))
+            .await,
+        ErrorCode::InvalidRequest,
+        "Git tracks the selected file, and the patch would replace it. Choose another name.",
+    );
+    assert_eq!(p.snapshot().await, before);
+    assert!(!git_dir.join("x.patch").exists() && !git_dir.join("refs/heads/new").exists());
+
+    // Not in the system's words, which name the file.
+    let absent = repository.sibling("absent").join("x.patch");
+    refused(
+        p.save(target, &absent).await,
+        ErrorCode::OperationFailed,
+        "The patch could not be saved there. A file or folder this needs does not exist any more.",
+    );
+}
+
 #[tokio::test]
 async fn says_what_is_missing_when_a_patch_is_copied_or_saved() {
     let p = fixture().await;
@@ -440,6 +484,24 @@ async fn says_what_is_missing_when_a_patch_is_copied_or_saved() {
         ErrorCode::Unavailable,
         "The patch is larger than 8 MiB, which is the most that can be copied or saved.",
     );
+}
+
+/// What does not depend on the answer is asked before the dialog.
+#[tokio::test]
+async fn no_dialog_opens_for_a_repository_that_has_no_patch_to_save() {
+    let bare = TempRepo::init_bare().await;
+    let app = TestBackend::new();
+    let id = app.open_trusted(1, &bare).await.id;
+    let target = json!({ "kind": "working", "paths": ["change.txt"], "includeUntracked": true });
+    let answer: Answer = app
+        .call(1, REPOSITORY_SAVE_PATCH, json!({ "id": id, "target": target }))
+        .await;
+    refused(
+        answer,
+        ErrorCode::Unavailable,
+        "This repository has no working tree to export.",
+    );
+    assert!(app.shell.save_dialogs().is_empty());
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::operations::local_changes;
 use super::{closed_meanwhile, patches, recovery_context};
-use crate::backend::{map_git_failure, Backend, MutationTrust};
+use crate::backend::{map_git_failure, Backend, MutationTrust, Session};
 use crate::chosen_file::write_chosen_file;
 use crate::dto::{FailureReason, OperationKind, OperationSource, RepositoryOperation};
 use crate::error::{Error, Result};
@@ -14,6 +14,7 @@ use crate::git::{GitRun, RunOptions};
 use crate::git_args;
 use crate::ipc::{Caller, OwnerId};
 use crate::operations::{OperationDescriptor, OperationOutcome};
+use crate::process::canonicalize_blocking;
 use crate::repositories::interactive_rebase::has_conflicts;
 use crate::repositories::patch::{
     checked_patch, read_patch_file, validate_patch, PatchExportStatus, PatchSource, RepositoryPatchApplyRequest,
@@ -23,11 +24,13 @@ use crate::repositories::patch::{
 use crate::repositories::recovery::{preview_local_changes, RecoveryContext};
 use crate::repositories::stash::{read_patch, PatchCommitNotFoundError, ReadPatchInput, StashNotFoundError};
 use crate::shell::{FileFilter, OpenDialog, SaveDialog};
+use crate::stores::support::path_key;
 use crate::text::utf16_len;
 
 /// The longest destination a patch is saved to, in UTF-16 units.
 const DESTINATION_LIMIT: usize = 32_768;
 const APPLY_TIMEOUT_MS: u64 = 120_000;
+const TRACKED_TIMEOUT_MS: u64 = 15_000;
 /// Git prints a line for every file it merged. It must not be stopped for that.
 const APPLY_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
@@ -278,17 +281,45 @@ async fn is_directory(path: &Path) -> bool {
     tokio::fs::metadata(path).await.is_ok_and(|details| details.is_dir())
 }
 
-/// The failure of a patch that was not saved. What is not Git's own failure is shown as it is
-/// worded: a stash or a commit that is gone, a patch that is too large, a file that cannot be
-/// written.
+/// The failure of a patch that was not saved. Never the system's own words, which hold the path.
 fn save_failure(error: Error) -> Error {
-    if error.is_expected() {
-        return error;
+    map_git_failure(error, "The patch could not be saved there.")
+}
+
+/// Where the patch is written. The dialog asks before it replaces a file, but not whether that is one
+/// of Git's own or one that Git tracks: the patch would be a change of it.
+async fn checked_destination(runner: &dyn GitRun, session: &Session, destination: PathBuf) -> Result<PathBuf> {
+    let target = tokio::task::spawn_blocking(move || match (destination.parent(), destination.file_name()) {
+        (Some(folder), Some(name)) => Ok(canonicalize_blocking(folder)?.join(name)),
+        _ => Err(Error::invalid_request("Choose a valid absolute patch destination.")),
+    })
+    .await
+    .map_err(|_| Error::internal("The patch could not be saved."))??;
+    let text = target.to_string_lossy().into_owned();
+    let key = path_key(&text).into_owned();
+    let is_inside = |directory: &Path| Path::new(&key).starts_with(path_key(&directory.to_string_lossy()).as_ref());
+    let is_git = |part: &std::ffi::OsStr| part.eq_ignore_ascii_case(".git");
+    if is_inside(session.git_dir()) || is_inside(session.common_dir()) || target.iter().any(is_git) {
+        return Err(Error::invalid_request(
+            "Save the patch outside the .git folder of the repository.",
+        ));
     }
-    if error.is_git_command() {
-        return map_git_failure(error, "Git could not create the selected patch.");
+    let tracked = match session.worktree_path().filter(|worktree| is_inside(worktree)) {
+        Some(worktree) if tokio::fs::symlink_metadata(&target).await.is_ok() => {
+            let options = RunOptions::new(worktree)
+                .timeout_ms(TRACKED_TIMEOUT_MS)
+                .max_output_bytes(APPLY_OUTPUT_LIMIT);
+            let arguments = git_args!["--literal-pathspecs", "ls-files", "-z", "--", text];
+            !runner.run(&arguments, options).await?.stdout.is_empty()
+        }
+        _ => false,
+    };
+    if tracked {
+        return Err(Error::invalid_request(
+            "Git tracks the selected file, and the patch would replace it. Choose another name.",
+        ));
     }
-    Error::operation_failed(error.to_string())
+    Ok(target)
 }
 
 /// Asks where to save the patch and writes its exact bytes there.
@@ -297,6 +328,15 @@ pub(super) async fn save_patch(
     owner_id: OwnerId,
     request: RepositoryPatchExportRequest,
 ) -> Result<RepositoryPatchExportResult> {
+    let working = matches!(request.target, RepositoryPatchTarget::Working { .. });
+    let open_session = || async {
+        let session = backend.session_without_head(owner_id, &request.id).await?;
+        if working && session.worktree_path().is_none() {
+            return Err(Error::unavailable("This repository has no working tree to export."));
+        }
+        Ok(session)
+    };
+    open_session().await?;
     let dialog = SaveDialog {
         title: Some("Save Patch".to_owned()),
         default_path: Some(PathBuf::from(suggested_name(&request.target))),
@@ -312,52 +352,49 @@ pub(super) async fn save_patch(
         });
     };
 
-    let session = backend.session_without_head(owner_id, &request.id).await?;
-    let working = matches!(request.target, RepositoryPatchTarget::Working { .. });
-    if working && session.worktree_path().is_none() {
-        return Err(Error::unavailable("This repository has no working tree to export."));
-    }
+    // The dialog may have been open for a long time.
+    let session = open_session().await?;
     let cwd = session.cwd().to_path_buf();
     let path = destination.to_string_lossy().into_owned();
     if !destination.is_absolute() || path.contains('\0') || utf16_len(&path) > DESTINATION_LIMIT {
         return Err(Error::invalid_request("Choose a valid absolute patch destination."));
     }
+    if is_directory(&destination).await {
+        return Err(Error::operation_failed(
+            "The selected patch destination is a directory.",
+        ));
+    }
+    let runner = backend.runner();
+    let target = checked_destination(runner.as_ref(), &session, destination)
+        .await
+        .map_err(save_failure)?;
 
-    let saved = async {
-        if is_directory(&destination).await {
-            return Err(Error::operation_failed(
-                "The selected patch destination is a directory.",
+    if let RepositoryPatchTarget::Working {
+        changes_snapshot: Some(reviewed),
+        ..
+    } = &request.target
+    {
+        let context = RecoveryContext {
+            id: &request.id,
+            cwd: &cwd,
+            git_dir: session.git_dir(),
+            head: &session.summary.head,
+        };
+        let current = preview_local_changes(runner.as_ref(), context).await;
+        if current.map_err(creation_failure)?.snapshot != *reviewed {
+            return Err(Error::stale_snapshot(
+                "Working-tree changes changed before the patch could be saved. Review them again.",
             ));
         }
-        let runner = backend.runner();
-        if let RepositoryPatchTarget::Working {
-            changes_snapshot: Some(reviewed),
-            ..
-        } = &request.target
-        {
-            let context = RecoveryContext {
-                id: &request.id,
-                cwd: &cwd,
-                git_dir: session.git_dir(),
-                head: &session.summary.head,
-            };
-            if preview_local_changes(runner.as_ref(), context).await?.snapshot != *reviewed {
-                return Err(Error::stale_snapshot(
-                    "Working-tree changes changed before the patch could be saved. Review them again.",
-                ));
-            }
-        }
-        let input = ReadPatchInput {
-            repository_id: request.id.clone(),
-            cwd: cwd.clone(),
-            target: request.target.clone(),
-        };
-        let content = read_patch(runner.as_ref(), input).await?;
-        let byte_length = content.len();
-        write_chosen_file(destination.clone(), content).await?;
-        Ok(byte_length)
+    }
+    let input = ReadPatchInput {
+        repository_id: request.id.clone(),
+        cwd,
+        target: request.target.clone(),
     };
-    let byte_length = saved.await.map_err(save_failure)?;
+    let content = read_patch(runner.as_ref(), input).await.map_err(creation_failure)?;
+    let byte_length = content.len();
+    write_chosen_file(target, content).await.map_err(save_failure)?;
     Ok(RepositoryPatchExportResult {
         status: PatchExportStatus::Saved,
         path: Some(path),

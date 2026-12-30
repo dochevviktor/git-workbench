@@ -329,20 +329,13 @@ async fn every_channel_refuses_an_invalid_request_an_inspector_and_a_repository_
         refused(f.call(channel, request).await, ErrorCode::InvalidRequest, NOT_VALID);
     }
 
-    // Only a repository this window has open can be addressed. Releasing a preview names nothing
-    // that could be refused, and the save dialog opens before the repository is looked up.
+    // Only a repository this window has open can be addressed, and no dialog opens for another.
+    // Releasing a preview names nothing that could be refused.
     let foreign = format!("repo-{}", "7".repeat(64));
     f.app.shell.set_clipboard("not read");
     for (channel, request) in valid_requests(&foreign) {
         match channel {
             REPOSITORY_RELEASE_PATCH => assert_eq!(f.call(channel, request).await, Ok(Value::Null)),
-            REPOSITORY_SAVE_PATCH => {
-                let cancelled = f.value(channel, request.clone()).await;
-                assert_eq!(cancelled["status"], "cancelled");
-                f.app.shell.reply_save(Some(f.repository.sibling("foreign.patch")));
-                let error = f.call(channel, request).await.expect_err("a refusal");
-                assert_eq!(error.code, ErrorCode::RepositoryNotOpen);
-            }
             _ => {
                 let error = f.call(channel, request).await.expect_err("a refusal");
                 assert_eq!(error.code, ErrorCode::RepositoryNotOpen, "{channel}");
@@ -350,7 +343,7 @@ async fn every_channel_refuses_an_invalid_request_an_inspector_and_a_repository_
         }
     }
     assert!(f.app.shell.open_dialogs().is_empty());
-    assert!(!f.repository.sibling("foreign.patch").exists());
+    assert!(f.app.shell.save_dialogs().is_empty());
     assert_eq!(f.git(&["status", "--porcelain"]).await, "");
 }
 
