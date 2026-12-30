@@ -328,6 +328,8 @@ fn classifies_each_remaining_reason_and_keeps_the_messages_verbatim() {
         local.message,
         "Local changes would be overwritten. Commit or stash them first."
     );
+    let untracked = "error: The following untracked working tree files would be overwritten by merge:";
+    assert_eq!(classify(untracked).reason, LocalChanges);
     assert_eq!(
         classify("fatal: 'gone' does not appear to be a git repository").message,
         "The remote or its branch no longer exists. Fetch with pruning, then choose another branch or update its tracking settings."

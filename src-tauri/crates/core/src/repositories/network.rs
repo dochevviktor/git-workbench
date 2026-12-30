@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
-use crate::error::ErrorCode;
+use crate::error::{ErrorCode, GitCommandError};
 use crate::git::{redact_url_credentials, AuthPolicy, CommandResult, GitRun, RunOptions};
 use crate::ipc::strict;
 use crate::ipc::validate::{
@@ -672,9 +672,10 @@ static NO_UPSTREAM: LazyLock<Regex> =
 static DIVERGED: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)not possible to fast-forward|diverging branches"));
 static LOCAL_CHANGES: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)local changes to the following files would be overwritten|please commit your changes|cannot pull with rebase|unmerged files",
+        r"(?i)local changes to the following files would be overwritten|untracked working tree files would be (?:overwritten|removed)|please commit your changes|cannot pull with rebase|unmerged files",
     )
 });
+const LOCAL_CHANGES_IN_THE_WAY: &str = "Local changes would be overwritten. Commit or stash them first.";
 static MISSING: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r"(?i)couldn't find remote ref|no such ref was fetched|does not appear to be a git repository|repository not found|remote ref does not exist|no such remote",
@@ -743,10 +744,7 @@ pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFai
         );
     }
     if LOCAL_CHANGES.is_match(output) {
-        return plain(
-            FailureReason::LocalChanges,
-            "Local changes would be overwritten. Commit or stash them first.",
-        );
+        return plain(FailureReason::LocalChanges, LOCAL_CHANGES_IN_THE_WAY);
     }
     if MISSING.is_match(output) {
         return plain(
@@ -758,6 +756,21 @@ pub fn classify_network_failure(kind: OperationKind, output: &str) -> NetworkFai
         FailureReason::Other,
         "Git could not complete the operation. Its output is shown below.",
     )
+}
+
+/// The outcome of the local step of a fast-forward that Git refused. Nothing was contacted, and the
+/// output names files, so only the words about local changes are looked for.
+pub(crate) fn refused_fast_forward(command: &GitCommandError) -> OperationOutcome {
+    let output = display_output(&command.stdout, &command.stderr);
+    let (reason, message) = if LOCAL_CHANGES.is_match(&output) {
+        (FailureReason::LocalChanges, LOCAL_CHANGES_IN_THE_WAY)
+    } else {
+        (
+            FailureReason::Other,
+            "Git could not move the branch. Its output is shown below.",
+        )
+    };
+    OperationOutcome::failed(message, output).reason(reason)
 }
 
 /// Splits Git's stderr, which overwrites progress with carriage returns, into progress updates and

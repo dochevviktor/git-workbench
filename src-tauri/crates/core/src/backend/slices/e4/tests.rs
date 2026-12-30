@@ -1143,6 +1143,30 @@ async fn fast_forwards_an_inactive_branch_without_touching_the_current_worktree(
 }
 
 #[tokio::test]
+async fn a_fast_forward_that_would_replace_local_files_says_so_and_changes_nothing() {
+    for (incoming, local_name) in [("file.txt", "file.txt"), ("new.txt", "new.txt")] {
+        let site = Site::published().await;
+        let peer = site.fixture.peer("peer").await;
+        site.fixture.peer_commit(&peer, incoming, "remote\n", "remote").await;
+        site.fixture.local.write(local_name, "mine\n");
+        let before = site.fixture.local.head().await;
+        let context = site.references().await;
+        let refused = site
+            .network(json!({ "kind": "fast-forward", "fullName": "refs/heads/main", "snapshot": context.snapshot }))
+            .await;
+        assert_eq!(refused.status, OperationStatus::Failed, "{refused:?}");
+        assert_eq!(refused.failure_reason, Some(FailureReason::LocalChanges));
+        assert_eq!(
+            refused.message,
+            "Local changes would be overwritten. Commit or stash them first."
+        );
+        assert!(refused.output.contains(incoming), "{}", refused.output);
+        assert_eq!(site.fixture.local.head().await, before);
+        assert_eq!(site.fixture.local.read(local_name), "mine\n");
+    }
+}
+
+#[tokio::test]
 async fn pulls_an_explicit_source_and_preserves_saved_local_edits() {
     for rebase in [false, true] {
         let site = Site::published().await;

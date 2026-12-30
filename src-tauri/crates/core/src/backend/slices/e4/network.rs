@@ -21,9 +21,9 @@ use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
 use crate::repositories::interactive_rebase::has_conflicts;
 use crate::repositories::network::{
-    check_branch_name, last_fetched_commit, plan_network_operation, run_network_operation, run_pull,
-    NetworkFastForwardRequest, NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce,
-    RepositoryNetworkRequest, RepositoryNetworkRequestEnvelope,
+    check_branch_name, last_fetched_commit, plan_network_operation, refused_fast_forward, run_network_operation,
+    run_pull, NetworkFastForwardRequest, NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest,
+    PushForce, RepositoryNetworkRequest, RepositoryNetworkRequestEnvelope,
 };
 use crate::repositories::push_preview::{INVALID_DESTINATION, MISSING_BRANCH};
 use crate::repositories::recovery::{
@@ -593,14 +593,15 @@ async fn fast_forward(
         ]
     };
     handle.set_command(&quoted_command(&args));
-    runner
-        .run(
-            &args,
-            RunOptions::new(cwd)
-                .cancel(Some(handle.cancel.clone()))
-                .timeout_ms(FAST_FORWARD_TIMEOUT_MS),
-        )
-        .await?;
+    let options = RunOptions::new(cwd)
+        .cancel(Some(handle.cancel.clone()))
+        .timeout_ms(FAST_FORWARD_TIMEOUT_MS);
+    if let Err(error) = runner.run(&args, options).await {
+        return match error.git_command() {
+            Some(command) => Ok(refused_fast_forward(command)),
+            None => Err(error),
+        };
+    }
     Ok(OperationOutcome::succeeded(
         format!(
             "Fast-forwarded '{}' to '{}'.",
