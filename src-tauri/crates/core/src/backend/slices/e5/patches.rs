@@ -21,7 +21,7 @@ use crate::repositories::patch::{
     RepositoryPatchTarget,
 };
 use crate::repositories::recovery::{preview_local_changes, RecoveryContext};
-use crate::repositories::stash::{read_patch, ReadPatchInput};
+use crate::repositories::stash::{read_patch, PatchCommitNotFoundError, ReadPatchInput, StashNotFoundError};
 use crate::shell::{FileFilter, OpenDialog, SaveDialog};
 use crate::text::utf16_len;
 
@@ -31,7 +31,19 @@ const APPLY_TIMEOUT_MS: u64 = 120_000;
 /// Git prints a line for every file it merged. It must not be stopped for that.
 const APPLY_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
-/// The patch of the request as text. The service's failures are passed on as they are.
+/// The failure of a patch that was not created. The service names what is wrong with the selection:
+/// a commit or a stash that is gone, a merge without a parent, a patch that is too large.
+fn creation_failure(error: Error) -> Error {
+    let is_worded = matches!(error, Error::Internal(_))
+        || error.downcast_ref::<PatchCommitNotFoundError>().is_some()
+        || error.downcast_ref::<StashNotFoundError>().is_some();
+    if is_worded {
+        return Error::operation_failed(error.to_string());
+    }
+    map_git_failure(error, "Git could not create the selected patch.")
+}
+
+/// The patch of the request as text.
 async fn patch_export_content(
     backend: &Backend,
     owner_id: OwnerId,
@@ -54,7 +66,9 @@ async fn patch_export_content(
         repository_id: request.id,
         target: request.target,
     };
-    let bytes = read_patch(backend.runner().as_ref(), input).await?;
+    let bytes = read_patch(backend.runner().as_ref(), input)
+        .await
+        .map_err(creation_failure)?;
     String::from_utf8(bytes)
         .map_err(|_| Error::unavailable("This patch is not UTF-8 text. Save it to a file to preserve its bytes."))
 }

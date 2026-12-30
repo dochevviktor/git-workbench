@@ -692,8 +692,9 @@ async fn ensure_commit(runner: &dyn GitRun, cwd: &Path, commit_id: &str) -> Resu
     }
 }
 
+/// What is exported can be imported again: no patch larger than this is read either.
 fn patch_too_large() -> Error {
-    Error::internal("The patch is too large to save safely.")
+    Error::unavailable("The patch is larger than 8 MiB, which is the most that can be copied or saved.")
 }
 
 async fn run_patch(runner: &dyn GitRun, cwd: &Path, args: &[String]) -> Result<Vec<u8>> {
@@ -807,7 +808,6 @@ async fn read_working_patch(
     Ok(patch)
 }
 
-fn append_patch(patch: &mut Vec<u8>, bytes: Vec<u8>) -> Result<()> {
 /// Divides `paths` into lists that fit on one command line. Both names of a renamed file stay in one
 /// list, because Git finds a rename only among the files of one command.
 fn path_batches<'a>(mut paths: Vec<&'a str>, changes: &'a RepositoryWorkingChanges) -> Vec<Vec<&'a str>> {
@@ -836,8 +836,9 @@ fn path_batches<'a>(mut paths: Vec<&'a str>, changes: &'a RepositoryWorkingChang
     batches
 }
 
+fn append_patch(patch: &mut Vec<u8>, bytes: Vec<u8>) -> Result<()> {
     if patch.len() + bytes.len() > PATCH_OUTPUT_LIMIT {
-        return Err(Error::unavailable("The patch exceeds the 8 MiB export limit."));
+        return Err(patch_too_large());
     }
     if patch.is_empty() {
         *patch = bytes;

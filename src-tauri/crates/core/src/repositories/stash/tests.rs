@@ -592,8 +592,8 @@ async fn refuses_patches_over_the_export_limit() {
     let error = read_patch(&limit, input(commit(&"a".repeat(40), None)))
         .await
         .unwrap_err();
-    assert_eq!(error.to_string(), "The patch is too large to save safely.");
-    assert!(!error.is_expected());
+    let too_large = "The patch is larger than 8 MiB, which is the most that can be copied or saved.";
+    assert_eq!(error.as_expected().unwrap().message, too_large);
 
     // Each file fits, their sum does not. `--no-index` reports the difference with status 1.
     let sum = Scripted::new(|args: &[String]| {
@@ -616,7 +616,7 @@ async fn refuses_patches_over_the_export_limit() {
         .unwrap_err();
     let expected = error.as_expected().unwrap();
     assert_eq!(expected.code, ErrorCode::Unavailable);
-    assert_eq!(expected.message, "The patch exceeds the 8 MiB export limit.");
+    assert_eq!(expected.message, too_large);
 }
 
 #[test]

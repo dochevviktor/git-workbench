@@ -327,10 +327,9 @@ async fn exports_the_exact_root_and_selected_merge_parent_refusing_an_ambiguous_
     p.f.git(&["checkout", "--quiet", "main"]).await;
     p.f.git(&["merge", "--no-ff", "-m", "Merge side", "side"]).await;
     let commit_id = p.f.git(&["rev-parse", "HEAD"]).await;
-    // The service names the parent that is missing or wrong. The original passed none of the
-    // service's failures on from here, and neither does this channel: a window is not told why.
+    let parent = "Choose a valid parent for the merge commit patch.";
     p.f.app.shell.set_clipboard("untouched");
-    assert!(p.copy(commit(&commit_id)).await.is_err());
+    refused(p.copy(commit(&commit_id)).await, ErrorCode::Unavailable, parent);
     assert_eq!(p.f.app.shell.clipboard(), "untouched");
     for parent in [1, 2] {
         let target = json!({ "kind": "commit", "commitId": commit_id, "parent": parent });
@@ -351,7 +350,7 @@ async fn exports_the_exact_root_and_selected_merge_parent_refusing_an_ambiguous_
     }
     p.f.app.shell.set_clipboard("untouched");
     let third = json!({ "kind": "commit", "commitId": commit_id, "parent": 3 });
-    assert!(p.copy(third).await.is_err());
+    refused(p.copy(third).await, ErrorCode::Unavailable, parent);
     assert_eq!(p.f.app.shell.clipboard(), "untouched");
 }
 
@@ -408,6 +407,39 @@ async fn inspects_and_exports_commit_stash_and_selected_working_patches() {
         .contains("Subject: [PATCH] base"));
     let suggested = f.app.shell.save_dialogs().pop().unwrap().1.default_path;
     assert_eq!(suggested, Some(PathBuf::from(format!("{}.patch", &head[..12]))));
+}
+
+#[tokio::test]
+async fn says_what_is_missing_when_a_patch_is_copied_or_saved() {
+    let p = fixture().await;
+    let gone = "0123456789abcdef0123456789abcdef01234567";
+    for (target, message) in [
+        (
+            json!({ "kind": "commit", "commitId": gone }),
+            "That commit is no longer available. Refresh the history and try again.",
+        ),
+        (
+            json!({ "kind": "stash", "stashId": gone }),
+            "That stash is no longer available. Refresh the stash list and try again.",
+        ),
+        (
+            json!({ "kind": "working", "paths": ["change.txt"], "includeUntracked": true }),
+            "A selected working-tree path is no longer changed. Refresh and try again.",
+        ),
+    ] {
+        refused(p.copy(target.clone()).await, ErrorCode::OperationFailed, message);
+        let destination = p.f.repository.sibling("gone.patch");
+        refused(p.save(target, &destination).await, ErrorCode::OperationFailed, message);
+        assert!(!destination.exists());
+    }
+    p.f.repository
+        .write("change.txt", "more than can be imported\n".repeat(400_000));
+    let target = json!({ "kind": "working", "paths": ["change.txt"], "includeUntracked": true });
+    refused(
+        p.copy(target).await,
+        ErrorCode::Unavailable,
+        "The patch is larger than 8 MiB, which is the most that can be copied or saved.",
+    );
 }
 
 #[tokio::test]
