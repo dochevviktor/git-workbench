@@ -745,7 +745,7 @@ export function ChangesView({
     ): Promise<boolean> => {
       const api = window.desktop;
       if (!api) {
-        setActionError('Open this application in Electron to change working-tree files.');
+        setActionError('Open the desktop application to change files.');
         return false;
       }
       if (targets.length === 0) return false;
