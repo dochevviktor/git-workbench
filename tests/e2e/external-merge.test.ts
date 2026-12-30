@@ -122,3 +122,76 @@ test('a merge saved in a tool survives a closed dialog and a conflict that chang
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a merge tool saves text that is not UTF-8 in the working file, to be checked and staged', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'workbench-merge-e2e-'));
+  const cwd = join(root, 'repository');
+  const file = join(cwd, 'value.txt');
+  let app: Application | undefined;
+  try {
+    await mkdir(cwd);
+    const git = new GitRunner();
+    const run = async (...args: string[]) => (await git.run(args, { cwd })).stdout.trim();
+    const commit = async (content: string, message: string) => {
+      await writeFile(file, content, 'latin1');
+      await run('add', '.');
+      await run('commit', '-qm', message);
+    };
+    await run('init', '-q', '-b', 'main');
+    await run('config', 'user.name', 'Merge UI');
+    await run('config', 'user.email', 'merge@example.test');
+    await run('config', 'commit.gpgsign', 'false');
+    await commit('café\n', 'Base');
+    await run('checkout', '-qb', 'side');
+    await commit('thé\n', 'Side');
+    await run('checkout', '-q', 'main');
+    await commit('été\n', 'Main');
+    await expect(run('merge', 'side')).rejects.toThrow();
+
+    const started = await start(join(root, 'profile'));
+    app = started.app;
+    const { page } = started;
+    const definition = {
+      name: 'Byte Merger',
+      kind: 'merge' as const,
+      executable: process.execPath,
+      args: [
+        '-e',
+        'const fs = require("node:fs"); const [a, b, to] = process.argv.slice(1); fs.writeFileSync(to, Buffer.concat([a, b].map((path) => fs.readFileSync(path))));',
+        '$LOCAL',
+        '$REMOTE',
+        '$MERGED',
+      ],
+    };
+    const stored = await page.evaluate(
+      (value) => window.desktop!.externalTools.save({ definition: value }),
+      definition,
+    );
+    expect(stored.ok).toBe(true);
+    expect((await page.evaluate(openTrustedFixture, cwd)).ok).toBe(true);
+    await page.reload();
+    await expect(page.getByTestId('recovery-panel')).toBeVisible();
+    await page.getByRole('button', { name: /^Local Changes/u }).click();
+    await page.getByTestId('working-changes-unstaged').getByTestId('working-change').click();
+    await page.getByTestId('open-conflict-resolver').click();
+    const resolver = page.getByTestId('conflict-resolver');
+    await expect(resolver).toContainText('Text that is not UTF-8 · 4 bytes');
+
+    await resolver.getByRole('button', { name: 'Merge in Byte Merger…', exact: true }).click();
+    const tool = page.getByRole('dialog', { name: 'Byte Merger', exact: true });
+    await expect(tool).toContainText('the tool saves its merge in the working file');
+    await tool.getByRole('button', { name: 'Launch Tool' }).click();
+    await expect(tool.getByRole('status')).toContainText('The merge was saved in the working file.');
+    await page.screenshot({ path: test.info().outputPath('merge-in-place.png') });
+    await tool.getByRole('button', { name: 'Close', exact: true }).click();
+    expect(await run('ls-files', '-u')).not.toBe('');
+
+    await resolver.getByRole('button', { name: 'Use working file', exact: true }).click();
+    await resolver.getByRole('button', { name: 'Resolve and Stage', exact: true }).click();
+    await expect.poll(() => run('ls-files', '-u')).toBe('');
+    expect(await readFile(file, 'latin1')).toBe('été\nthé\n');
+  } finally {
+    await app?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
