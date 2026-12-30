@@ -16,7 +16,7 @@ use crate::ipc::validate::{
     check, is_ecmascript_whitespace, is_remote_name, is_repository_id, max_len, Validate, Validation,
 };
 use crate::ipc::OwnerId;
-use crate::repositories::reference::{read_reference_context, ReferenceContextInput, ReferencePurpose};
+use crate::repositories::reference::read_pull_request_branch;
 
 /// `repositoryPullRequestHandoffSchema`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -63,21 +63,9 @@ async fn address(
     let session = backend.worktree_session(owner_id, &request.id).await?;
     let worktree = session.require_worktree()?.to_path_buf();
     let runner = backend.runner();
-    let input = ReferenceContextInput {
-        repository_id: session.id().to_owned(),
-        cwd: worktree.clone(),
-        git_dir: session.git_dir().to_path_buf(),
-        worktree_path: worktree.clone(),
-        head: session.summary.head.clone(),
-    };
-    let context = read_reference_context(runner.as_ref(), &input, ReferencePurpose::Display)
+    let branch = read_pull_request_branch(runner.as_ref(), &worktree, &request.full_name)
         .await
-        .map_err(|error| map_git_failure(error, "Git could not read the branches and tags."))?;
-    let branch = context
-        .branches
-        .iter()
-        .find(|branch| branch.full_name == request.full_name)
-        .filter(|_| context.remotes.contains(&request.remote))
+        .map_err(|error| map_git_failure(error, "Git could not read the branch."))?
         .ok_or_else(choose)?;
     let remote = push_url(runner.as_ref(), &worktree, &request.remote).await?;
     let source = branch

@@ -499,11 +499,30 @@ async fn opens_the_pull_request_page_of_a_configured_hosting_remote() {
         let payload = request(branch, remote);
         refused(&app, channel, payload, ErrorCode::InvalidRequest, choose).await;
     }
+    // The names of more branches than a listing holds, all before this one.
+    let head = repository.head().await;
+    let mut packed = String::from("# pack-refs with: peeled fully-peeled sorted \n");
+    for index in 0..=10_000 {
+        packed.push_str(&format!("{head} refs/heads/many/{index:05}\n"));
+    }
+    packed.push_str(&format!("{head} refs/heads/zz-last\n"));
+    std::fs::write(repository.path.join(".git/packed-refs"), packed).unwrap();
+    ok(&app, channel, request("zz-last", "origin")).await;
+    assert!(app.shell.opened_urls()[2].contains("zz-last"));
+    // A name is no pattern.
+    refused(
+        &app,
+        channel,
+        request("zz-*", "origin"),
+        ErrorCode::InvalidRequest,
+        choose,
+    )
+    .await;
     let unsupported =
         "Choose a supported public hosting remote, or connect an account for this server in Preferences → Accounts.";
     let payload = request("main", "private");
     refused(&app, channel, payload, ErrorCode::Unavailable, unsupported).await;
-    assert_eq!(app.shell.opened_urls().len(), 2);
+    assert_eq!(app.shell.opened_urls().len(), 3);
     assert_eq!(app.http.request_count(), 0);
 }
 

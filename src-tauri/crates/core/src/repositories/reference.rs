@@ -35,7 +35,7 @@ use crate::repositories::signing::RepositorySigningMode;
 
 pub use actions::apply_reference_action;
 pub(super) use read::read_head;
-pub use read::{parse_tracking, read_reference_context};
+pub use read::{parse_tracking, read_pull_request_branch, read_reference_context};
 
 pub use super::recovery::RepositoryLocalChangesPolicy;
 

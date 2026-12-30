@@ -267,6 +267,38 @@ async fn read_branches(runner: &dyn GitRun, cwd: &Path, display: bool) -> Result
     Ok(branches)
 }
 
+/// What the hosting service's page for a new pull request needs to know of a local branch.
+pub struct PullRequestBranch {
+    pub name: String,
+    pub upstream_remote: Option<String>,
+    pub upstream_branch: Option<String>,
+}
+
+/// Reads the one branch `full_name`, wherever it is among the branches: a listing stops at its
+/// limit. `None` when there is no such branch.
+pub async fn read_pull_request_branch(
+    runner: &dyn GitRun,
+    cwd: &Path,
+    full_name: &str,
+) -> Result<Option<PullRequestBranch>> {
+    let fields = ["%(refname)", "%(upstream:remotename)", "%(upstream:remoteref)"];
+    let output = list_namespace(runner, cwd, full_name, &fields).await?;
+    let output = String::from_utf8_lossy(&output);
+    // The pattern of a name also matches what is below it, or what its characters stand for.
+    Ok(output
+        .split('\n')
+        .map(|record| record.split('\0').collect::<Vec<_>>())
+        .find(|fields| fields[0] == full_name)
+        .and_then(|fields| {
+            let field = |index: usize| fields.get(index).copied().unwrap_or_default();
+            Some(PullRequestBranch {
+                name: field(0).strip_prefix("refs/heads/")?.to_owned(),
+                upstream_remote: non_empty(field(1)),
+                upstream_branch: field(2).strip_prefix("refs/heads/").map(str::to_owned),
+            })
+        }))
+}
+
 /// A checkout still needs to know what each tag points at, but none of its text.
 async fn read_tags(runner: &dyn GitRun, cwd: &Path, display: bool) -> Result<Bounded<RepositoryTag>> {
     let shown = |field: &'static str| if display { field } else { "" };
