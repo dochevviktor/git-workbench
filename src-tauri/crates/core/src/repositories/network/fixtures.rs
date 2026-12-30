@@ -197,7 +197,7 @@ impl Fixture {
         peer
     }
 
-    /// Commits `relative` in `directory` and pushes `main` to its `origin`.
+    /// Commits `relative` in `directory` and pushes the branch there to its `origin`.
     pub async fn peer_commit(&self, directory: &Path, relative: &str, content: &str, message: &str) {
         std::fs::write(directory.join(relative), content).expect("a writable peer file");
         self.local.git_in(directory, &["add", "--all"]).await;
@@ -205,7 +205,7 @@ impl Fixture {
             .git_in(directory, &["commit", "--quiet", "-m", message])
             .await;
         self.local
-            .git_in(directory, &["push", "--quiet", "origin", "main"])
+            .git_in(directory, &["push", "--quiet", "origin", "HEAD"])
             .await;
     }
 }

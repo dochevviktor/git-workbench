@@ -247,6 +247,12 @@ async fn read_branches(runner: &dyn GitRun, cwd: &Path, display: bool) -> Result
         if !full_name.starts_with("refs/heads/") || !is_object_id(target) {
             return Err(invalid_record());
         }
+        let is_head = trim(field(5)) == "*";
+        if is_head && branches.items.len() == BRANCH_LIMIT {
+            // Most actions are about the branch that is checked out, so it is never left out.
+            branches.items.pop();
+            branches.truncated = true;
+        }
         branches.push(|| RawBranch {
             full_name: full_name.to_owned(),
             target: target.to_owned(),
@@ -255,7 +261,7 @@ async fn read_branches(runner: &dyn GitRun, cwd: &Path, display: bool) -> Result
             upstream_remote: non_empty(field(6)),
             upstream_branch: field(7).strip_prefix("refs/heads/").map(str::to_owned),
             track: non_empty(trim(field(4))),
-            is_head: trim(field(5)) == "*",
+            is_head,
         });
     }
     Ok(branches)

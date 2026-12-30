@@ -243,6 +243,48 @@ async fn a_push_that_could_not_save_its_upstream_is_still_a_push() {
     );
 }
 
+/// The list ends at 10,000, but the branch that is checked out is always part of it.
+#[tokio::test]
+async fn pulls_and_fast_forwards_a_checked_out_branch_beyond_the_ones_that_are_listed() {
+    let site = Site::published().await;
+    let local = &site.fixture.local;
+    site.git(&["checkout", "--quiet", "-b", "zebra"]).await;
+    site.git(&["push", "--quiet", "-u", "origin", "zebra"]).await;
+    let head = local.head().await;
+    let created: String = (0..=10_000)
+        .map(|number| format!("create refs/heads/branch-{number:05} {head}\n"))
+        .collect();
+    let options = RunOptions::new(&local.path).stdin(created);
+    local
+        .runner
+        .run(&git_args!["update-ref", "--stdin"], options)
+        .await
+        .unwrap();
+    let peer = site.fixture.peer("peer").await;
+    local.git_in(&peer, &["checkout", "--quiet", "zebra"]).await;
+
+    let listed = site.references().await;
+    assert!(listed.truncated);
+    assert_eq!(listed.branches.len(), 10_000);
+    assert!(listed
+        .branches
+        .iter()
+        .any(|branch| branch.is_head && branch.name == "zebra"));
+
+    site.fixture.peer_commit(&peer, "one.txt", "one\n", "one").await;
+    let pulled = site.network(json!({ "kind": "pull", "prune": false })).await;
+    assert_eq!(pulled.status, OperationStatus::Succeeded, "{pulled:?}");
+    assert_eq!(local.read("one.txt"), "one\n");
+
+    site.fixture.peer_commit(&peer, "two.txt", "two\n", "two").await;
+    let snapshot = site.references().await.snapshot;
+    let forwarded = site
+        .network(json!({ "kind": "fast-forward", "fullName": "refs/heads/zebra", "snapshot": snapshot }))
+        .await;
+    assert_eq!(forwarded.status, OperationStatus::Succeeded, "{forwarded:?}");
+    assert_eq!(local.read("two.txt"), "two\n");
+}
+
 #[tokio::test]
 async fn pushes_from_a_bare_repository() {
     let app = TestBackend::new();
