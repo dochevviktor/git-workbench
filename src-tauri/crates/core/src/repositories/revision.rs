@@ -24,13 +24,15 @@ use crate::text::contract_len;
 const REVISION_READ_TIMEOUT_MS: u64 = 15_000;
 const REVISION_READ_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const REVISION_ID_OUTPUT_LIMIT: usize = 1_024;
+/// Room for a folder with as many entries as can be listed.
+const REVISION_TREE_OUTPUT_LIMIT: usize = 128 * 1024 * 1024;
 
 /// The most changed files a [`RepositoryCommitChanges`] carries.
 pub const COMMIT_CHANGE_LIMIT: usize = 10_000;
 /// The most entries one page of a [`RepositoryRevisionTree`] carries.
 pub const REVISION_TREE_ENTRY_LIMIT: u32 = 5_000;
 /// The largest offset a tree page can start at.
-pub const REVISION_TREE_OFFSET_LIMIT: u32 = 100_000;
+pub const REVISION_TREE_OFFSET_LIMIT: u32 = 1_000_000;
 /// The largest file, in bytes, whose text is returned by [`read_revision_blob`].
 pub const REVISION_BLOB_PREVIEW_LIMIT: u64 = 1_048_576;
 /// The largest blob size the contract carries.
@@ -350,11 +352,10 @@ pub async fn read_revision_tree(runner: &dyn GitRun, input: ReadRevisionTreeInpu
         args.push(format!("{path}/"));
     }
     let result = runner
-        .run(&args, read_options(&input.cwd, REVISION_READ_OUTPUT_LIMIT))
+        .run(&args, read_options(&input.cwd, REVISION_TREE_OUTPUT_LIMIT))
         .await?;
     let parsed = parse_tree_entries(&result.stdout)?;
-    let next_offset = offset + REVISION_TREE_ENTRY_LIMIT;
-    let truncated = parsed.len() > next_offset as usize;
+    let (truncated, next_offset) = following_page(offset, parsed.len());
     let entries: Vec<RepositoryRevisionTreeEntry> = parsed
         .into_iter()
         .skip(offset as usize)
@@ -371,8 +372,19 @@ pub async fn read_revision_tree(runner: &dyn GitRun, input: ReadRevisionTreeInpu
         path: input.path,
         entries,
         truncated,
-        next_offset: (truncated && next_offset <= REVISION_TREE_OFFSET_LIMIT).then_some(next_offset),
+        next_offset,
     })
+}
+
+/// Whether a folder of `count` entries goes on after the page at `offset`, and where, when that can
+/// still be asked for.
+fn following_page(offset: u32, count: usize) -> (bool, Option<u32>) {
+    let next = offset + REVISION_TREE_ENTRY_LIMIT;
+    let truncated = count > next as usize;
+    (
+        truncated,
+        (truncated && next <= REVISION_TREE_OFFSET_LIMIT).then_some(next),
+    )
 }
 
 /// Returns a bounded text preview for a committed blob; binary and oversized data stay opaque.

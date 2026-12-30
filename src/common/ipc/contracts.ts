@@ -2505,7 +2505,7 @@ export const repositoryRevisionTreeRequestSchema = z.strictObject({
   id: repositoryIdSchema,
   commitId: gitObjectIdSchema,
   path: repositoryRevisionPathSchema,
-  offset: z.number().int().nonnegative().max(100_000).optional(),
+  offset: z.number().int().nonnegative().max(1_000_000).optional(),
 });
 
 export const repositoryRevisionTreeEntrySchema = z.strictObject({
@@ -2523,7 +2523,7 @@ export const repositoryRevisionTreeSchema = z.strictObject({
   path: repositoryRevisionPathSchema,
   entries: z.array(repositoryRevisionTreeEntrySchema).max(5_000),
   truncated: z.boolean(),
-  nextOffset: z.number().int().nonnegative().max(100_000).nullable().optional(),
+  nextOffset: z.number().int().nonnegative().max(1_000_000).nullable().optional(),
 });
 
 export const repositoryRevisionBlobRequestSchema = z.strictObject({

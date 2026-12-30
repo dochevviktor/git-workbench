@@ -289,18 +289,18 @@ async fn pages_large_immutable_directories_without_losing_files_and_validates_th
         id: repository_id(),
         commit_id: commit_id.clone(),
         path: String::new(),
-        offset: Some(100_001),
+        offset: Some(1_000_001),
     };
     assert_eq!(beyond.validate(), Err(Invalid("revision tree offset")));
     let error = read_revision_tree(
         &*repository.runner,
-        tree_input(&repository, &commit_id, "", Some(100_001)),
+        tree_input(&repository, &commit_id, "", Some(1_000_001)),
     )
     .await
     .unwrap_err();
     assert_eq!(path_error(&error), Some("The revision tree offset is not valid."));
     // The largest offset is accepted and lies beyond this directory.
-    let last = tree(&repository, &commit_id, "", Some(100_000)).await;
+    let last = tree(&repository, &commit_id, "", Some(1_000_000)).await;
     assert_eq!((last.entries.len(), last.truncated, last.next_offset), (0, false, None));
 }
 
@@ -1051,7 +1051,7 @@ async fn lists_the_root_and_a_directory_with_the_commands_and_bounds_of_the_orig
         );
         assert_bounds(&calls[0].1, 1_024);
         assert_bounds(&calls[1].1, 1_024);
-        assert_bounds(&calls[2].1, 8 * 1024 * 1024);
+        assert_bounds(&calls[2].1, 128 * 1024 * 1024);
     }
 
     // What the path names is decided by Git's answer, with the white space around it removed.
@@ -1089,9 +1089,29 @@ async fn lists_the_root_and_a_directory_with_the_commands_and_bounds_of_the_orig
 }
 
 #[tokio::test]
+async fn lists_a_folder_with_more_than_a_hundred_thousand_entries_to_its_end() {
+    let repository = TempRepo::with_commit().await;
+    let blob = repository.git(&["rev-parse", "HEAD:file.txt"]).await;
+    let records: String = (0..150_000)
+        .map(|index| format!("100644 blob {blob}\tgenerated-{index:06}\n"))
+        .collect();
+    let options = RunOptions::new(&repository.path).stdin(records);
+    let made = repository.runner.run(&git_args!["mktree"], options).await.unwrap();
+    let commit = repository
+        .git(&["commit-tree", "-m", "generated", made.text().trim()])
+        .await;
+    let page = tree(&repository, &commit, "", Some(100_000)).await;
+    assert_eq!(page.entries[0].name, "generated-100000");
+    assert_eq!((page.truncated, page.next_offset), (true, Some(105_000)));
+    let last = tree(&repository, &commit, "", Some(145_000)).await;
+    assert_eq!(last.entries[4_999].name, "generated-149999");
+    assert_eq!((last.truncated, last.next_offset), (false, None));
+}
+
+#[tokio::test]
 async fn refuses_an_offset_out_of_range_before_any_git_command() {
     // The runner fails the test on a command it has no answer for, and counts what it was asked.
-    for offset in [100_001, 100_002, 1_000_000, u32::MAX - 1, u32::MAX] {
+    for offset in [1_000_001, 1_000_002, u32::MAX - 1, u32::MAX] {
         for path in ["", "src", "../src"] {
             let runner = Sequence::new(Vec::new());
             let error = read_revision_tree(&runner, detached_tree(path, Some(offset)))
@@ -1108,14 +1128,14 @@ async fn refuses_an_offset_out_of_range_before_any_git_command() {
     // Not even the commit is looked up, so a commit that is absent does not change the answer.
     let repository = TempRepo::init().await;
     repository.commit_file("file.txt", "content\n", "file").await;
-    let absent = tree_input(&repository, &"d".repeat(40), "", Some(100_001));
+    let absent = tree_input(&repository, &"d".repeat(40), "", Some(1_000_001));
     let error = read_revision_tree(&*repository.runner, absent).await.unwrap_err();
     assert_eq!(path_error(&error), Some("The revision tree offset is not valid."));
 
     // The largest offset is read as before.
     let listing = tree_record("100644", "blob", "1", "file.txt");
     let runner = Sequence::of(&[b"", listing.as_bytes()]);
-    let last = read_revision_tree(&runner, detached_tree("", Some(100_000)))
+    let last = read_revision_tree(&runner, detached_tree("", Some(1_000_000)))
         .await
         .unwrap();
     assert_eq!((last.entries.len(), last.truncated, last.next_offset), (0, false, None));
@@ -1152,15 +1172,17 @@ async fn pages_a_directory_up_to_the_largest_offset() {
     let beyond = page(listing(10), Some(10)).await;
     assert_eq!(summary(&beyond), (None, 0, false, None));
 
-    // The page that starts at 95,000 is the last whose successor can still be asked for.
     let huge = listing(105_001);
     let near = page(huge.clone(), Some(95_000)).await;
     assert_eq!(summary(&near), (Some("f95000".to_owned()), 5_000, true, Some(100_000)));
-    let last = page(huge.clone(), Some(100_000)).await;
+    let last = page(huge, Some(100_000)).await;
     sample("repositoryRevisionTreeSchema", &last);
-    assert_eq!(summary(&last), (Some("f100000".to_owned()), 5_000, true, None));
-    let past = page(huge, Some(95_001)).await;
-    assert_eq!(summary(&past), (Some("f95001".to_owned()), 5_000, true, None));
+    assert_eq!(summary(&last), (Some("f100000".to_owned()), 5_000, true, Some(105_000)));
+
+    // The page that starts at 995,000 is the last whose successor can still be asked for.
+    assert_eq!(following_page(995_000, 2_000_000), (true, Some(1_000_000)));
+    assert_eq!(following_page(995_001, 2_000_000), (true, None));
+    assert_eq!(following_page(1_000_000, 1_005_000), (false, None));
 }
 
 #[tokio::test]

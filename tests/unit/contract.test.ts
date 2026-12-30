@@ -76,7 +76,7 @@ describe('repository requests', () => {
       { id, commitId: oid, path: '', offset: 100 },
       { offset: -1 },
       { offset: 0.5 },
-      { offset: 100_001 },
+      { offset: 1_000_001 },
     );
     refuses(
       statisticsRequestSchema,
