@@ -2,7 +2,9 @@
 //!
 //! A selected executable applies at the next start, so running operations keep the Git instance
 //! they began with. A selection is saved only after the executable has reported a supported Git
-//! version, and a settings file that cannot be understood is reported and left in place.
+//! version. A settings file that cannot be understood is set aside, where the recovery of the
+//! workspace lists it, and the default Git is used; one that cannot be read at the moment is
+//! reported and left in place.
 
 use std::path::PathBuf;
 
@@ -17,6 +19,7 @@ use crate::error::{Error, ErrorCode, Result};
 use crate::ipc::strict::nullable;
 use crate::ipc::validate::{max_len, Validate, Validation};
 use crate::storage::write_atomic;
+use crate::stores::support::quarantine_document;
 
 const MAX_DOCUMENT_UNITS: usize = 8192;
 const MAX_EXECUTABLE_UNITS: usize = 4096;
@@ -116,17 +119,38 @@ impl GitInstanceStore {
         self
     }
 
+    /// The selected executable, if there is one and the file can be understood. Never changes the
+    /// file.
+    pub async fn selected(&self) -> Option<String> {
+        let text = read_document(&self.path, MAX_DOCUMENT_UNITS).await.ok()??;
+        parse(&text)?.executable.filter(|executable| !executable.is_empty())
+    }
+
     /// The stored selection. A missing file is the initial state: no selection, revision
-    /// `initial`. Fails with `UNAVAILABLE` when the file exists but cannot be understood.
+    /// `initial`. So is one that cannot be understood, which is set aside first. Fails with
+    /// `UNAVAILABLE` when the file cannot be read or set aside.
     pub async fn read(&self) -> Result<GitInstance> {
-        match read_document(&self.path, MAX_DOCUMENT_UNITS).await {
-            Ok(None) => Ok(GitInstance {
-                executable: None,
-                revision: INITIAL_REVISION.to_owned(),
-            }),
-            Ok(Some(text)) => parse(&text).ok_or_else(unreadable),
-            Err(_) => Err(unreadable()),
+        let _turn = self.writers.lock().await;
+        self.read_in_turn().await
+    }
+
+    /// [`Self::read`] for the holder of `writers`: nothing this store has saved is set aside.
+    async fn read_in_turn(&self) -> Result<GitInstance> {
+        let document = match read_document(&self.path, MAX_DOCUMENT_UNITS).await {
+            Ok(document) => document,
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Some(String::new()),
+            Err(_) => return Err(unreadable()),
+        };
+        if let Some(text) = document {
+            if let Some(instance) = parse(&text) {
+                return Ok(instance);
+            }
+            quarantine_document(&self.path).await.map_err(|_| unreadable())?;
         }
+        Ok(GitInstance {
+            executable: None,
+            revision: INITIAL_REVISION.to_owned(),
+        })
     }
 
     /// Replaces the selection and returns it with its new revision.
@@ -139,7 +163,7 @@ impl GitInstanceStore {
             .validate()
             .map_err(|invalid| Error::internal(format!("The Git instance request has an invalid {}.", invalid.0)))?;
         let _turn = self.writers.lock().await;
-        if self.read().await?.revision != input.revision {
+        if self.read_in_turn().await?.revision != input.revision {
             return Err(Error::stale_snapshot(
                 "Git instance settings changed. Reopen Preferences.",
             ));
@@ -275,19 +299,53 @@ mod tests {
         assert_eq!(cleared.executable, None);
         assert_eq!(instances.read().await.unwrap(), cleared);
 
-        std::fs::write(&path, "damaged").unwrap();
-        let error = instances.read().await.unwrap_err();
-        assert_eq!(code(&error), ErrorCode::Unavailable);
-        assert_eq!(
-            error.to_string(),
-            "Git instance settings could not be read. The file has been preserved."
+        // What cannot be read now may be readable later: it is reported and stays where it is.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        for error in [
+            instances.read().await.unwrap_err(),
+            instances.save(cleared).await.unwrap_err(),
+        ] {
+            assert_eq!(code(&error), ErrorCode::Unavailable);
+            assert_eq!(
+                error.to_string(),
+                "Git instance settings could not be read. The file has been preserved."
+            );
+        }
+        assert!(path.is_dir());
+    }
+
+    #[tokio::test]
+    async fn sets_a_damaged_file_aside_and_uses_the_default() {
+        let oversized = format!(
+            r#"{{"version":1,"executable":null,"revision":"r"{}}}"#,
+            " ".repeat(MAX_DOCUMENT_UNITS)
         );
-        // A damaged file also blocks saving, and nothing replaces it.
-        assert_eq!(
-            code(&instances.save(cleared).await.unwrap_err()),
-            ErrorCode::Unavailable
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "damaged");
+        for damaged in ["damaged", "", &oversized] {
+            let root = temporary_directory("workbench-f34-");
+            let path = root.path().join("instance.json");
+            std::fs::write(&path, damaged).unwrap();
+            let instances = store(&path);
+            // Looking for the program to run changes nothing.
+            assert_eq!(instances.selected().await, None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+
+            let initial = instances.read().await.unwrap();
+            assert_eq!(
+                (&initial.executable, initial.revision.as_str()),
+                (&None, INITIAL_REVISION)
+            );
+            let kept: Vec<_> = std::fs::read_dir(root.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert!(kept[0].to_string_lossy().contains("instance.json.corrupt-"), "{kept:?}");
+            assert_eq!(std::fs::read_to_string(&kept[0]).unwrap(), damaged);
+            // A new selection can be saved at once.
+            let saved = instances.save(initial).await.unwrap();
+            assert_eq!(instances.read().await.unwrap(), saved);
+        }
     }
 
     #[cfg(unix)]
@@ -386,19 +444,6 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "executable": null, "revision": "initial" })
         );
-    }
-
-    #[tokio::test]
-    async fn an_oversized_file_is_reported_and_kept() {
-        let root = temporary_directory("workbench-f34-");
-        let path = root.path().join("instance.json");
-        let padded = format!(
-            r#"{{"version":1,"executable":null,"revision":"r"{}}}"#,
-            " ".repeat(MAX_DOCUMENT_UNITS)
-        );
-        std::fs::write(&path, &padded).unwrap();
-        assert_eq!(code(&store(&path).read().await.unwrap_err()), ErrorCode::Unavailable);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), padded);
     }
 
     #[test]

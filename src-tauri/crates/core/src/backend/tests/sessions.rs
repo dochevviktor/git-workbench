@@ -500,6 +500,16 @@ mod selected_git {
         let info = backend.git_info().await;
         assert_eq!(info.status, GitStatus::Available);
         assert_ne!(info.executable.as_deref(), Some(text(&selected).as_str()));
+        // The file is set aside, and the window says where it is.
+        let recovery = backend.workspace_recovery(1).await.unwrap();
+        let [kept] = recovery.settings.as_slice() else {
+            panic!("one damaged file: {recovery:?}");
+        };
+        assert_eq!(kept.name, "git-instance.json");
+        assert_eq!(std::fs::read_to_string(&kept.path).unwrap(), "{");
+        let instance = backend.git_instances().read().await.unwrap();
+        assert_eq!(instance.executable, None);
+        assert_eq!(backend.git_instances().save(instance).await.unwrap().executable, None);
         backend.dispose();
         backend.settled().await;
     }

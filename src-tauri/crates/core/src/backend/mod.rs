@@ -230,7 +230,7 @@ impl ProfilePaths {
     }
 
     /// The documents whose unreadable copies are offered for recovery.
-    pub(crate) fn settings_files(&self) -> [&Path; 7] {
+    pub(crate) fn settings_files(&self) -> [&Path; 8] {
         [
             &self.storage,
             &self.manager,
@@ -238,6 +238,7 @@ impl ProfilePaths {
             &self.named_workspaces,
             &self.productivity,
             &self.ai,
+            &self.git_instance,
             &self.window_state,
         ]
     }

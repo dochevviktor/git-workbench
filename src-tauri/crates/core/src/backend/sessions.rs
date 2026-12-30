@@ -904,8 +904,9 @@ impl Backend {
     pub async fn workspace_recovery(&self, owner: impl AsOwner) -> Result<WorkspaceRecovery> {
         let owner_id = owner.owner_id();
         self.ensure_sessions(owner_id).await?;
-        // Loading both documents is what sets an unreadable one aside, so it is listed below.
+        // Loading a document is what sets an unreadable one aside, so it is listed below.
         tokio::try_join!(self.recent_store.list(), self.manager_store.configuration())?;
+        let _ = self.git_instances.read().await;
         let mut tabs = Vec::new();
         for tab in self.tab_store_for(owner_id)?.list_tabs().await? {
             let open = self.state().session(owner_id, &tab.id).is_some();

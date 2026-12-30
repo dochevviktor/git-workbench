@@ -48,15 +48,9 @@ impl SelectedGitRunner {
         self.runner
             .get_or_init(|| async {
                 let mut options = self.options.clone();
-                // A damaged setting must not keep the application from starting: Preferences
-                // shows the read error, and the default Git is used meanwhile.
-                let selected = GitInstanceStore::new(&self.instance_path)
-                    .read()
-                    .await
-                    .ok()
-                    .and_then(|instance| instance.executable)
-                    .filter(|executable| !executable.is_empty());
-                if let Some(executable) = selected {
+                // A damaged setting must not keep the application from starting: the default Git is
+                // used, and the recovery of the workspace says where the damaged file is.
+                if let Some(executable) = GitInstanceStore::new(&self.instance_path).selected().await {
                     options.executable = Some(executable);
                 }
                 GitRunner::new(options)
