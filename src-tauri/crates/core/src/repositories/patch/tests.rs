@@ -783,9 +783,8 @@ fn reads_header_paths_plain_or_quoted() {
     );
     assert_eq!(path("\"a/caf\\303\\251.txt\""), "a/café.txt");
     assert_eq!(path("\"a/\\r\\777\\18\""), "a/\r\u{fffd}\u{1}8");
-    // Only tab, line feed and carriage return are named escapes here; the others stand for
-    // themselves.
-    assert_eq!(path("\"\\a\\b\\f\\v\\q\""), "abfvq");
+    // Every escape that Git writes. Any other character stands for itself.
+    assert_eq!(path("\"\\a\\b\\f\\v\\q\""), "\u{7}\u{8}\u{c}\u{b}q");
     assert_eq!(path("\"a\\𝄞b\""), "a𝄞b");
     assert_eq!(path("\"\" rest"), "");
     assert_eq!(path("\"multi\nline\""), "multi\nline");

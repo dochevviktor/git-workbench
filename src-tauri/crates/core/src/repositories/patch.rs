@@ -209,22 +209,13 @@ pub struct RepositoryPatchExportResult {
     pub message: String,
 }
 
-/// Which backslash escapes, besides octal bytes, name a control character.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CEscapes {
-    /// `\t`, `\n` and `\r`.
-    Basic,
-    /// Also `\a`, `\b`, `\f` and `\v`.
-    All,
-}
-
-/// Decodes the inside of a path Git printed as a quoted C string.
+/// Decodes the inside of a path that Git wrote as a quoted C string.
 ///
 /// Octal escapes are single bytes, so a multi-byte character arrives as several of them and the
 /// result is decoded as UTF-8 only at the end; bytes that do not form UTF-8 become U+FFFD. An
 /// escape value above 255 keeps its low eight bits. A backslash before any other character is
 /// dropped. Returns `None` when the text ends in a lone backslash.
-pub(super) fn decode_c_string(inner: &str, escapes: CEscapes) -> Option<String> {
+pub(super) fn decode_c_string(inner: &str) -> Option<String> {
     fn push(bytes: &mut Vec<u8>, character: char) {
         let mut buffer = [0_u8; 4];
         bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
@@ -251,14 +242,14 @@ pub(super) fn decode_c_string(inner: &str, escapes: CEscapes) -> Option<String> 
             continue;
         }
         let escaped = characters.next()?;
-        let control = match (escaped, escapes) {
-            ('t', _) => Some(b'\t'),
-            ('n', _) => Some(b'\n'),
-            ('r', _) => Some(b'\r'),
-            ('b', CEscapes::All) => Some(0x08),
-            ('f', CEscapes::All) => Some(0x0c),
-            ('v', CEscapes::All) => Some(0x0b),
-            ('a', CEscapes::All) => Some(0x07),
+        let control = match escaped {
+            'a' => Some(0x07),
+            'b' => Some(0x08),
+            't' => Some(b'\t'),
+            'n' => Some(b'\n'),
+            'v' => Some(0x0b),
+            'f' => Some(0x0c),
+            'r' => Some(b'\r'),
             _ => None,
         };
         match control {
@@ -339,7 +330,7 @@ fn header_path(value: &str) -> Result<String> {
     QUOTED
         .captures(value)
         .and_then(|captures| captures.get(1))
-        .and_then(|quoted| decode_c_string(quoted.as_str(), CEscapes::Basic))
+        .and_then(|quoted| decode_c_string(quoted.as_str()))
         .ok_or_else(|| Error::invalid_request("Invalid quoted patch path."))
 }
 

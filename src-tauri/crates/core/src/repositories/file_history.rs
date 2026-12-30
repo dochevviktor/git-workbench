@@ -14,7 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use super::history::{clip, MAX_BODY, MAX_PARENTS, MAX_PERSON_TEXT, MAX_SUBJECT};
-use super::patch::{decode_c_string, CEscapes};
+use super::patch::decode_c_string;
 use super::person::{contract_date, RepositoryHistoryPerson, RAW_DATES};
 use super::raw_changes::change_status;
 use crate::error::{Error, Result};
@@ -1039,7 +1039,7 @@ fn decode_git_path(value: &str) -> Result<String> {
     };
     quoted
         .strip_suffix('"')
-        .and_then(|inner| decode_c_string(inner, CEscapes::All))
+        .and_then(decode_c_string)
         .ok_or_else(|| Error::internal("Git returned an invalid quoted blame path."))
 }
 
