@@ -179,7 +179,7 @@ test('inspectors belong to the window that opened them, and other workspaces liv
     await expect
       .poll(async () => (await app.desktop.windows()).map((window) => window.label))
       .toEqual([label]);
-    expect(blame.isClosed()).toBe(true);
+    await expect.poll(() => blame.isClosed()).toBe(true);
     await connected(other);
 
     await other.evaluate(() => void window.desktop!.window.command({ action: 'quit' }));
