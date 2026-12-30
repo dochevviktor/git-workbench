@@ -283,6 +283,9 @@ fn interactive_rebase_failure(error: Error, fallback: &str) -> Error {
     if let Some(refused) = error.downcast_ref::<InteractiveRebaseRequestError>() {
         return Error::operation_failed(refused.message.clone());
     }
+    if error.downcast_ref::<StaleInteractiveRebasePlanError>().is_some() {
+        return Error::stale_snapshot(error.to_string());
+    }
     map_git_failure(error, fallback)
 }
 
@@ -332,12 +335,7 @@ pub(super) fn start_interactive_rebase(
             };
             run_interactive_rebase(work.runner().as_ref(), context, &request, &handle)
                 .await
-                .map_err(|error| {
-                    if error.downcast_ref::<StaleInteractiveRebasePlanError>().is_some() {
-                        return Error::stale_snapshot(error.to_string());
-                    }
-                    interactive_rebase_failure(error, "Git could not start the interactive rebase.")
-                })
+                .map_err(|error| interactive_rebase_failure(error, "Git could not start the interactive rebase."))
         })
         .await
     })

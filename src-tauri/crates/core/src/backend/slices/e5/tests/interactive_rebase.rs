@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 use super::{failed, succeeded, Fixture};
 use crate::dto::{FailureReason, OperationStatus, RepositoryOperation};
+use crate::error::ErrorCode;
 use crate::ipc::channels::*;
 use crate::testing::TempRepo;
 
@@ -468,6 +469,25 @@ async fn previews_autosquash_without_losing_edited_messages_and_ignores_reposito
         "Add Alpha\n\nsquash! Add Alpha"
     );
     assert_eq!(f.git(&["rev-parse", "untouched"]).await, untouched);
+}
+
+#[tokio::test]
+async fn a_preview_of_a_plan_that_changed_asks_for_another_review() {
+    let (f, base) = fixture().await;
+    let plan = plan_onto(&f, Some(&base)).await;
+    f.git(&["commit", "--quiet", "--allow-empty", "-m", "another"]).await;
+    let request = json!({
+        "id": f.id,
+        "ontoCommitId": base,
+        "autosquash": true,
+        "snapshot": plan["snapshot"],
+        "actions": unchanged(&plan),
+    });
+    super::refused(
+        f.call(REPOSITORY_GET_INTERACTIVE_REBASE_PLAN, request).await,
+        ErrorCode::StaleSnapshot,
+        "The repository changed after the rebase plan was read. Review the plan again.",
+    );
 }
 
 #[tokio::test]
