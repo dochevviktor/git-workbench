@@ -37,6 +37,31 @@ impl GitRun for HeldLog {
     }
 }
 
+/// A repository whose statistics are held at the first `git log`.
+struct HeldRead {
+    app: TestBackend,
+    request: Value,
+    _repository: TempRepo,
+}
+
+impl HeldRead {
+    async fn new() -> Self {
+        let repository = TempRepo::with_commit().await;
+        let runner = Arc::new(HeldLog {
+            inner: test_runner(),
+            held: AtomicBool::new(false),
+        });
+        let app = TestBackend::builder().runner(runner.clone()).build();
+        let id = app.open_trusted(1, &repository).await.id;
+        runner.held.store(true, Ordering::SeqCst);
+        Self {
+            request: statistics_request(&id),
+            app,
+            _repository: repository,
+        }
+    }
+}
+
 #[track_caller]
 fn cancelled(answer: Answer) {
     refused(answer, ErrorCode::OperationFailed, "The Git operation was cancelled.");
@@ -102,4 +127,38 @@ async fn enforces_window_ownership_and_aborts_active_reads_on_cancel_tab_close_a
     });
     cancelled(answer);
     assert!(reads.tokens().is_empty());
+}
+
+#[tokio::test]
+async fn a_repeated_read_replaces_the_first_one_when_every_place_is_taken() {
+    let f = HeldRead::new().await;
+    let reads = f.app.backend.extension::<StatisticsReads>();
+    let named = |read: u32| {
+        let mut request = f.request.clone();
+        request["readId"] = json!(format!("00000000-0000-4000-8000-{read:012}"));
+        call(&f.app, REPOSITORY_GET_STATISTICS, request)
+    };
+    let places = || async {
+        let taken = || Some(reads.tokens()).filter(|tokens| tokens.len() == 4);
+        f.app.eventually(taken).await.expect("four running reads")
+    };
+    let (first, second, third, fourth, ()) = tokio::join!(named(1), named(2), named(3), named(4), async {
+        let before = places().await;
+        refused(
+            named(5).await,
+            ErrorCode::Unavailable,
+            "Too many statistics reads. Cancel a read first.",
+        );
+        let (again, ()) = tokio::join!(named(1), async {
+            let replaced = || before.iter().any(|token| token.is_cancelled()).then_some(());
+            f.app.eventually(replaced).await.expect("the first read ends");
+            for token in places().await {
+                token.cancel();
+            }
+        });
+        cancelled(again);
+    });
+    for answer in [first, second, third, fourth] {
+        cancelled(answer);
+    }
 }

@@ -80,10 +80,10 @@ impl StatisticsReads {
     }
 
     /// Takes a place among the reads. A read under the same key is cancelled: the window asked
-    /// again.
+    /// again, and the new read takes its place.
     fn begin(&self, key: ReadKey) -> Result<ReadGuard<'_>> {
         let mut active = self.active();
-        if active.reads.len() >= READ_LIMIT {
+        if active.reads.len() >= READ_LIMIT && !active.reads.contains_key(&key) {
             return Err(Error::unavailable("Too many statistics reads. Cancel a read first."));
         }
         active.started += 1;
