@@ -280,24 +280,42 @@ async fn list_unlisted(
     paths: &[String],
     unlisted: Unlisted,
 ) -> Result<Vec<String>> {
+    // The names of these systems have no case, so an ignored `CACHE` is where `cache` goes.
+    let ignores_case = cfg!(any(windows, target_os = "macos"));
+    list_below(runner, directory, paths, unlisted, ignores_case).await
+}
+
+async fn list_below(
+    runner: &dyn GitRun,
+    directory: &Path,
+    paths: &[String],
+    unlisted: Unlisted,
+    ignores_case: bool,
+) -> Result<Vec<String>> {
     let mut arguments = git_args!["ls-files", "--others"];
     if unlisted == Unlisted::Ignored {
         arguments.extend(git_args!["--ignored", "--exclude-standard"]);
     }
     arguments.extend(git_args!["-z", "--"]);
-    // The names of these systems have no case, so an ignored `CACHE` is where `cache` goes.
-    let magic = if cfg!(any(windows, target_os = "macos")) {
-        "literal,icase"
+    let magic = if ignores_case { "literal,icase" } else { "literal" };
+    // Git takes `A` for `a`, but not `Ä` for `ä`.
+    let folded: Vec<String> = if ignores_case && paths.iter().any(|path| !path.is_ascii()) {
+        paths.iter().map(|path| path.to_lowercase()).collect()
     } else {
-        "literal"
+        arguments.extend(paths.iter().map(|path| format!(":(top,{magic}){path}")));
+        Vec::new()
     };
-    arguments.extend(paths.iter().map(|path| format!(":(top,{magic}){path}")));
+    let is_below = |file: &String| {
+        let file = file.to_lowercase();
+        let mut rests = folded.iter().filter_map(|path| file.strip_prefix(path.as_str()));
+        rests.any(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
     let listed = runner.run(&arguments, options(directory)).await?;
     Ok(listed
         .stdout
         .split(|byte| *byte == 0)
         .map(|path| String::from_utf8_lossy(path).trim_end_matches('/').to_owned())
-        .filter(|path| !path.is_empty())
+        .filter(|path| !path.is_empty() && (folded.is_empty() || is_below(path)))
         .collect())
 }
 

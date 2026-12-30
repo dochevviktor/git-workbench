@@ -167,3 +167,35 @@ async fn finds_what_undoing_a_commit_and_applying_a_stash_would_replace() {
     };
     assert_eq!(in_the_way_of(&repository, added).await, ["settings"]);
 }
+
+/// Git compares names with their ASCII letters folded; Windows and macOS fold the others as well.
+#[tokio::test]
+async fn finds_an_ignored_file_whose_name_differs_in_the_case_of_any_letter() {
+    let repository = TempRepo::with_commit().await;
+    repository.ignore("*.TXT\nÄRGER");
+    for name in ["Änderung.TXT", "ÄRGER/Datei", "Änderung.TXT.TXT", "PLAIN.TXT"] {
+        repository.write(name, "mine\n");
+    }
+    for (paths, found) in [
+        (&["änderung.txt"][..], &["Änderung.TXT"][..]),
+        (&["ärger"], &["ÄRGER/Datei"]),
+        (&["plain.txt"], &["PLAIN.TXT"]),
+        (&["plain.txt", "änderung.txt"], &["PLAIN.TXT", "Änderung.TXT"]),
+        (&["ärge"], &[]),
+    ] {
+        let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
+        let below = |ignores_case| {
+            list_below(
+                &*repository.runner,
+                &repository.path,
+                &paths,
+                Unlisted::Ignored,
+                ignores_case,
+            )
+        };
+        let mut files = below(true).await.unwrap();
+        files.sort();
+        assert_eq!(files, found, "{paths:?}");
+        assert!(below(false).await.unwrap().is_empty());
+    }
+}
