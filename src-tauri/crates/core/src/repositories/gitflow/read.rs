@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use super::{
     GitFlowContextInput, RepositoryGitFlowBranch, RepositoryGitFlowCapabilities, RepositoryGitFlowConfig,
     RepositoryGitFlowContext, RepositoryGitFlowFailureReason as Reason, RepositoryGitFlowLocalBranch,
-    RepositoryGitFlowPendingFinish, RepositoryGitFlowStatus as Status, RepositoryGitFlowType, BRANCH_NAMESPACE,
-    FULL_NAME_LIMIT, MESSAGE_LIMIT, READ_TIMEOUT_MS,
+    RepositoryGitFlowPendingFinish, RepositoryGitFlowStatus as Status, RepositoryGitFlowStoredConfig,
+    RepositoryGitFlowType, BRANCH_NAMESPACE, FULL_NAME_LIMIT, MESSAGE_LIMIT, READ_TIMEOUT_MS,
 };
 use crate::dto::{HeadState, RepositoryHead};
 use crate::git::{GitRun, RunOptions};
@@ -47,8 +47,8 @@ struct ConfigRead {
     status: Status,
     config: Option<RepositoryGitFlowConfig>,
     message: &'static str,
-    /// The configuration is missing keys and initializing again can add them.
-    repairable: bool,
+    /// The values that are there when others are missing and initializing again can add them.
+    repairable: Option<StoredConfiguration>,
 }
 
 /// The six values as they are stored. An absent key is `None`; a key that is present without a
@@ -81,6 +81,17 @@ impl StoredConfiguration {
             hotfix,
             tag,
         })
+    }
+
+    fn into_stored(self) -> RepositoryGitFlowStoredConfig {
+        RepositoryGitFlowStoredConfig {
+            production_branch: self.production,
+            develop_branch: self.develop,
+            feature_prefix: self.feature,
+            release_prefix: self.release,
+            hotfix_prefix: self.hotfix,
+            tag_prefix: self.tag,
+        }
     }
 
     fn required(&self) -> [&Option<String>; 5] {
@@ -151,7 +162,7 @@ impl ConfigRead {
             status: Status::Invalid,
             config: None,
             message,
-            repairable: false,
+            repairable: None,
         }
     }
 }
@@ -262,6 +273,7 @@ pub async fn read_git_flow_context(
         status: configuration.status,
         configured: configuration.status == Status::Configured,
         config: configuration.config,
+        stored: configuration.repairable.map(StoredConfiguration::into_stored),
         head,
         local_branches,
         branches,
@@ -329,7 +341,7 @@ async fn read_configuration(runner: &dyn GitRun, cwd: &Path) -> Result<ConfigRea
             status: Status::Unconfigured,
             config: None,
             message: "Git-flow is not initialized in this repository.",
-            repairable: false,
+            repairable: None,
         });
     }
     if stored
@@ -339,7 +351,7 @@ async fn read_configuration(runner: &dyn GitRun, cwd: &Path) -> Result<ConfigRea
     {
         return Ok(if stored.is_repairable() {
             ConfigRead {
-                repairable: true,
+                repairable: Some(stored),
                 ..ConfigRead::invalid(
                     "The gitflow.* configuration is incomplete. Initialize Git-flow again to complete it.",
                 )
@@ -370,7 +382,7 @@ async fn read_configuration(runner: &dyn GitRun, cwd: &Path) -> Result<ConfigRea
         status: Status::Configured,
         config: Some(config),
         message: "Git-flow is ready.",
-        repairable: false,
+        repairable: None,
     })
 }
 
@@ -551,7 +563,7 @@ fn capabilities_for(
         ),
         Status::Invalid => {
             let reason = Some(configuration.message.to_owned());
-            let initialize = common.clone().filter(|_| configuration.repairable).or(reason.clone());
+            let initialize = common.clone().filter(|_| configuration.repairable.is_some()).or(reason.clone());
             (initialize, reason.clone(), reason)
         }
         Status::Unconfigured => (
@@ -561,7 +573,8 @@ fn capabilities_for(
         ),
     };
     RepositoryGitFlowCapabilities {
-        can_initialize: (configuration.status == Status::Unconfigured || configuration.repairable) && common.is_none(),
+        can_initialize: (configuration.status == Status::Unconfigured || configuration.repairable.is_some())
+            && common.is_none(),
         initialize_reason,
         can_start: start_reason.is_none(),
         start_reason: start_reason.map(bounded),

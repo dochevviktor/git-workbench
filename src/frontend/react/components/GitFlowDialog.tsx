@@ -81,13 +81,19 @@ function InitializeGitFlowDialog({
   onSubmit,
   onClose,
 }: GitFlowDialogProps) {
-  const branches = context?.localBranches ?? [];
-  const [productionBranch, setProductionBranch] = useState(context?.head.name ?? branches[0]?.name ?? 'main');
-  const [developBranch, setDevelopBranch] = useState('develop');
-  const [featurePrefix, setFeaturePrefix] = useState('feature/');
-  const [releasePrefix, setReleasePrefix] = useState('release/');
-  const [hotfixPrefix, setHotfixPrefix] = useState('hotfix/');
-  const [tagPrefix, setTagPrefix] = useState('');
+  // What an incomplete configuration already has is kept, so the dialog starts from it.
+  const stored = context?.stored;
+  const branches = (context?.localBranches ?? []).map((branch) => branch.name);
+  if (branches.length > 0 && stored?.productionBranch && !branches.includes(stored.productionBranch))
+    branches.unshift(stored.productionBranch);
+  const [productionBranch, setProductionBranch] = useState(
+    stored?.productionBranch ?? context?.head.name ?? branches[0] ?? 'main',
+  );
+  const [developBranch, setDevelopBranch] = useState(stored?.developBranch ?? 'develop');
+  const [featurePrefix, setFeaturePrefix] = useState(stored?.featurePrefix ?? 'feature/');
+  const [releasePrefix, setReleasePrefix] = useState(stored?.releasePrefix ?? 'release/');
+  const [hotfixPrefix, setHotfixPrefix] = useState(stored?.hotfixPrefix ?? 'hotfix/');
+  const [tagPrefix, setTagPrefix] = useState(stored?.tagPrefix ?? '');
   const duplicateBranches = productionBranch.trim() === developBranch.trim();
   const prefixes = [featurePrefix.trim(), releasePrefix.trim(), hotfixPrefix.trim()];
   const duplicatePrefixes = new Set(prefixes).size !== prefixes.length;
@@ -146,8 +152,8 @@ function InitializeGitFlowDialog({
             onChange={(event) => setProductionBranch(event.target.value)}
           >
             {branches.map((branch) => (
-              <option key={branch.name} value={branch.name}>
-                {branch.name}
+              <option key={branch} value={branch}>
+                {branch}
               </option>
             ))}
           </select>

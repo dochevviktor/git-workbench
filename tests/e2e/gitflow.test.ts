@@ -146,3 +146,56 @@ test('F25 initializes and completes feature, release, and hotfix workflows', asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('the Initialize dialog starts from an incomplete configuration and names what it leaves out', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'git-workbench-gitflow-stored-'));
+  const repository = join(root, 'repository');
+  const git = new GitRunner();
+  let application: Application | undefined;
+  try {
+    await mkdir(repository);
+    await git.run(['init', '--quiet', '--initial-branch=trunk'], { cwd: repository });
+    await git.run(['config', 'user.name', 'F25 Author'], { cwd: repository });
+    await git.run(['config', 'user.email', 'f25@example.test'], { cwd: repository });
+    await commit(git, repository, 'README.md', 'baseline\n', 'baseline');
+    await git.run(['branch', 'aside'], { cwd: repository });
+    await git.run(['update-ref', 'refs/heads/-f', 'trunk'], { cwd: repository });
+    for (const [key, value] of [
+      ['gitflow.branch.master', 'aside'],
+      ['gitflow.branch.develop', 'integration'],
+      ['gitflow.prefix.feature', 'topic/'],
+      ['gitflow.prefix.versiontag', 'v'],
+    ] as const)
+      await git.run(['config', key, value], { cwd: repository });
+
+    application = await launch({ profile: join(root, 'profile') });
+    const page = await application.firstWindow();
+    await expect(page.locator('.app')).toHaveAttribute('data-desktop-status', 'connected');
+    const opened = await page.evaluate(openTrustedFixture, repository);
+    if (!opened.ok) throw new Error(opened.error.message);
+    await page.reload();
+    await page.getByRole('button', { name: 'Git-flow menu', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Initialize…', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByLabel('Production branch:')).toHaveValue('aside');
+    await expect(dialog.getByLabel('Development branch:')).toHaveValue('integration');
+    await expect(dialog.getByLabel('Feature prefix:')).toHaveValue('topic/');
+    await expect(dialog.getByLabel('Release prefix:')).toHaveValue('release/');
+    await expect(dialog.getByLabel('Version tag prefix:')).toHaveValue('v');
+    await expect(dialog).toContainText('Not shown: 1 branch whose name cannot be used with Git-flow here.');
+    await dialog.getByRole('button', { name: 'Initialize', exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const stored = await git.run(['config', '--get-regexp', '^gitflow'], { cwd: repository });
+    expect(stored.stdout.trim().split('\n').sort()).toEqual([
+      'gitflow.branch.develop integration',
+      'gitflow.branch.master aside',
+      'gitflow.prefix.feature topic/',
+      'gitflow.prefix.hotfix hotfix/',
+      'gitflow.prefix.release release/',
+      'gitflow.prefix.versiontag v',
+    ]);
+  } finally {
+    await application?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

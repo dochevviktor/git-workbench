@@ -1741,6 +1741,9 @@ export const repositoryGitFlowConfigSchema = z.strictObject({
   tagPrefix: z.string().max(128).optional(),
 });
 
+/** The values an incomplete configuration already has. Initializing keeps them. */
+export const repositoryGitFlowStoredConfigSchema = repositoryGitFlowConfigSchema.partial();
+
 export const repositoryGitFlowBranchSchema = z.strictObject({
   type: repositoryGitFlowTypeSchema,
   name: repositoryReferenceNameSchema,
@@ -1778,6 +1781,7 @@ export const repositoryGitFlowContextSchema = z.strictObject({
   status: z.enum(['unconfigured', 'configured', 'invalid']),
   configured: z.boolean(),
   config: repositoryGitFlowConfigSchema.nullable(),
+  stored: repositoryGitFlowStoredConfigSchema.optional(),
   head: repositoryHeadSchema,
   localBranches: z.array(repositoryGitFlowLocalBranchSchema).max(10_000),
   branches: z.array(repositoryGitFlowBranchSchema).max(1_000),

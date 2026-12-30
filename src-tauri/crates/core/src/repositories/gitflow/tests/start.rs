@@ -203,7 +203,18 @@ async fn completing_a_configuration_never_changes_a_key_that_is_set() {
         let flow = Flow::plain().await;
         flow.git(&["config", key, value]).await;
         flow.git(&["config", "gitflow.branch.master", "main"]).await;
-        assert!(flow.context().await.capabilities.can_initialize);
+        let field = match key {
+            "gitflow.branch.develop" => "developBranch",
+            "gitflow.prefix.feature" => "featurePrefix",
+            _ => "tagPrefix",
+        };
+        let context = flow.context().await;
+        assert!(context.capabilities.can_initialize);
+        // The dialog starts from what is there.
+        assert_eq!(
+            serde_json::to_value(&context.stored).unwrap(),
+            json!({ "productionBranch": "main", field: value })
+        );
         let before = (flow.state().await, stored(&flow).await);
         let probe = Probe::new();
         let result = flow.apply_with(&probe, initialize(configuration(Some("v")))).await;
@@ -213,14 +224,10 @@ async fn completing_a_configuration_never_changes_a_key_that_is_set() {
         assert_eq!((flow.state().await, stored(&flow).await), before);
 
         // With the stored value the rest is added.
-        let field = match key {
-            "gitflow.branch.develop" => "developBranch",
-            "gitflow.prefix.feature" => "featurePrefix",
-            _ => "tagPrefix",
-        };
         let config = with(configuration(Some("v")), json!({ field: value }));
         assert_applied(&flow.apply(initialize(config)).await);
         assert_eq!(flow.git(&["config", "--local", "--get", key]).await, value);
+        assert_eq!(flow.context().await.stored, None);
     }
 
     // Local changes stand in the way of completing it like of everything else.

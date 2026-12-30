@@ -143,6 +143,25 @@ pub struct RepositoryGitFlowCapabilities {
     pub finish_reason: Option<String>,
 }
 
+/// `repositoryGitFlowStoredConfigSchema`: the values a configuration already has. Initializing keeps
+/// them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct RepositoryGitFlowStoredConfig {
+    #[serde(deserialize_with = "strict::optional", skip_serializing_if = "Option::is_none")]
+    pub production_branch: Option<String>,
+    #[serde(deserialize_with = "strict::optional", skip_serializing_if = "Option::is_none")]
+    pub develop_branch: Option<String>,
+    #[serde(deserialize_with = "strict::optional", skip_serializing_if = "Option::is_none")]
+    pub feature_prefix: Option<String>,
+    #[serde(deserialize_with = "strict::optional", skip_serializing_if = "Option::is_none")]
+    pub release_prefix: Option<String>,
+    #[serde(deserialize_with = "strict::optional", skip_serializing_if = "Option::is_none")]
+    pub hotfix_prefix: Option<String>,
+    #[serde(deserialize_with = "strict::optional", skip_serializing_if = "Option::is_none")]
+    pub tag_prefix: Option<String>,
+}
+
 /// `repositoryGitFlowContextSchema`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -153,6 +172,13 @@ pub struct RepositoryGitFlowContext {
     /// Present only when `status` is configured. Its tag prefix is then always present, and empty
     /// when none is configured.
     pub config: Option<RepositoryGitFlowConfig>,
+    /// The values of an incomplete configuration that initializing again completes.
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub stored: Option<RepositoryGitFlowStoredConfig>,
     pub head: RepositoryHead,
     pub local_branches: Vec<RepositoryGitFlowLocalBranch>,
     /// The topics in progress.
