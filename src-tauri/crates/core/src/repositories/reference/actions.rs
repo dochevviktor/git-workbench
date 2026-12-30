@@ -277,6 +277,32 @@ pub async fn apply_reference_action(
                 return blocked(input, ActionRefusal::new(Reason::Other, message));
             }
             let failure = classify_failure(action, &full_output);
+            if let Action::DeleteReferences { full_names, .. } = action {
+                // Git deletes one after the other and goes on after one it refuses.
+                let kept = existing_references(runner, cwd, full_names).await?;
+                if kept.is_empty() {
+                    return conforming(RepositoryReferenceActionResult::Applied {
+                        repository_id: input.context.repository_id.clone(),
+                        kind: action.kind(),
+                        message: message_with_notice(&plan.message, " Git reported a failure all the same."),
+                        output: full_output,
+                        head: read_head(runner, cwd).await?,
+                        requires_recovery: None,
+                    });
+                }
+                if kept.len() < full_names.len() {
+                    return conforming(RepositoryReferenceActionResult::Blocked {
+                        repository_id: input.context.repository_id.clone(),
+                        kind: action.kind(),
+                        reason: failure.reason,
+                        message: partly_deleted(full_names, &kept, &failure),
+                        output: full_output,
+                        // The selection as a whole no longer exists.
+                        can_force: false,
+                        paths: Vec::new(),
+                    });
+                }
+            }
             // A signer's own words can name keys and agents, so a tag failure shows no output.
             let output = if creates_tag { String::new() } else { full_output };
             return conforming(RepositoryReferenceActionResult::Blocked {
@@ -573,6 +599,48 @@ fn forced_deletion<'a>(context: &'a RepositoryReferenceContext, action: &'a Acti
             commit: &branch.target,
         })
         .collect()
+}
+
+/// The selected references that are still there, in the order of the selection.
+async fn existing_references<'a>(runner: &dyn GitRun, cwd: &Path, full_names: &'a [String]) -> Result<Vec<&'a str>> {
+    let mut args = git_args!["for-each-ref", "--format=%(refname)", "--"];
+    args.extend(full_names.iter().cloned());
+    let listed = runner.run(&args, read_options(cwd)).await?.text();
+    let listed: HashSet<&str> = listed.lines().collect();
+    Ok(full_names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| listed.contains(name))
+        .collect())
+}
+
+/// What became of a selection of which Git deleted only a part.
+fn partly_deleted(full_names: &[String], kept: &[&str], failure: &ActionRefusal) -> String {
+    const NAMED: usize = 3;
+    let branches = selects_branches(full_names);
+    let prefix = reference_prefix(branches);
+    let mut names = kept
+        .iter()
+        .take(NAMED)
+        .map(|name| format!("'{}'", truncate_utf16(name.strip_prefix(prefix).unwrap_or(name), 80)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if kept.len() > NAMED {
+        names.push_str(&format!(" and {} more", kept.len() - NAMED));
+    }
+    let why = match failure.reason {
+        Reason::NotMerged => {
+            "Git keeps a branch with commits that are not merged. To delete it anyway, delete it on its own."
+        }
+        Reason::Other => "Review them again.",
+        _ => failure.message.as_str(),
+    };
+    bounded_message(&format!(
+        "Deleted {} of {} {}. Not deleted: {names}. {why}",
+        full_names.len() - kept.len(),
+        full_names.len(),
+        if branches { "branches" } else { "tags" },
+    ))
 }
 
 /// Turns one validated action into exactly one Git invocation with backend-owned arguments.

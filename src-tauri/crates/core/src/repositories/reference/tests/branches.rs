@@ -357,6 +357,34 @@ async fn an_unmerged_branch_in_a_batch_needs_force_and_deletes_nothing() {
     assert_eq!(repository.git(&["branch", "--format=%(refname:short)"]).await, "main");
 }
 
+/// Git compares a branch with its upstream when it has one, so it may refuse a branch that is merged
+/// here. It has deleted the ones before it by then.
+#[tokio::test]
+async fn a_batch_that_git_finishes_only_in_part_says_which_branches_are_left() {
+    let fixture = Fixture::published().await;
+    let repository = &fixture.local;
+    repository.git(&["branch", "behind", "main"]).await;
+    repository.commit_file("next.txt", "next\n", "next").await;
+    for name in ["first", "ahead", "last"] {
+        repository.git(&["branch", "--no-track", name]).await;
+    }
+    repository.git(&["branch", "--set-upstream-to=behind", "ahead"]).await;
+    let names = ["refs/heads/first", "refs/heads/ahead", "refs/heads/last"];
+    let delete = json!({ "kind": "delete-references", "fullNames": names, "force": false });
+
+    let result = apply(repository, delete).await;
+    let (message, _) = assert_blocked(&result, Reason::NotMerged, false);
+    assert_eq!(
+        message,
+        "Deleted 2 of 3 branches. Not deleted: 'ahead'. Git keeps a branch with commits that are not merged. To \
+         delete it anyway, delete it on its own."
+    );
+    assert_eq!(
+        repository.git(&["branch", "--format=%(refname:short)"]).await,
+        "ahead\nbehind\nmain"
+    );
+}
+
 #[tokio::test]
 async fn rejects_a_snapshot_taken_before_the_references_changed() {
     let repository = TempRepo::with_commit().await;
