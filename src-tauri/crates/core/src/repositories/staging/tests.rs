@@ -1578,7 +1578,7 @@ async fn results_and_requests_match_the_contract() {
             action,
             targets: targets.to_vec(),
             selection,
-            changes,
+            changes: Some(changes),
         }
     };
     let whole = Selection::Lines {
@@ -1622,7 +1622,10 @@ async fn results_and_requests_match_the_contract() {
     discard(&repository, std::slice::from_ref(&one)).await.unwrap();
     sample(
         "repositoryWorkingChangeActionResultSchema",
-        &result(Discard, &[one], FILE, changes(&repository).await),
+        &RepositoryWorkingChangeActionResult {
+            changes: None,
+            ..result(Discard, &[one], FILE, changes(&repository).await)
+        },
     );
 }
 

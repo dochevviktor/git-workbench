@@ -209,7 +209,13 @@ pub struct RepositoryWorkingChangeActionResult {
     pub action: RepositoryWorkingChangeAction,
     pub targets: Vec<RepositoryWorkingChangeTarget>,
     pub selection: RepositoryWorkingChangeSelection,
-    pub changes: RepositoryWorkingChanges,
+    /// Absent when they could not be read. The action is done all the same.
+    #[serde(
+        default,
+        deserialize_with = "strict::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub changes: Option<RepositoryWorkingChanges>,
 }
 
 /// `repositoryDiscardPreviewRequestSchema`.

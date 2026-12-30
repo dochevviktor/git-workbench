@@ -824,7 +824,8 @@ export const repositoryWorkingChangeActionResultSchema = z.strictObject({
   action: repositoryWorkingChangeActionSchema,
   targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(1_000),
   selection: repositoryWorkingChangeSelectionSchema,
-  changes: repositoryWorkingChangesSchema,
+  // Absent when they could not be read: the action is done all the same.
+  changes: repositoryWorkingChangesSchema.optional(),
 });
 
 export const repositoryDiscardPreviewRequestSchema = z

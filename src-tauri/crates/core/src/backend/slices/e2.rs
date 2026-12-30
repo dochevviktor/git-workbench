@@ -111,9 +111,14 @@ async fn change_working_tree(
             let read = ReadWorkingChangesInput::new(request.id.as_str(), cwd)
                 .untracked(true)
                 .ignored(true);
-            let changes = read_working_changes(runner.as_ref(), read)
-                .await
-                .map_err(|error| map_git_failure(error, "Git could not refresh the working tree changes."))?;
+            let changes = match read_working_changes(runner.as_ref(), read).await {
+                Ok(changes) => Some(changes),
+                // The action is done. The window reads the changes again and shows why it cannot.
+                Err(error) => {
+                    backend.log_failure("After a change to the working tree, reading the changes failed", &error);
+                    None
+                }
+            };
             Ok(RepositoryWorkingChangeActionResult {
                 repository_id: request.id.clone(),
                 action: request.action,

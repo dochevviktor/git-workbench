@@ -1,6 +1,7 @@
 //! `repository:preview-discard`, `repository:apply-working-change`,
 //! `repository:get-commit-context`, `repository:commit` and `repository:get-amend-changes`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,9 +11,10 @@ use tokio::sync::Semaphore;
 use super::{refused, succeeded, valid_requests, Fixture, BUSY};
 use crate::backend::testing::TestBackend;
 use crate::dto::{OperationKind, OperationStatus, RepositoryOperation};
-use crate::error::{ErrorCode, Result};
+use crate::error::{ErrorCode, GitError, Result};
 use crate::git::{git_command_index, CommandResult, GitRun, GitVersion, RunOptions};
 use crate::ipc::channels::*;
+use crate::repositories::merge_rebase::fixtures::InterferingRunner;
 use crate::testing::{test_runner, TempRepo};
 
 fn is_snapshot(value: &Value) -> bool {
@@ -63,6 +65,31 @@ async fn applies_a_validated_working_tree_hunk_through_the_repository_service() 
     // The reviewed hunk is staged by now, so the same request is no longer current.
     let stale = f.call(REPOSITORY_APPLY_WORKING_CHANGE, request).await;
     assert_eq!(stale.expect_err("a refusal").code, ErrorCode::StaleSnapshot);
+}
+
+/// An error would say that nothing was staged.
+#[tokio::test]
+async fn a_change_is_done_even_if_the_changes_cannot_be_read_afterwards() {
+    let repository = TempRepo::with_commit().await;
+    let added = AtomicBool::new(false);
+    let runner = InterferingRunner::transforming(repository.runner.clone(), move |args, result| {
+        let is = |name: &str| args.iter().any(|argument| argument == name);
+        added.fetch_or(is("update-index"), Ordering::SeqCst);
+        if is("status") && added.load(Ordering::SeqCst) {
+            return Err(GitError::Timeout.into());
+        }
+        result
+    });
+    let app = TestBackend::builder().runner(Arc::new(runner)).build();
+    let f = Fixture::over(repository, app).await;
+    f.repository.write("file.txt", "two\n");
+    let result = f.stage("unstaged", "file.txt").await.unwrap();
+    assert_eq!(result["action"], "stage");
+    assert_eq!(result.get("changes"), None);
+    let staged = f.repository.git(&["diff", "--cached", "--name-only"]).await;
+    assert_eq!(staged, "file.txt");
+    let logged = f.app.logged.lock().unwrap().join(" ");
+    assert!(logged.contains("reading the changes failed"), "{logged}");
 }
 
 #[tokio::test]
