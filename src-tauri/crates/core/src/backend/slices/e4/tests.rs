@@ -1043,6 +1043,29 @@ async fn tests_the_connection_of_a_configured_remote_and_refuses_what_is_not_one
     assert_eq!(checked.status, OperationStatus::Succeeded, "{checked:?}");
     assert_eq!(checked.message, "Connection succeeded.");
 
+    // The rules for a URL are those of a fetch. The scheme of the first runs a program of its name.
+    for (url, expected) in [
+        (
+            "fixture://example.invalid/repo.git",
+            "will not run the configured transport",
+        ),
+        ("https://user:secret@example.invalid/repo.git", "contains a password"),
+    ] {
+        site.git(&["config", "remote.danger.url", url]).await;
+        let refused = site
+            .app
+            .call::<RepositoryOperation>(
+                1,
+                channels::REPOSITORY_TEST_CONNECTION,
+                json!({ "kind": "remote", "id": site.id, "name": "danger" }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert!(refused.message.contains(expected), "{}", refused.message);
+        assert!(!refused.message.contains("secret"), "{}", refused.message);
+    }
+
     let missing = site
         .app
         .call::<RepositoryOperation>(

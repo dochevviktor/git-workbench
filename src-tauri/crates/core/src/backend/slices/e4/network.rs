@@ -51,7 +51,7 @@ fn quoted_command(args: &[String]) -> String {
 }
 
 /// Why the configured URL of `remote` is not used, and what to do about it.
-fn url_refusal(remote: &str, problem: RemoteUrlProblem) -> String {
+pub(super) fn url_refusal(remote: &str, problem: RemoteUrlProblem) -> String {
     match problem {
         RemoteUrlProblem::Transport => {
             format!("Git Workbench will not run the configured transport for '{remote}'. Replace its URL first.")

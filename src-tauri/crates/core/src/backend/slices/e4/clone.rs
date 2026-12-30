@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use super::network::url_refusal;
 use crate::backend::{Backend, REPOSITORY_READ_TIMEOUT_MS};
 use crate::dto::{FailureReason, OperationKind, OperationResult, OperationSource, RepositoryOperation};
 use crate::error::{Error, Result};
@@ -238,6 +239,9 @@ pub(super) async fn test_connection(
             let remotes = read_remotes(runner.as_ref(), &cwd).await?;
             if !remotes.iter().any(|remote| remote.name == name) {
                 return Err(Error::invalid_request("That remote no longer exists."));
+            }
+            if let Some(problem) = backend.configured_url_problem(&cwd, &name, false).await? {
+                return Err(Error::invalid_request(url_refusal(&name, problem)));
             }
             let url = runner
                 .run(
