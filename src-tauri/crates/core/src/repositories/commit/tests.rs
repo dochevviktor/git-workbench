@@ -775,16 +775,23 @@ async fn a_commit_whose_id_cannot_be_read_is_said_to_exist() {
 }
 
 #[tokio::test]
-async fn an_amend_that_cannot_be_recorded_is_committed_and_offered_again() {
+async fn an_amend_that_cannot_be_recorded_is_committed_and_seen_by_its_commit() {
     let repository = stopped_at_edit().await;
+    let stopped = repository.head().await;
     std::fs::create_dir(amend_record(&repository)).unwrap();
     let (result, failures) = commit_with_failures(&*repository.runner, &repository, "Add Gamma", true).await;
     assert_eq!(committed_id(&result), repository.head().await);
     assert_eq!(failures, [CommitFollowUpStep::RecordAmend]);
-    // Without the record, an amend that changed nothing cannot be told from none.
     let after = context(&repository).await;
     assert_eq!(after.pending_operation, Some(Pending::Rebase));
-    assert_eq!(after.rebase_edit, RebaseEditState::NeedsAmend);
+    // Within the same second an amend that changes nothing makes the same commit. Only that one
+    // cannot be told from none without the record.
+    let expected = if repository.head().await == stopped {
+        RebaseEditState::NeedsAmend
+    } else {
+        RebaseEditState::ReadyToContinue
+    };
+    assert_eq!(after.rebase_edit, expected);
 }
 
 #[tokio::test]
