@@ -371,6 +371,7 @@ impl GitRunner {
         if let Some(index_file) = &options.index_file {
             environment.set("GIT_INDEX_FILE", index_file.clone().into_os_string());
         }
+        let cwd = options.cwd.clone();
         let output = supervise(Supervised {
             program: invocation.executable,
             args: invocation.args,
@@ -392,10 +393,13 @@ impl GitRunner {
         })
         .await
         .map_err(|stopped| match stopped {
-            Stopped::Spawn => GitError::Spawn,
-            Stopped::Timeout => GitError::Timeout,
-            Stopped::Cancelled => GitError::Cancelled,
-            Stopped::OutputLimit(stream) => GitError::OutputLimit(stream),
+            // No program starts in a folder that is gone, such as that of a worktree while it is being
+            // removed. That says nothing about Git.
+            Stopped::Spawn if !cwd.is_dir() => Error::from(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Stopped::Spawn => GitError::Spawn.into(),
+            Stopped::Timeout => GitError::Timeout.into(),
+            Stopped::Cancelled => GitError::Cancelled.into(),
+            Stopped::OutputLimit(stream) => GitError::OutputLimit(stream).into(),
         })?;
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         if output.exit_code == Some(0) {
@@ -735,6 +739,25 @@ mod tests {
         assert_eq!(
             error.as_expected().unwrap().code,
             crate::error::ErrorCode::InvalidRequest
+        );
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_is_gone_is_not_a_git_that_cannot_start() {
+        let directory = tempfile::tempdir().unwrap();
+        let runner = GitRunner::new(GitRunnerOptions {
+            environment: Some(isolated_environment()),
+            ..GitRunnerOptions::default()
+        });
+        let removed = directory.path().join("removed");
+        let error = runner
+            .run(&git_args!["status"], RunOptions::new(removed))
+            .await
+            .unwrap_err();
+        assert!(!error.is_git_spawn());
+        assert_eq!(
+            error.shown().message,
+            "A file or folder this needs does not exist any more."
         );
     }
 
