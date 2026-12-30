@@ -350,7 +350,11 @@ async fn tests_a_local_remote_and_clones_into_a_new_tab_without_changing_source_
     let copy = root.join("copied repo");
     assert_eq!(
         accepted.command,
-        format!("git clone --progress {} {}", text(&source.path), text(&copy))
+        format!(
+            "git -c protocol.ext.allow=never clone --progress -- {} {}",
+            text(&source.path),
+            text(&copy)
+        )
     );
     let cloned = app.finished(1, &accepted.id).await;
     assert_eq!(cloned.status, OperationStatus::Succeeded, "{cloned:?}");
@@ -1037,7 +1041,10 @@ async fn tests_the_connection_of_a_configured_remote_and_refuses_what_is_not_one
     assert_eq!(accepted.repository_id, site.id);
     assert_eq!(
         accepted.command,
-        format!("git ls-remote --symref {}", text(&site.fixture.remote))
+        format!(
+            "git -c protocol.ext.allow=never ls-remote --symref -- {}",
+            text(&site.fixture.remote)
+        )
     );
     let checked = site.app.finished(1, &accepted.id).await;
     assert_eq!(checked.status, OperationStatus::Succeeded, "{checked:?}");

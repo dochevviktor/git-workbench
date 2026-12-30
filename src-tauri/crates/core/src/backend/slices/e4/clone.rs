@@ -21,7 +21,7 @@ use crate::ipc::validate::{
 };
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome, OperationStart};
-use crate::repositories::network::{run_network_operation, NetworkPlan};
+use crate::repositories::network::{display_command, run_network_operation, NetworkPlan};
 use crate::repositories::remote::{is_remote_url, is_standalone_repository_url, read_remotes};
 use crate::text::truncate_utf16;
 
@@ -138,19 +138,20 @@ pub(super) async fn clone_repository(
     let destination: PathBuf = Path::new(&parent).join(&name);
     let shown = destination.to_string_lossy().into_owned();
     let generation = backend.owner_generation(owner_id);
+    let args = git_args![
+        "-c",
+        "protocol.ext.allow=never",
+        "clone",
+        "--progress",
+        "--",
+        &request.url,
+        &shown,
+    ];
     let plan = NetworkPlan {
         kind: OperationKind::Clone,
-        args: git_args![
-            "-c",
-            "protocol.ext.allow=never",
-            "clone",
-            "--progress",
-            "--",
-            &request.url,
-            ".",
-        ],
         title: format!("Clone '{name}'"),
-        command: format!("git clone --progress {} {shown}", request.url),
+        command: display_command(&args),
+        args,
     };
     let descriptor = OperationDescriptor {
         owner_id,
@@ -182,7 +183,7 @@ pub(super) async fn clone_repository(
         let runner = backend.runner();
         let outcome = backend
             .application_action(|| {
-                run_network_operation(runner.as_ref(), &plan, &destination, &handle, AuthPolicy::Prompt)
+                run_network_operation(runner.as_ref(), &plan, Path::new(&parent), &handle, AuthPolicy::Prompt)
             })
             .await?;
         if !outcome.succeeded || handle.is_cancelled() {
@@ -262,11 +263,12 @@ pub(super) async fn test_connection(
             (std::env::temp_dir(), url, repository_id, None)
         }
     };
+    let args = git_args!["-c", "protocol.ext.allow=never", "ls-remote", "--symref", "--", &url];
     let plan = NetworkPlan {
         kind: OperationKind::Connection,
-        args: git_args!["-c", "protocol.ext.allow=never", "ls-remote", "--symref", "--", &url,],
         title: "Test Connection".to_owned(),
-        command: format!("git ls-remote --symref {url}"),
+        command: display_command(&args),
+        args,
     };
     let descriptor = OperationDescriptor {
         owner_id,

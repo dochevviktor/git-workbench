@@ -857,7 +857,8 @@ pub fn parse_progress(line: &str) -> Option<OperationProgress> {
     })
 }
 
-fn display_command(args: &[String]) -> String {
+/// `git` with the arguments as an operation shows them: without URL credentials, and bounded.
+pub(crate) fn display_command(args: &[String]) -> String {
     let command = std::iter::once("git")
         .chain(args.iter().map(String::as_str))
         .collect::<Vec<_>>()
