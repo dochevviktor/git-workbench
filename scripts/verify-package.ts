@@ -36,7 +36,11 @@ async function unpack(path: string, root: string): Promise<string> {
     return shell('cat "$1"/control-*/control', [root]);
   }
   if (path.endsWith('.rpm')) {
-    await shell('rpm2cpio "$1" | cpio -idm --quiet', [path], root);
+    // `rpm2cpio` of rpm 4.18 (Ubuntu 24.04) unpacks everything and ends with status 1 all the same,
+    // because Tauri's packages do not note the optional size of the archive. The digests tell
+    // whether the package is whole.
+    await shell('rpm -K --nosignature "$1"', [path]);
+    await shell('(rpm2cpio "$1" || true) | cpio -idm --quiet', [path], root);
     return shell('rpm -qp --requires "$1"', [path]);
   }
   await execute(path, ['--appimage-extract'], { cwd: root, maxBuffer: 1 << 26 });
