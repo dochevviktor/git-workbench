@@ -2282,3 +2282,19 @@ async fn starts_no_more_git_processes_than_a_read_needs() {
         ["rev-parse", "rev-parse", "diff", "cat-file -s", "cat-file blob"]
     );
 }
+
+/// The working tree has no such path any more, and the system says "not a directory" about it.
+#[tokio::test]
+async fn shows_the_deletion_of_a_file_whose_folder_is_a_file_now() {
+    let repository = TempRepo::with_commit().await;
+    repository.commit_file("folder/child.txt", "child\n", "child").await;
+    std::fs::remove_dir_all(repository.path.join("folder")).unwrap();
+    repository.write("folder", "a file\n");
+    let unstaged = diff(&repository, working(Unstaged, "folder/child.txt")).await;
+    assert_eq!(unstaged.state, RepositoryDiffState::Text);
+    assert!(unstaged.content.contains("\n-child\n"), "{}", unstaged.content);
+    assert!(unstaged.snapshot.is_some());
+    repository.git(&["add", "--all"]).await;
+    let staged = diff(&repository, working(Staged, "folder/child.txt")).await;
+    assert!(staged.content.contains("\n-child\n"), "{}", staged.content);
+}
