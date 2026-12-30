@@ -1,9 +1,9 @@
 //! Failures as they travel through the backend and across IPC.
 //!
 //! A [`BackendError`] is an *expected* failure: it has a stable code and a message written for the
-//! user, and the IPC boundary forwards both. Every other [`Error`] is an internal detail. The router
-//! logs it and answers with a generic `INTERNAL_ERROR`, so exceptions, paths and Git diagnostics never
-//! reach the renderer by accident.
+//! user, and the IPC boundary forwards both. Every other [`Error`] is an internal detail: the router
+//! logs it, and [`Error::shown`] says what a window learns of it, so exceptions, paths and Git
+//! diagnostics never reach the renderer by accident.
 
 use serde::{Deserialize, Serialize};
 
@@ -225,8 +225,114 @@ impl Error {
     }
 }
 
-/// The message shown for every unexpected failure. Nothing about the cause crosses IPC.
+/// The message shown for a failure nothing useful can be said about.
 pub const INTERNAL_ERROR_MESSAGE: &str = "The request could not be completed.";
+
+/// What Git's diagnostics say in every version, and the sentence for it. Looked for in this order.
+const GIT_DIAGNOSTICS: [(&[&str], &str); 9] = [
+    (
+        &["no space left on device", "disk quota exceeded"],
+        DISK_FULL,
+    ),
+    (
+        &["read-only file system"],
+        "The repository is on a file system that cannot be written to.",
+    ),
+    (
+        &[".lock': file exists", "could not lock config file", "another git process seems to be running"],
+        "Another Git process is using this repository, or one that stopped left a lock file behind. Try again in a moment.",
+    ),
+    (
+        &["dubious ownership"],
+        "Git does not use this repository because another user owns its folder.",
+    ),
+    (
+        &["permission denied", "insufficient permission"],
+        "Git may not read or write a file it needs. Check the permissions of the repository.",
+    ),
+    (
+        &["not a git repository"],
+        "This folder is not a Git repository any more.",
+    ),
+    (
+        &["is corrupt", "loose object", "unable to read tree", "bad tree object", "missing blob"],
+        "Git found damaged or missing data in this repository. `git fsck` says more.",
+    ),
+    (
+        &[
+            "unknown revision",
+            "bad revision",
+            "bad object",
+            "not a valid object name",
+            "needed a single revision",
+            "not something we can merge",
+            "invalid reference",
+        ],
+        "A commit, branch or tag this needs does not exist any more. Refresh and try again.",
+    ),
+    (
+        &["bad config", "bad numeric config value", "bad boolean config value"],
+        "Git cannot read its configuration. Correct the setting it names and try again.",
+    ),
+];
+
+const DISK_FULL: &str = "The disk is full. Free some space and try again.";
+
+impl Error {
+    /// Why it failed, where that can be told in a fixed sentence. Git's own words may hold paths,
+    /// addresses and anything a hook prints, so they only choose between sentences.
+    pub fn cause(&self) -> Option<&'static str> {
+        match self {
+            Error::Git(GitError::Command(command)) => {
+                let said = command.stderr.to_lowercase();
+                GIT_DIAGNOSTICS
+                    .iter()
+                    .find(|(texts, _)| texts.iter().any(|text| said.contains(text)))
+                    .map(|(_, sentence)| *sentence)
+            }
+            Error::Io(error) => match error.kind() {
+                std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Some(DISK_FULL),
+                std::io::ErrorKind::ReadOnlyFilesystem => {
+                    Some("A file could not be written, because its file system is read-only.")
+                }
+                std::io::ErrorKind::PermissionDenied => {
+                    Some("A file or folder this needs may not be read or written. Check its permissions.")
+                }
+                std::io::ErrorKind::NotFound => Some("A file or folder this needs does not exist any more."),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The failure as a window may see it. Expected failures cross as they are. Of Git's and the
+    /// system's, only the kind crosses, never a path or their own words. The rest says nothing.
+    pub fn shown(&self) -> BackendError {
+        let (code, message) = match self {
+            Error::Expected(error) => return error.clone(),
+            Error::Git(GitError::Executable { .. }) => {
+                (ErrorCode::GitUnavailable, "Git is not available on this computer.")
+            }
+            Error::Git(GitError::Spawn) => (ErrorCode::GitUnavailable, "Git could not be started."),
+            Error::Git(GitError::Cancelled) => (ErrorCode::OperationFailed, GIT_CANCELLED),
+            Error::Git(GitError::Timeout) => (ErrorCode::OperationFailed, "Git took too long to respond."),
+            Error::Git(GitError::OutputLimit(_)) => (
+                ErrorCode::OperationFailed,
+                "Git returned more output than the application can read.",
+            ),
+            Error::Git(GitError::Command(_)) => (
+                ErrorCode::OperationFailed,
+                self.cause()
+                    .unwrap_or("Git reported an error and did not complete the request."),
+            ),
+            Error::Io(_) | Error::Json(_) | Error::Internal(_) | Error::Other(_) => match self.cause() {
+                Some(cause) => (ErrorCode::OperationFailed, cause),
+                None => (ErrorCode::InternalError, INTERNAL_ERROR_MESSAGE),
+            },
+        };
+        BackendError::new(code, message)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -260,6 +366,71 @@ mod tests {
         assert!(Error::from(GitError::Cancelled).is_cancelled());
         assert!(!Error::from(GitError::Timeout).is_cancelled());
         assert!(Error::operation_failed("no").is_expected());
+    }
+
+    #[test]
+    fn a_window_learns_the_kind_of_a_failure_and_never_its_details() {
+        let git = |stderr: &str| {
+            Error::from(GitError::Command(Box::new(GitCommandError {
+                args: vec!["push".into(), "https://user:secret@example.test/a.git".into()],
+                exit_code: Some(128),
+                signal: None,
+                stdout: b"secret output".to_vec(),
+                stderr: stderr.to_owned(),
+            })))
+        };
+        let io = |kind| Error::from(std::io::Error::new(kind, "/home/secret/file"));
+        for (error, code, message) in [
+            (Error::stale_snapshot("Read it again."), ErrorCode::StaleSnapshot, "Read it again."),
+            (
+                GitError::Executable { executable: "/home/secret/git".into() }.into(),
+                ErrorCode::GitUnavailable,
+                "Git is not available on this computer.",
+            ),
+            (GitError::Spawn.into(), ErrorCode::GitUnavailable, "Git could not be started."),
+            (GitError::Cancelled.into(), ErrorCode::OperationFailed, GIT_CANCELLED),
+            (GitError::Timeout.into(), ErrorCode::OperationFailed, "Git took too long to respond."),
+            (
+                GitError::OutputLimit(OutputStream::Stdout).into(),
+                ErrorCode::OperationFailed,
+                "Git returned more output than the application can read.",
+            ),
+            (
+                git("fatal: Unable to create '/home/secret/.git/index.lock': File exists.\n\nAnother git process seems to be running"),
+                ErrorCode::OperationFailed,
+                "Another Git process is using this repository, or one that stopped left a lock file behind. Try again in a moment.",
+            ),
+            (
+                git("error: could not lock config file /home/secret/.gitconfig: File exists"),
+                ErrorCode::OperationFailed,
+                "Another Git process is using this repository, or one that stopped left a lock file behind. Try again in a moment.",
+            ),
+            (
+                git("fatal: bad object secret"),
+                ErrorCode::OperationFailed,
+                "A commit, branch or tag this needs does not exist any more. Refresh and try again.",
+            ),
+            (
+                git("error: could not write /home/secret: No space left on device"),
+                ErrorCode::OperationFailed,
+                "The disk is full. Free some space and try again.",
+            ),
+            (
+                git("secret words of a hook"),
+                ErrorCode::OperationFailed,
+                "Git reported an error and did not complete the request.",
+            ),
+            (
+                io(std::io::ErrorKind::PermissionDenied),
+                ErrorCode::OperationFailed,
+                "A file or folder this needs may not be read or written. Check its permissions.",
+            ),
+            (io(std::io::ErrorKind::Other), ErrorCode::InternalError, INTERNAL_ERROR_MESSAGE),
+            (Error::internal("secret state"), ErrorCode::InternalError, INTERNAL_ERROR_MESSAGE),
+        ] {
+            assert_eq!(error.shown(), BackendError::new(code, message));
+            assert!(!error.shown().message.contains("secret"));
+        }
     }
 
     #[test]

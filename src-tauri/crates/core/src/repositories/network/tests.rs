@@ -656,11 +656,11 @@ async fn reports_cancellation_timeouts_and_account_failures_without_git_output()
     assert_eq!(account.message, "Reconnect the GitHub account.");
     assert_eq!(account.output, "");
 
-    // Anything else is not a Git answer and is not dressed up as one.
+    // Anything else is not a Git answer and is not dressed up as one. Its text is for the log.
     let unexpected = run(|| Error::internal("the runner broke")).await;
     assert_eq!(unexpected.status, OperationStatus::Failed);
     assert_eq!(unexpected.failure_reason, Some(FailureReason::Other));
-    assert_eq!(unexpected.message, "the runner broke");
+    assert_eq!(unexpected.message, crate::error::INTERNAL_ERROR_MESSAGE);
     let other_expected = run(|| Error::unavailable("Git is busy.")).await;
     assert_eq!(other_expected.failure_reason, Some(FailureReason::Other));
     assert_eq!(other_expected.message, "Git is busy.");

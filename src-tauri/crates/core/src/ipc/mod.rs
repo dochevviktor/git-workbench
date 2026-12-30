@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::error::{BackendError, Error, ErrorCode, Result, INTERNAL_ERROR_MESSAGE};
+use crate::error::{BackendError, Error, ErrorCode, Result};
 pub use crate::operations::registry::OwnerId;
 pub use inspector::{can_invoke_inspector, InspectorKind};
 pub use validate::{Invalid, RepositorySession, Validate, Validation};
@@ -68,15 +68,11 @@ impl Envelope {
         }
     }
 
-    /// Expected failures cross the boundary as they are. Everything else is logged by the caller
-    /// and replaced by a generic message, so internal detail never reaches a window.
+    /// What [`Error::shown`] lets through. The caller logs a failure that was not expected.
     pub fn from_error(error: &Error) -> Self {
-        match error.as_expected() {
-            Some(expected) => Self::Failure {
-                ok: false,
-                error: expected.clone(),
-            },
-            None => Self::failure(ErrorCode::InternalError, INTERNAL_ERROR_MESSAGE),
+        Self::Failure {
+            ok: false,
+            error: error.shown(),
         }
     }
 
@@ -388,7 +384,7 @@ mod tests {
             .await;
         assert_eq!(
             serde_json::to_value(&internal).unwrap(),
-            json!({ "ok": false, "error": { "code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE } })
+            json!({ "ok": false, "error": { "code": "INTERNAL_ERROR", "message": crate::error::INTERNAL_ERROR_MESSAGE } })
         );
         let logged = logged.lock().unwrap();
         assert_eq!(logged.len(), 1, "only the unexpected failure is logged");

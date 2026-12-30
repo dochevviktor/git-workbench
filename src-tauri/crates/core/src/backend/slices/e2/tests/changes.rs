@@ -229,7 +229,7 @@ async fn keeps_existing_lock_files_intact() {
     refused(
         f.stage("untracked", "new.txt").await,
         ErrorCode::OperationFailed,
-        "Git could not update the working tree changes.",
+        "Git could not update the working tree changes. Another Git process is using this repository, or one that stopped left a lock file behind. Try again in a moment.",
     );
     assert_eq!(std::fs::read_to_string(&lock).unwrap(), "owned by another Git process");
     assert_eq!(repository.git(&["ls-files", "--", "new.txt"]).await, "");

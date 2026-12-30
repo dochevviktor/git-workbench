@@ -410,7 +410,10 @@ async fn a_session_lookup_fails_with_the_original_errors() {
 
     std::fs::remove_dir_all(&repository.path).unwrap();
     let gone = failure(app.backend.session(1, &summary.id).await, ErrorCode::OperationFailed);
-    assert_eq!(gone.message, "Git could not refresh the selected repository.");
+    assert_eq!(
+        gone.message,
+        "Git could not refresh the selected repository. A file or folder this needs does not exist any more."
+    );
 }
 
 #[tokio::test]

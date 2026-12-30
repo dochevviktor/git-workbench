@@ -23,6 +23,7 @@ use crate::dto::{
 };
 use crate::error::{Result, GIT_CANCELLED};
 use crate::git::sanitize_git_output;
+use crate::ipc::FailureLog;
 use crate::text::{tail_utf16, truncate_utf16, utf16_len};
 
 /// Operations kept per window after they finish, so a reopened activity list still shows them.
@@ -152,6 +153,8 @@ struct Inner {
     clock: Clock,
     pending: watch::Sender<usize>,
     disposed: AtomicBool,
+    /// Receives what an operation's message leaves out.
+    log: Option<FailureLog>,
 }
 
 /// What a running operation may report back while it works.
@@ -334,6 +337,11 @@ impl Default for OperationRegistry {
 
 impl OperationRegistry {
     pub fn new(clock: Clock) -> Self {
+        Self::with_failure_log(clock, None)
+    }
+
+    /// A registry that tells `log` about failures whose message says less than the error.
+    pub fn with_failure_log(clock: Clock, log: Option<FailureLog>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 entries: Mutex::new(HashMap::new()),
@@ -343,6 +351,7 @@ impl OperationRegistry {
                 clock,
                 pending: watch::Sender::new(0),
                 disposed: AtomicBool::new(false),
+                log,
             }),
         }
     }
@@ -490,7 +499,10 @@ impl OperationRegistry {
                     let explained = error
                         .as_expected()
                         .is_some_and(|expected| expected.message != GIT_CANCELLED);
-                    (failure_outcome(&inner, &id, &error.to_string()), explained)
+                    if let (Some(log), false) = (&inner.log, error.is_expected()) {
+                        log("An operation failed", &error);
+                    }
+                    (failure_outcome(&inner, &id, &error.shown().message), explained)
                 }
                 Err(_) => (failure_outcome(&inner, &id, "The operation failed."), false),
             };
@@ -611,6 +623,35 @@ mod tests {
             sink.lock().unwrap().push(operation.clone())
         }));
         seen
+    }
+
+    #[tokio::test]
+    async fn a_failure_that_is_not_explained_is_logged_and_not_shown() {
+        let logged = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&logged);
+        let registry = OperationRegistry::with_failure_log(
+            crate::clock::system_clock(),
+            Some(Arc::new(move |what: &str, error: &Error| {
+                lock(&sink).push(format!("{what}: {error}"));
+            })),
+        );
+        for (error, message) in [
+            (Error::internal("a detail"), crate::error::INTERNAL_ERROR_MESSAGE),
+            (
+                std::io::Error::from(std::io::ErrorKind::StorageFull).into(),
+                "The disk is full. Free some space and try again.",
+            ),
+            (Error::operation_failed("Explained."), "Explained."),
+        ] {
+            let started = registry
+                .start(descriptor(1, &repository('a')), move |_| async move { Err(error) })
+                .unwrap();
+            registry.settled().await;
+            assert_eq!(registry.get(&started.id).unwrap().message, message);
+        }
+        let logged = lock(&logged);
+        assert_eq!(logged.len(), 2, "{logged:?}");
+        assert_eq!(logged[0], "An operation failed: a detail");
     }
 
     #[tokio::test]

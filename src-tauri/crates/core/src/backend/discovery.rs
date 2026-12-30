@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::Backend;
 use crate::dto::{HeadState, RepositoryHead, RepositorySummary, RepositoryWorkingTree};
-use crate::error::{Error, ErrorCode, Result, GIT_CANCELLED};
+use crate::error::{Error, ErrorCode, GitError, Result};
 use crate::git::{CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::process::{canonicalize, canonicalize_blocking};
@@ -29,24 +29,16 @@ const STATUS_ARGUMENTS: [&str; 5] = [
 ];
 
 /// Turns a failure of Git into the failure the user is shown. An expected failure passes
-/// unchanged; `fallback` describes what could not be done when Git itself gives no better reason.
+/// unchanged; `fallback` says what could not be done, and the cause follows where it is known.
 pub fn map_git_failure(error: Error, fallback: &str) -> Error {
-    if error.is_expected() {
-        return error;
+    match error {
+        Error::Expected(_) => error,
+        Error::Git(ref git) if !matches!(git, GitError::Command(_)) => Error::Expected(error.shown()),
+        _ => Error::operation_failed(match error.cause() {
+            Some(cause) => format!("{fallback} {cause}"),
+            None => fallback.to_owned(),
+        }),
     }
-    if error.is_git_executable() {
-        return Error::expected(ErrorCode::GitUnavailable, "Git is not available on this computer.");
-    }
-    if error.is_cancelled() {
-        return Error::operation_failed(GIT_CANCELLED);
-    }
-    if error.is_timeout() {
-        return Error::operation_failed("Git took too long to respond.");
-    }
-    if error.is_output_limit() {
-        return Error::operation_failed("Git returned more output than the application can read.");
-    }
-    Error::operation_failed(fallback)
 }
 
 /// The identity of an open repository: its working tree and its common Git directory.
@@ -461,6 +453,28 @@ mod tests {
             message(crate::GitError::Timeout.into()),
             (ErrorCode::OperationFailed, "Git took too long to respond.".to_owned())
         );
+        let refused = |stderr: &str| {
+            message(Error::from(GitError::Command(Box::new(
+                crate::error::GitCommandError {
+                    args: Vec::new(),
+                    exit_code: Some(128),
+                    signal: None,
+                    stdout: Vec::new(),
+                    stderr: stderr.to_owned(),
+                },
+            ))))
+        };
+        assert_eq!(
+            refused("fatal: something new"),
+            (ErrorCode::OperationFailed, "Fallback.".to_owned())
+        );
+        assert_eq!(
+            refused("error: unable to write file: No space left on device"),
+            (
+                ErrorCode::OperationFailed,
+                "Fallback. The disk is full. Free some space and try again.".to_owned()
+            )
+        );
         assert_eq!(
             message(crate::GitError::OutputLimit(crate::error::OutputStream::Stdout).into()),
             (
@@ -470,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             message(crate::GitError::Spawn.into()),
-            (ErrorCode::OperationFailed, "Fallback.".to_owned())
+            (ErrorCode::GitUnavailable, "Git could not be started.".to_owned())
         );
         assert_eq!(
             message(Error::internal("detail")),

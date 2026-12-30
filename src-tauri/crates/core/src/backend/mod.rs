@@ -416,7 +416,7 @@ impl Backend {
         if let Some(environment) = git_instance_environment {
             git_instances = git_instances.with_environment(environment);
         }
-        let operations = OperationRegistry::new(Arc::clone(&clock));
+        let operations = OperationRegistry::with_failure_log(Arc::clone(&clock), failure_log.clone());
 
         Arc::new_cyclic(|this: &Weak<Backend>| {
             let starter = this.clone();
