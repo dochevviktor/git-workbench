@@ -252,9 +252,6 @@ impl Inner {
         } else {
             updated.remove(&canonical);
         }
-        if !updated.within_bounds() {
-            return Err(Error::internal("The repository trust settings exceed their limits."));
-        }
         let document = Document {
             version: 1,
             repositories: updated
@@ -263,7 +260,14 @@ impl Inner {
                 .map(|(path, identity)| Repository { path, identity })
                 .collect(),
         };
-        write_atomic(&self.path, serde_json::to_string(&document)?.as_bytes()).await?;
+        let document = serde_json::to_string(&document)?;
+        // Nothing is written that the next start would refuse to read.
+        if !updated.within_bounds() || utf16_len(&document) > MAX_DOCUMENT_UNITS {
+            return Err(Error::operation_failed(
+                "The list of trusted repositories is full. Revoke the trust of a repository you no longer use, then try again.",
+            ));
+        }
+        write_atomic(&self.path, document.as_bytes()).await?;
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(updated));
         Ok(())
     }
@@ -560,6 +564,39 @@ mod tests {
             since_epoch(UNIX_EPOCH - Duration::new(5, 250_000_000)),
             (-6, 750_000_000)
         );
+    }
+
+    #[tokio::test]
+    async fn never_writes_a_list_it_could_not_read_again() {
+        let directory = temporary_directory("git-workbench-trust-");
+        let path = directory.path().join("trust.json");
+        let entry = |index: usize, length: usize| {
+            let path = format!("/{index}/{}", "p".repeat(length));
+            format!(r#"{{"path":"{path}","identity":"1:2:3"}}"#)
+        };
+        let document = |entries: Vec<String>| format!(r#"{{"version":1,"repositories":[{}]}}"#, entries.join(","));
+        let repository = directory.path().join("repository");
+        std::fs::create_dir(&repository).unwrap();
+        // The most repositories; and few with such long paths that the next one passes 2 MiB.
+        let many = document((0..MAX_REPOSITORIES).map(|index| entry(index, 1)).collect());
+        let mut long: Vec<String> = (0..64).map(|index| entry(index, 32_700)).collect();
+        let rest = MAX_DOCUMENT_UNITS - document(long.clone()).len() - entry(64, 0).len() - 1;
+        long.push(entry(64, rest));
+        let long = document(long);
+        assert_eq!(long.len(), MAX_DOCUMENT_UNITS);
+        for full in [many, long] {
+            std::fs::write(&path, &full).unwrap();
+            let error = RepositoryTrustStore::new(&path)
+                .set(&repository, true)
+                .await
+                .unwrap_err();
+            assert_eq!(error.as_expected().unwrap().code, ErrorCode::OperationFailed);
+            assert_eq!(
+                error.to_string(),
+                "The list of trusted repositories is full. Revoke the trust of a repository you no longer use, then try again."
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), full);
+        }
     }
 
     #[tokio::test]
