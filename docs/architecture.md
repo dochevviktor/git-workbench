@@ -1083,7 +1083,7 @@ renderer owns only the mode/session/banner state, and Exit returns to the normal
 
 The bounded F21 inspection service reads one normalized relative file path at an exact commit. File History
 uses `git log --follow --find-renames --name-status -z` with backend-owned arguments to retain the path at
-each revision and rename metadata; Blame uses `git blame --line-porcelain -M -C -C` against the committed
+each revision and rename metadata; Blame uses `git blame --porcelain -M -C -C` against the committed
 blob and resolves attribution IDs to full commit DTOs. Output is capped before schema validation, binary
 and oversized blame states remain opaque, and no working-tree content or mutation capability is exposed to
 the inspector. History and Blame are separate child windows with bounded owner sessions; their revision

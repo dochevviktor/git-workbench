@@ -1810,16 +1810,48 @@ async fn counts_attributing_commits_over_every_line_and_validates_only_the_lines
 }
 
 #[tokio::test]
-async fn fails_a_blame_whose_output_exceeds_the_read_budget() {
+async fn blames_the_first_hundred_thousand_lines_of_a_longer_file() {
     let repository = TempRepo::init().await;
-    // 160 KiB of source, but more than 16 MiB of line-by-line attribution.
     let head = repository
-        .commit_file("many.txt", "x\n".repeat(80_000), "many lines")
+        .commit_file("many.txt", "a line of text\n".repeat(250_000), "many lines")
         .await;
-    let error = read_blame(&*repository.runner, request(&repository, &head, "many.txt"))
-        .await
-        .unwrap_err();
-    assert!(error.is_output_limit(), "{error:?}");
+    let blame = blame(&repository, &head, "many.txt").await;
+    assert_eq!(blame.lines.len(), 100_000);
+    assert!(blame.truncated);
+    assert_eq!(blame.lines[99_999].original_line, 100_000);
+    let head = repository.commit_file("many.txt", "", "empty").await;
+    let empty = self::blame(&repository, &head, "many.txt").await;
+    assert!(empty.lines.is_empty() && !empty.truncated);
+}
+
+/// Git names the file of a commit once, and again only for a commit with lines from several files.
+#[tokio::test]
+async fn names_the_original_file_of_every_line() {
+    let repository = TempRepo::init().await;
+    let text = |name: &str| -> String {
+        (0..12)
+            .map(|line| format!("line {line} of the file {name}\n"))
+            .collect()
+    };
+    repository.write("one.txt", text("one"));
+    repository.write("two.txt", text("two"));
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["commit", "--quiet", "-m", "both"]).await;
+    let head = repository
+        .commit_file(
+            "new.txt",
+            format!("{}between\n{}{}", text("one"), text("two"), text("one")),
+            "copied",
+        )
+        .await;
+    let blame = blame(&repository, &head, "new.txt").await;
+    let every = ["blame", "--line-porcelain", "-M", "-C", "-C", &head, "--", "new.txt"];
+    assert_eq!(
+        blame.lines,
+        parse_blame_porcelain(&repository.git(&every).await).unwrap()
+    );
+    let from: HashSet<&str> = blame.lines.iter().map(|line| line.original_path.as_str()).collect();
+    assert_eq!(from, HashSet::from(["new.txt", "one.txt", "two.txt"]));
 }
 
 #[tokio::test]

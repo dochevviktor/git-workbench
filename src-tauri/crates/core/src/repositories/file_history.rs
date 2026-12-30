@@ -6,7 +6,7 @@
 //! with replacement characters instead of failing the read, and every response is checked against
 //! the limits of the shared contract before it leaves the service.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -797,22 +797,14 @@ pub async fn read_blame(runner: &dyn GitRun, input: ReadBlameInput) -> Result<Re
         );
     }
 
+    let mut args = git_args!["-c", "core.quotepath=false", "blame", "--porcelain", "-M", "-C", "-C"];
+    // One line more than is shown tells whether there are more. An empty file has no line 1.
+    if byte_length > 0 {
+        args.push(format!("-L1,{}", MAXIMUM_BLAME_LINES + 1));
+    }
+    args.extend(git_args![&input.commit_id, "--", &input.path]);
     let result = runner
-        .run(
-            &git_args![
-                "-c",
-                "core.quotepath=false",
-                "blame",
-                "--line-porcelain",
-                "-M",
-                "-C",
-                "-C",
-                &input.commit_id,
-                "--",
-                &input.path
-            ],
-            read_options(&input.cwd, FILE_HISTORY_READ_OUTPUT_LIMIT),
-        )
+        .run(&args, read_options(&input.cwd, FILE_HISTORY_READ_OUTPUT_LIMIT))
         .await?;
     if result.stdout.contains(&0) {
         return without_lines(
@@ -982,14 +974,18 @@ pub fn parse_file_history_log(output: &str) -> Result<Vec<ParsedFileHistoryRecor
     Ok(records)
 }
 
-/// Parses `git blame --line-porcelain` output: for every line a header naming the commit and the
-/// line numbers, the commit's metadata including the original file name, and the content after a
-/// tab. A carriage return before the line feed belongs to the line ending, not to the content.
+/// Parses `git blame --porcelain` output: for every line a header naming the commit and the line
+/// numbers, and the content after a tab. The metadata of a commit, the original file name among it,
+/// stands before the content where the commit occurs first; the file name is repeated for a commit
+/// with lines from several files. The output of `--line-porcelain`, which repeats everything, is
+/// read as well. A carriage return before the line feed belongs to the line ending, not to the
+/// content.
 pub fn parse_blame_porcelain(output: &str) -> Result<Vec<RepositoryBlameLine>> {
     static HEADER: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"^([0-9a-f]{40}|[0-9a-f]{64}) ([0-9]+) ([0-9]+)(?: [0-9]+)?$"));
     let lines: Vec<&str> = output.split('\n').collect();
     let mut result = Vec::new();
+    let mut paths: HashMap<&str, String> = HashMap::new();
     let mut cursor = 0;
     while cursor < lines.len() {
         let header = lines[cursor].strip_suffix('\r').unwrap_or(lines[cursor]);
@@ -1005,12 +1001,12 @@ pub fn parse_blame_porcelain(output: &str) -> Result<Vec<RepositoryBlameLine>> {
             _ => return Err(Error::internal("Git returned an invalid blame line number.")),
         };
         cursor += 1;
+        let commit_id = captures.get(1).map_or("", |id| id.as_str());
         let mut content: Option<&str> = None;
-        let mut original_path: Option<String> = None;
         while cursor < lines.len() {
             let metadata = lines[cursor];
             if let Some(filename) = metadata.strip_prefix("filename ") {
-                original_path = Some(decode_git_path(filename)?);
+                paths.insert(commit_id, decode_git_path(filename)?);
             }
             if let Some(text) = metadata.strip_prefix('\t') {
                 content = Some(text.strip_suffix('\r').unwrap_or(text));
@@ -1019,12 +1015,13 @@ pub fn parse_blame_porcelain(output: &str) -> Result<Vec<RepositoryBlameLine>> {
             }
             cursor += 1;
         }
-        let (Some(content), Some(original_path)) = (content, original_path.filter(|path| !path.is_empty())) else {
+        let original_path = paths.get(commit_id).filter(|path| !path.is_empty()).cloned();
+        let (Some(content), Some(original_path)) = (content, original_path) else {
             return Err(Error::internal("Git returned an incomplete blame line."));
         };
         result.push(RepositoryBlameLine {
             line,
-            commit_id: captures[1].to_owned(),
+            commit_id: commit_id.to_owned(),
             content: content.to_owned(),
             original_path,
             // A number too large to represent is as invalid as any other above the contract's limit.
