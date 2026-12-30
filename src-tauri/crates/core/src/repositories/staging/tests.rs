@@ -1181,13 +1181,96 @@ async fn a_preview_of_many_files_equals_their_single_diffs() {
 }
 
 #[tokio::test]
-async fn discarding_names_between_one_and_a_hundred_files() {
+async fn discarding_names_between_one_and_ten_thousand_files() {
     let repository = repository_with(&[("file.txt", "base\n")]).await;
-    let many: Vec<Target> = (0..101).map(|index| target(Unstaged, &index.to_string())).collect();
+    let many: Vec<Target> = (0..10_001).map(|index| target(Unstaged, &index.to_string())).collect();
     for selected in [&[][..], &many] {
         let refusal = preview(&repository, selected, None).await.map(|_| ());
-        assert_eq!(message(refusal), "Select between 1 and 100 tracked files.");
+        assert_eq!(message(refusal), "Select between 1 and 10,000 tracked files.");
     }
+}
+
+/// The preview shows some of them; the review, the Recovery copy and the discard cover all.
+#[tokio::test]
+async fn discards_more_files_than_the_preview_shows() {
+    let repository = TempRepo::init().await;
+    let names: Vec<String> = (0..1_500).map(|index| format!("folder/file {index:04}")).collect();
+    for name in &names {
+        repository.write(name, "base\n");
+    }
+    commit_all(&repository).await;
+    for name in &names {
+        repository.write(name, format!("changed {name}\n"));
+    }
+    let selected = targets(&changes(&repository).await.unstaged);
+    assert_eq!(selected.len(), 1_500);
+    let shown = preview(&repository, &selected, None).await.unwrap();
+    sample("repositoryDiscardPreviewSchema", &shown);
+    assert_eq!(shown.files.len(), 100);
+
+    // An edit of a file that was not shown is as much a change as any.
+    repository.write(&names[1_400], "edited after the preview\n");
+    let input = request(&repository.path, Discard, &selected, Some(shown.snapshot), FILE);
+    assert_stale(apply_working_change(&*repository.runner, &input).await);
+    assert_eq!(repository.read(&names[0]), format!("changed {}\n", names[0]));
+    assert!(recovery(&repository).await.copies.is_empty());
+
+    discard(&repository, &selected).await.unwrap();
+    assert!(changes(&repository).await.unstaged.is_empty());
+    let copy = recovery(&repository).await.copies.remove(0);
+    assert_eq!(copy.title, "Discard 1500 selected files");
+    let commit = copy.commit_id.unwrap();
+    let saved = repository.git(&["diff", "--name-only", "HEAD", &commit]).await;
+    assert_eq!(saved.lines().count(), 1_500);
+    assert_eq!(
+        show(&repository, &format!("{commit}:{}", names[1_400])).await,
+        "edited after the preview\n"
+    );
+    // Staging takes as many.
+    for name in &names {
+        repository.write(name, "again\n");
+    }
+    let selected = targets(&changes(&repository).await.unstaged);
+    apply_all(&repository, Stage, &selected).await.unwrap();
+    assert_eq!(changes(&repository).await.staged.len(), 1_500);
+}
+
+#[tokio::test]
+async fn a_file_that_is_too_long_to_show_is_discarded_with_the_others() {
+    let repository = repository_with(&[("large", "base\n"), ("small", "base\n")]).await;
+    repository.write("large", "a long line of text\n".repeat(MAXIMUM_PATCH_BYTES / 19));
+    repository.write("small", "changed\n");
+    let selected = [target(Unstaged, "large"), target(Unstaged, "small")];
+    let shown = preview(&repository, &selected, None).await.unwrap();
+    let paths: Vec<_> = shown.files.iter().map(|file| file.target.path().to_owned()).collect();
+    assert_eq!(paths, ["small"]);
+    // Alone it could not be shown at all.
+    message(preview(&repository, &selected[..1], None).await.map(|_| ()));
+    discard(&repository, &selected).await.unwrap();
+    assert_eq!(repository.read("large"), "base\n");
+}
+
+/// Whether or not the preview shows it.
+#[tokio::test]
+async fn a_conflicted_file_among_many_stops_the_discard() {
+    let repository = TempRepo::init().await;
+    let names: Vec<String> = (0..120).map(|index| format!("{index:03}")).collect();
+    for name in &names {
+        repository.write(name, "base\n");
+    }
+    commit_all(&repository).await;
+    repository.git(&["checkout", "--quiet", "-b", "other"]).await;
+    repository.commit_file("119", "other\n", "other").await;
+    repository.git(&["checkout", "--quiet", "main"]).await;
+    repository.commit_file("119", "main\n", "main").await;
+    repository.try_git(&["merge", "other"]).await.unwrap_err();
+    for name in &names[..119] {
+        repository.write(name, "changed\n");
+    }
+    let selected = targets(&changes(&repository).await.unstaged);
+    assert_eq!(selected.len(), 120);
+    let refusal = message(preview(&repository, &selected, None).await.map(|_| ()));
+    assert!(refusal.starts_with("This file has conflicts."), "{refusal}");
 }
 
 #[tokio::test]
@@ -1646,8 +1729,8 @@ fn requests_are_validated_like_the_contract() {
     let file = serde_json::json!({ "kind": "file" });
     let one = || vec![target.clone()];
     assert!(parse(build(one(), null.clone(), file.clone())));
-    assert!(parse(build(vec![target.clone(); 1_000], null.clone(), file.clone())));
-    assert!(!parse(build(vec![target.clone(); 1_001], null.clone(), file.clone())));
+    assert!(parse(build(vec![target.clone(); 10_000], null.clone(), file.clone())));
+    assert!(!parse(build(vec![target.clone(); 10_001], null.clone(), file.clone())));
     assert!(!parse(build(vec![], null.clone(), file.clone())));
     assert!(!parse(build(one(), serde_json::json!("short"), file)));
     for (selection, valid) in [
@@ -1696,6 +1779,6 @@ fn requests_are_validated_like_the_contract() {
         .validate()
         .is_ok()
     };
-    assert!(discard(100, None) && discard(100, Some(FILE)) && discard(1, Some(hunk(0))));
-    assert!(!discard(101, None) && !discard(0, None) && !discard(2, Some(hunk(0))));
+    assert!(discard(10_000, None) && discard(10_000, Some(FILE)) && discard(1, Some(hunk(0))));
+    assert!(!discard(10_001, None) && !discard(0, None) && !discard(2, Some(hunk(0))));
 }

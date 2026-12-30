@@ -53,6 +53,8 @@ export function DiscardDialog({
       active = false;
     };
   }, [repositoryId, request, revision]);
+  const shown = new Set(preview?.files.map((file) => file.target.path));
+  const others = preview ? request.targets.filter((target) => !shown.has(target.path)) : [];
   return (
     <dialog
       ref={(node) => {
@@ -106,6 +108,15 @@ export function DiscardDialog({
                 )}
               </details>
             ))}
+            {others.length > 0 && (
+              <details>
+                <summary>
+                  {others.length.toLocaleString()} more file{others.length === 1 ? '' : 's'}, whose changes
+                  are not shown here
+                </summary>
+                <pre>{others.map((target) => target.path).join('\n')}</pre>
+              </details>
+            )}
           </div>
         )}
         <div className="dialog-actions">

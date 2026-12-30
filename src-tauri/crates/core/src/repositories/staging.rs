@@ -43,10 +43,10 @@ pub(super) use selection::{parse_patch, select_patch, Numbering, TargetRange};
 const STAGING_TIMEOUT_MS: u64 = 20_000;
 const STAGING_OUTPUT_LIMIT: usize = 512 * 1024;
 const MAXIMUM_PATCH_BYTES: usize = 8 * 1024 * 1024;
-/// The most files one discard, and so one preview, names.
-pub const DISCARD_TARGET_LIMIT: usize = 100;
-/// The most files one request names.
-const ACTION_TARGET_LIMIT: usize = 1_000;
+/// The most files one request names, as many as the list of changes shows.
+const TARGET_LIMIT: usize = 10_000;
+/// The most files whose diffs one preview of a discard shows.
+const PREVIEW_FILE_LIMIT: usize = 100;
 const HUNK_LIMIT: u32 = 1_000;
 const LINE_INDEX_LIMIT: u32 = 100_000;
 const SELECTED_LINE_LIMIT: usize = 10_000;
@@ -187,7 +187,7 @@ pub struct RepositoryWorkingChangeActionRequest {
 impl Validate for RepositoryWorkingChangeActionRequest {
     fn validate(&self) -> Validation {
         check(is_repository_id(&self.id), "repository id")?;
-        items_between(&self.targets, 1, ACTION_TARGET_LIMIT, "working change targets")?;
+        items_between(&self.targets, 1, TARGET_LIMIT, "working change targets")?;
         self.targets.validate()?;
         check(
             self.snapshot.as_deref().is_none_or(is_snapshot),
@@ -235,7 +235,7 @@ pub struct RepositoryDiscardPreviewRequest {
 impl Validate for RepositoryDiscardPreviewRequest {
     fn validate(&self) -> Validation {
         check(is_repository_id(&self.id), "repository id")?;
-        items_between(&self.targets, 1, DISCARD_TARGET_LIMIT, "discard targets")?;
+        items_between(&self.targets, 1, TARGET_LIMIT, "discard targets")?;
         self.targets.validate()?;
         self.selection.validate()?;
         check(
@@ -251,8 +251,9 @@ impl Validate for RepositoryDiscardPreviewRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RepositoryDiscardPreview {
-    /// The token the discard must present. It covers every file of the preview.
+    /// The token the discard must present. It covers every file that was asked for.
     pub snapshot: String,
+    /// The first files whose changes fit into one preview, at least one.
     pub files: Vec<RepositoryDiff>,
 }
 
@@ -544,12 +545,20 @@ fn area_name(area: RepositoryWorkingChangeArea) -> &'static str {
 /// Read-only, exact-content preview of a discard. The shared snapshot guards every file in a
 /// multi-file discard.
 ///
-/// Fails with [`WorkingChangeActionError`] when a file cannot be shown completely or could not be
-/// discarded with a Recovery copy, and with [`super::revision::RevisionPathError`] when a file is no
-/// longer changed.
+/// Fails with [`WorkingChangeActionError`] when no file can be shown completely or one could not be
+/// discarded with a Recovery copy, and with [`super::revision::RevisionPathError`] or
+/// [`StaleWorkingSnapshotError`] when a file is no longer changed.
 pub async fn preview_discard(runner: &dyn GitRun, input: &PreviewDiscardInput) -> Result<RepositoryDiscardPreview> {
-    if input.targets.is_empty() || input.targets.len() > DISCARD_TARGET_LIMIT {
-        return refused("Select between 1 and 100 tracked files.");
+    Ok(review_discard(runner, input).await?.0)
+}
+
+/// The preview, and the token of each file that was asked for, shown or not.
+async fn review_discard(
+    runner: &dyn GitRun,
+    input: &PreviewDiscardInput,
+) -> Result<(RepositoryDiscardPreview, Vec<Option<String>>)> {
+    if input.targets.is_empty() || input.targets.len() > TARGET_LIMIT {
+        return refused("Select between 1 and 10,000 tracked files.");
     }
     for target in &input.targets {
         validate_action(
@@ -571,21 +580,26 @@ pub async fn preview_discard(runner: &dyn GitRun, input: &PreviewDiscardInput) -
     let current: Vec<Option<&RepositoryWorkingChange>> =
         input.targets.iter().map(|target| index.find(target)).collect();
     // A conflicted target says so itself, through its diff.
-    if current.iter().flatten().all(|change| !is_unmerged(change)) {
-        for target in &input.targets {
-            refuse_undiscardable(&details, target)?;
+    let shown = match current.iter().position(|change| change.is_some_and(is_unmerged)) {
+        Some(position) => position..position + 1,
+        None => {
+            for target in &input.targets {
+                refuse_undiscardable(&details, target)?;
+            }
+            0..input.targets.len().min(PREVIEW_FILE_LIMIT)
         }
-    }
+    };
 
     let selection = input.selection.as_ref().filter(|selection| !selection.is_file());
     let mut diffs = if selection.is_none() {
-        read_plain_diffs(&observed, input, &current).await?
+        read_plain_diffs(&observed, input, &current[..shown.end]).await?
     } else {
         HashMap::new()
     };
-    let mut files = Vec::with_capacity(input.targets.len());
+    let mut files = Vec::with_capacity(shown.len());
+    let mut tokens = Vec::with_capacity(input.targets.len());
     let mut total_bytes = 0;
-    for (position, target) in input.targets.iter().enumerate() {
+    for (position, target) in input.targets.iter().enumerate().take(shown.end).skip(shown.start) {
         let mut diff = match diffs.remove(&position) {
             Some(diff) => diff,
             None => {
@@ -599,19 +613,19 @@ pub async fn preview_discard(runner: &dyn GitRun, input: &PreviewDiscardInput) -
                 read_diff(&observed, &input.repository_id, &input.cwd, target, options).await?
             }
         };
-        if matches!(
-            diff.state,
-            RepositoryDiffState::Unavailable | RepositoryDiffState::TooLarge
-        ) {
+        let too_large = diff.state == RepositoryDiffState::TooLarge;
+        if diff.state == RepositoryDiffState::Unavailable || (too_large && input.targets.len() == 1) {
             return refused(
                 diff.message
                     .unwrap_or_else(|| String::from("This file cannot be previewed safely.")),
             );
         }
-        total_bytes += diff.content.len();
-        if total_bytes > MAXIMUM_PATCH_BYTES {
-            return refused("The selected files exceed the 8 MiB discard preview limit. Select fewer files.");
+        tokens.push(diff.snapshot.clone());
+        // Of several files, one that is too long to show is named without its changes.
+        if too_large || total_bytes + diff.content.len() > MAXIMUM_PATCH_BYTES {
+            continue;
         }
+        total_bytes += diff.content.len();
         if let Some(selection) = selection {
             let content = observed.diff();
             refuse_partial_link(&details, target, &content, selection)?;
@@ -620,14 +634,26 @@ pub async fn preview_discard(runner: &dyn GitRun, input: &PreviewDiscardInput) -
         }
         files.push(diff);
     }
-    let snapshot = match (selection, &files[..]) {
-        (Some(_), [first, ..]) => first.snapshot.clone().unwrap_or_default(),
+    if files.is_empty() {
+        return refused("The changes of the selected files are too large to preview. Discard the files one by one.");
+    }
+    for (target, change) in input.targets.iter().zip(&current).skip(shown.end) {
+        let change = change.ok_or(StaleWorkingSnapshotError)?;
+        tokens.push(Some(create_working_snapshot(&input.cwd, target, change).await?));
+    }
+    let snapshot = match (selection, &tokens[..]) {
+        (Some(_), [first, ..]) => first.clone().unwrap_or_default(),
         _ => {
-            let states: Vec<_> = files.iter().map(|file| (&file.target, &file.snapshot)).collect();
+            let states: Vec<_> = input
+                .targets
+                .iter()
+                .map(|target| RepositoryDiffTarget::from(target.clone()))
+                .zip(&tokens)
+                .collect();
             hex::encode(Sha256::digest(serde_json::to_vec(&states)?))
         }
     };
-    Ok(RepositoryDiscardPreview { snapshot, files })
+    Ok((RepositoryDiscardPreview { snapshot, files }, tokens))
 }
 
 /// Refuses a discard that Git would not do, or of which it could not save a Recovery copy first.
@@ -941,11 +967,10 @@ async fn discard_files(runner: &dyn GitRun, input: &ApplyWorkingChangeInput) -> 
         targets: input.targets.clone(),
         selection: None,
     };
-    let preview = preview_discard(runner, &request).await?;
+    let (preview, tokens) = review_discard(runner, &request).await?;
     if input.snapshot.as_ref() != Some(&preview.snapshot) {
         return Err(StaleWorkingSnapshotError.into());
     }
-    let tokens: Vec<Option<String>> = preview.files.into_iter().map(|file| file.snapshot).collect();
     let count = input.targets.len();
     let title = format!("Discard {count} selected file{}", if count == 1 { "" } else { "s" });
     save_before_discard(runner, input, &title).await?;

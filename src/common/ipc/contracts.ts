@@ -810,7 +810,7 @@ export const repositoryWorkingChangeActionRequestSchema = z
   .strictObject({
     id: repositoryIdSchema,
     action: repositoryWorkingChangeActionSchema,
-    targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(1_000),
+    targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(10_000),
     snapshot: repositoryDiffSnapshotSchema.nullable(),
     selection: repositoryWorkingChangeSelectionSchema,
   })
@@ -822,7 +822,7 @@ export const repositoryWorkingChangeActionRequestSchema = z
 export const repositoryWorkingChangeActionResultSchema = z.strictObject({
   repositoryId: repositoryIdSchema,
   action: repositoryWorkingChangeActionSchema,
-  targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(1_000),
+  targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(10_000),
   selection: repositoryWorkingChangeSelectionSchema,
   // Absent when they could not be read: the action is done all the same.
   changes: repositoryWorkingChangesSchema.optional(),
@@ -831,7 +831,7 @@ export const repositoryWorkingChangeActionResultSchema = z.strictObject({
 export const repositoryDiscardPreviewRequestSchema = z
   .strictObject({
     id: repositoryIdSchema,
-    targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(100),
+    targets: z.array(repositoryWorkingChangeTargetSchema).min(1).max(10_000),
     selection: repositoryWorkingChangeSelectionSchema.optional(),
   })
   .refine(
@@ -840,7 +840,9 @@ export const repositoryDiscardPreviewRequestSchema = z
   );
 
 export const repositoryDiscardPreviewSchema = z.strictObject({
+  // Covers every file that was asked for.
   snapshot: repositoryDiffSnapshotSchema,
+  // The first files whose changes fit into one preview. The others are discarded all the same.
   files: z.array(repositoryDiffSchema).min(1).max(100),
 });
 

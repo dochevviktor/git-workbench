@@ -669,7 +669,9 @@ export function ChangesView({
                   candidate.kind !== 'working' ||
                   candidate.change.area !== 'unstaged' ||
                   candidate.change.status === 'unmerged',
-              ) || selectedEntries.length > 100,
+              ) || selectedEntries.length > 10_000,
+            disabledReason:
+              selectedEntries.length > 10_000 ? 'At most 10,000 files can be discarded at once.' : undefined,
             run: () =>
               setDiscard({
                 targets: selectedEntries.flatMap((candidate) =>
