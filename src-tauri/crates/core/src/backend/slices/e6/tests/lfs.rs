@@ -146,10 +146,25 @@ async fn reports_a_missing_local_object_and_a_missing_commit() {
     let mut gone = f.sample().await;
     gone["commitId"] = json!("1".repeat(40));
     refused(
-        f.call(1, REPOSITORY_GET_LFS_FILE, gone).await,
+        f.call(1, REPOSITORY_GET_LFS_FILE, gone.clone()).await,
         ErrorCode::OperationFailed,
         "That commit is no longer available in this repository.",
     );
+
+    // What cannot be saved is refused before the user is asked where to.
+    let mut plain = f.sample().await;
+    plain["path"] = json!(".gitattributes");
+    for (request, message) in [
+        (gone, "That commit is no longer available in this repository."),
+        (plain, "The selected historical file is not a Git LFS pointer."),
+    ] {
+        refused(
+            f.call(1, REPOSITORY_SAVE_LFS_PAYLOAD, request).await,
+            ErrorCode::OperationFailed,
+            message,
+        );
+    }
+    assert!(f.app.shell.save_dialogs().is_empty());
 }
 
 /// Only Git itself can say that there is no Git LFS. A hook manager or a script that Git LFS runs can

@@ -15,8 +15,8 @@ use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
 use crate::repositories::lfs::{
-    read_lfs_file, save_lfs_payload, LfsPathError, LfsPayloadError, LfsRevisionNotFoundError, LfsSaveInput,
-    ReadLfsFileInput, RepositoryLfsFile, RepositoryLfsFileRequest, RepositoryLfsInitializationRequest,
+    check_lfs_save, read_lfs_file, save_lfs_payload, LfsPathError, LfsPayloadError, LfsRevisionNotFoundError,
+    LfsSaveInput, ReadLfsFileInput, RepositoryLfsFile, RepositoryLfsFileRequest, RepositoryLfsInitializationRequest,
     RepositoryLfsSaveRequest,
 };
 use crate::repositories::lfs_management::{
@@ -29,6 +29,7 @@ use crate::text::truncate_utf16;
 
 const INITIALIZE_COMMAND: &str = "git lfs install --local";
 const INITIALIZE_FAILED: &str = "Git LFS could not be initialized.";
+const SAVE_FAILED: &str = "The historical LFS payload could not be saved.";
 const INITIALIZE_TIMEOUT_MS: u64 = 120_000;
 const INITIALIZE_OUTPUT_LIMIT: usize = 64 * 1024;
 
@@ -174,13 +175,28 @@ async fn initialize(runner: &dyn GitRun, worktree: &Path, handle: &OperationHand
     Ok(OperationOutcome::failed(message, output).reason(FailureReason::Other))
 }
 
+fn save_input(session: &Session, request: &RepositoryLfsSaveRequest) -> LfsSaveInput {
+    LfsSaveInput {
+        file: selection(session, request.commit_id.clone(), request.path.clone()),
+        remote: request.remote.clone().filter(|remote| !remote.is_empty()),
+    }
+}
+
 /// Asks where to save the content of a historical LFS file, then saves it as an operation. Null
-/// when the user dismissed the dialog.
+/// when the user dismissed the dialog. What can be known to fail is refused before the user is asked.
 pub(super) async fn save_payload(
     backend: &Arc<Backend>,
     owner_id: OwnerId,
     request: RepositoryLfsSaveRequest,
 ) -> Result<Option<RepositoryOperation>> {
+    let session = backend.session_without_head(owner_id, &request.id).await?;
+    let input = save_input(&session, &request);
+    backend
+        .authorized(session.mutation_key(), || async {
+            check_lfs_save(backend.runner().as_ref(), &input).await
+        })
+        .await
+        .map_err(|error| lfs_read_failure(error, SAVE_FAILED))?;
     let dialog = SaveDialog {
         title: Some("Save LFS Payload".to_owned()),
         default_path: Some(PathBuf::from(basename(&request.path))),
@@ -207,10 +223,7 @@ fn start_payload_save(
         move |handle| async move {
             work.with_repository_mutation(cached.mutation_key(), MutationTrust::Required, || async {
                 let session = work.session_without_head(owner_id, &request.id).await?;
-                let input = LfsSaveInput {
-                    file: selection(&session, request.commit_id.clone(), request.path.clone()),
-                    remote: request.remote.clone().filter(|remote| !remote.is_empty()),
-                };
+                let input = save_input(&session, &request);
                 let error = match save_lfs_payload(work.runner().as_ref(), &input, &destination, &handle).await {
                     Ok(saved) => {
                         let message = format!("Saved {} bytes of LFS content.", grouped(saved.byte_length));
@@ -227,7 +240,7 @@ fn start_payload_save(
                 if let Some(failure) = error.git_command().map(lfs_failure) {
                     return Ok(OperationOutcome::failed(failure.message, "").reason(failure.reason));
                 }
-                Err(map_git_failure(error, "The historical LFS payload could not be saved."))
+                Err(map_git_failure(error, SAVE_FAILED))
             })
             .await
         },

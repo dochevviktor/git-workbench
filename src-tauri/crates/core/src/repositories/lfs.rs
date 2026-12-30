@@ -354,6 +354,31 @@ pub async fn read_lfs_file(runner: &dyn GitRun, input: &ReadLfsFileInput) -> Res
     Ok(response)
 }
 
+/// Fails with the reason when [`save_lfs_payload`] cannot save the file, whatever the destination, as
+/// far as local state tells.
+pub async fn check_lfs_save(runner: &dyn GitRun, input: &LfsSaveInput) -> Result<()> {
+    let file = &input.file;
+    if needs_retrieval(&read_lfs_file(runner, file).await?)? {
+        resolve_lfs_remote(runner, &file.cwd, input.remote.as_deref()).await?;
+    }
+    Ok(())
+}
+
+/// Whether the payload must be downloaded before it can be saved; an error when it cannot be had.
+fn needs_retrieval(file: &RepositoryLfsFile) -> Result<bool> {
+    let LfsHistory::Lfs { payload_state, .. } = &file.history else {
+        return Err(payload_error("The selected historical file is not a Git LFS pointer."));
+    };
+    match payload_state {
+        LfsPayloadState::Available => Ok(false),
+        LfsPayloadState::Missing if file.git_lfs.available => Ok(true),
+        LfsPayloadState::Missing => Err(payload_error("Install Git LFS to retrieve this payload.")),
+        LfsPayloadState::Invalid => Err(payload_error(
+            "The local LFS object is missing or does not match the pointer size.",
+        )),
+    }
+}
+
 /// Retrieves exactly one historical object and writes it to `destination`, an absolute path the
 /// user chose. Smudge output is drained, never written to the checkout.
 ///
@@ -377,16 +402,11 @@ pub async fn save_lfs_payload(
     let destination = validate_destination(&runner, file, destination).await?;
     ensure_active(handle)?;
     let mut metadata = read_lfs_file(&runner, file).await?;
-    let LfsHistory::Lfs {
-        pointer, payload_state, ..
-    } = &metadata.history
-    else {
+    let retrieve = needs_retrieval(&metadata)?;
+    let LfsHistory::Lfs { pointer, .. } = &metadata.history else {
         return Err(payload_error("The selected historical file is not a Git LFS pointer."));
     };
-    if *payload_state == LfsPayloadState::Missing {
-        if !metadata.git_lfs.available {
-            return Err(payload_error("Install Git LFS to retrieve this payload."));
-        }
+    if retrieve {
         let remote = resolve_lfs_remote(&runner, &file.cwd, input.remote.as_deref()).await?;
         run_lfs_transfer(
             &runner,
