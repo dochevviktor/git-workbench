@@ -1083,9 +1083,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stopped_program_has_the_grace_it_was_given_and_no_more() {
-        // Asked to exit, the program works for a second, leaves a mark and exits on its own.
+        // Asked to exit, the program works for a second, leaves a mark and exits on its own. Some
+        // shells report that their `sleep` was terminated, which would end them here: nobody reads it.
         const SCRIPT: &str =
-            "trap 'sleep 1; echo finished > \"$1\"; exit 0' TERM; echo ready; while :; do sleep 0.05; done";
+            "exec 2>/dev/null; trap 'sleep 1; echo finished > \"$1\"; exit 0' TERM; echo ready; while :; do sleep 0.05; done";
         let directory = tempfile::tempdir().unwrap();
 
         let patient = directory.path().join("patient");
@@ -1204,8 +1205,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn output_of_a_program_that_is_being_stopped_is_read_only_when_asked_for() {
+        // Some shells report on standard error that their `sleep` was terminated.
         const SCRIPT: &str =
-            "trap 'echo leaving; sleep 0.2; echo bye >&2; exit 0' TERM; echo ready; while :; do sleep 0.05; done";
+            "exec 3>&2 2>/dev/null; trap 'echo leaving; sleep 0.2; echo bye >&3; exit 0' TERM; echo ready; while :; do sleep 0.05; done";
         let mut closing = supervised("/bin/sh", &["-c", SCRIPT]);
         let seen = cancelled_when_ready(&mut closing);
         assert_eq!(supervise(closing).await.unwrap_err(), Stopped::Cancelled);
@@ -1222,7 +1224,7 @@ mod tests {
             "/bin/sh",
             &[
                 "-c",
-                "trap 'printf 123456789; exit 0' TERM; echo ready; while :; do sleep 0.05; done",
+                "exec 2>/dev/null; trap 'printf 123456789; exit 0' TERM; echo ready; while :; do sleep 0.05; done",
             ],
         );
         noisy.read_while_stopping = true;
@@ -1236,7 +1238,7 @@ mod tests {
             "/bin/sh",
             &[
                 "-c",
-                "trap 'echo ignored' TERM; echo ready; while :; do sleep 0.05; done",
+                "exec 2>/dev/null; trap 'echo ignored' TERM; echo ready; while :; do sleep 0.05; done",
             ],
         );
         stubborn.read_while_stopping = true;
