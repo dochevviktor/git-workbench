@@ -258,24 +258,23 @@ impl Job {
                 .targets
                 .iter()
                 .filter(|target| target.set_upstream == Some(true) || action.set_upstream);
+            let mut saved = true;
             for target in tracked {
                 let name = target
                     .full_name
                     .strip_prefix(LOCAL_BRANCH_PREFIX)
                     .unwrap_or(&target.full_name);
                 let merge = format!("{LOCAL_BRANCH_PREFIX}{}", target.remote_branch);
-                runner
-                    .run(
-                        &git_args!["config", format!("branch.{name}.remote"), &action.remote],
-                        RunOptions::new(&cwd),
-                    )
-                    .await?;
-                runner
-                    .run(
-                        &git_args!["config", format!("branch.{name}.merge"), merge],
-                        RunOptions::new(&cwd),
-                    )
-                    .await?;
+                for (key, value) in [("remote", action.remote.as_str()), ("merge", merge.as_str())] {
+                    let args = git_args!["config", format!("branch.{name}.{key}"), value];
+                    saved &= runner.run(&args, RunOptions::new(&cwd)).await.is_ok();
+                }
+            }
+            // The commits are on the remote, whatever became of this setting.
+            if !saved {
+                outcome.message.push_str(
+                    " Git could not save the upstream branch. Choose Set Upstream in the menu of the branch to try again.",
+                );
             }
         }
         Ok(outcome)

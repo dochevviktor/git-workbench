@@ -226,6 +226,24 @@ async fn pushes_a_branch_beyond_the_ones_that_are_listed() {
 }
 
 #[tokio::test]
+async fn a_push_that_could_not_save_its_upstream_is_still_a_push() {
+    let site = Site::with(TestBackend::new(), Fixture::new().await).await;
+    // Another Git process is changing the configuration, or was stopped while it did.
+    let lock = site.fixture.local.git_dir().join("config.lock");
+    std::fs::write(&lock, "").unwrap();
+    let pushed = site.network(push_main(true)).await;
+    assert_eq!(pushed.status, OperationStatus::Succeeded, "{pushed:?}");
+    assert_eq!(
+        pushed.message,
+        "Pushed. Git could not save the upstream branch. Choose Set Upstream in the menu of the branch to try again."
+    );
+    assert_eq!(
+        site.fixture.remote_git(&["rev-parse", "refs/heads/main"]).await,
+        site.fixture.local.head().await
+    );
+}
+
+#[tokio::test]
 async fn pushes_from_a_bare_repository() {
     let app = TestBackend::new();
     let bare = TempRepo::init_bare().await;
