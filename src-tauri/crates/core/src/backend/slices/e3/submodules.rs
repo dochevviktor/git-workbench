@@ -65,6 +65,7 @@ pub(super) async fn submodule_comparison(
             read_submodule_comparison(backend.runner().as_ref(), worktree, submodule, request.area).await
         })
         .await
+        .map_err(|error| map_git_failure(error, "Git could not compare the two commits of that submodule."))
 }
 
 fn operation_title(action: &RepositorySubmoduleAction) -> String {

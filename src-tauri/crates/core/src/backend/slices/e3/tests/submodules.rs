@@ -250,6 +250,23 @@ async fn reads_a_conflicted_gitlink_and_its_resolution_without_changing_the_dirt
     let unknown = json!({ "id": f.id, "submoduleId": format!("submodule-{}", "b".repeat(64)), "area": "staged" });
     let answer = f.call(REPOSITORY_GET_SUBMODULE_COMPARISON, unknown).await;
     refused(answer, ErrorCode::InvalidRequest, NOT_REGISTERED);
+
+    // The commit both sides start from is damaged, so Git cannot tell what is between them.
+    let objects = f.repository.git_dir().join("modules/module/objects");
+    std::fs::remove_file(objects.join(&base[..2]).join(&base[2..])).expect("the object of the base");
+    let compare = json!({ "id": f.id, "submoduleId": submodule_id, "area": "unstaged" });
+    let error = f
+        .call(REPOSITORY_GET_SUBMODULE_COMPARISON, compare)
+        .await
+        .expect_err("a comparison without its base");
+    assert_eq!(error.code, ErrorCode::OperationFailed);
+    assert!(
+        error
+            .message
+            .starts_with("Git could not compare the two commits of that submodule."),
+        "{}",
+        error.message
+    );
 }
 
 /// Runs the update of a submodule and then ends it as a stopped command.
