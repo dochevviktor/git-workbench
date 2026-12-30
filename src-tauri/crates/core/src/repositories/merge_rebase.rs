@@ -13,6 +13,7 @@
 //! the same output. A merge that did not finish and left no state Recovery could abort is rolled
 //! back, because committing what it staged would silently lose the merged parent.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -39,6 +40,7 @@ use crate::repositories::reference::{
     read_reference_context, ReferenceContextInput, ReferencePurpose, RepositoryReferenceContext,
     StaleReferenceSnapshotError,
 };
+use crate::repositories::staging::shown_paths;
 use crate::repositories::working_tree::{
     read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChangeCounts, RepositoryWorkingChanges,
 };
@@ -478,12 +480,18 @@ async fn read_changes(runner: &dyn GitRun, input: &ReferenceContextInput) -> Res
 struct Position {
     head: String,
     counts: RepositoryWorkingChangeCounts,
+    /// The files that are changed but not staged, untracked ones included.
+    unstaged: Vec<String>,
 }
 
 async fn read_position(runner: &dyn GitRun, input: &ReferenceContextInput) -> Result<Position> {
+    let head = read_line(runner, &input.cwd, &git_args!["rev-parse", "--verify", "HEAD"]).await?;
+    let changes = read_changes(runner, input).await?;
+    let unstaged = changes.unstaged.into_iter().chain(changes.untracked);
     Ok(Position {
-        head: read_line(runner, &input.cwd, &git_args!["rev-parse", "--verify", "HEAD"]).await?,
-        counts: read_changes(runner, input).await?.counts,
+        head,
+        counts: changes.counts,
+        unstaged: unstaged.map(|change| change.path).collect(),
     })
 }
 
@@ -824,13 +832,19 @@ async fn settle_merge(
     }
     let source = plan.source_label;
     if after.counts.staged == before.counts.staged && after.counts.conflicted == before.counts.conflicted {
-        let written =
-            after.counts.unstaged > before.counts.unstaged || after.counts.untracked > before.counts.untracked;
-        return written.then(|| Settled {
+        let known: HashSet<&String> = before.unstaged.iter().collect();
+        let written: Vec<String> = after
+            .unstaged
+            .iter()
+            .filter(|path| !known.contains(path))
+            .cloned()
+            .collect();
+        return (!written.is_empty()).then(|| Settled {
             state: format!(
-                "It stopped while files were being written, so files from '{source}' may remain in the working folder as local changes. Review them before committing."
+                "It stopped while Git was writing files. What it wrote from '{source}' is left in the working folder: {}. Discard this in Local Changes before you merge again.",
+                shown_paths(&written)
             ),
-            output: String::new(),
+            output: written.join("\n"),
         });
     }
     let kept = |why: &str, output: String| {

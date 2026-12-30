@@ -1548,7 +1548,7 @@ mod hooks {
     }
 
     /// Files Git wrote before its index are not staged and cannot be told from the user's with
-    /// certainty, so they stay and the message says so.
+    /// certainty, so they stay and the message names them.
     #[tokio::test]
     async fn a_merge_stopped_while_writing_files_says_what_may_remain() {
         let (bench, marker) = slow_checkout().await;
@@ -1557,7 +1557,8 @@ mod hooks {
         assert_failed(
             Ok(outcome),
             FailureReason::Cancelled,
-            "The merge was cancelled. It stopped while files were being written, so files from 'feature' may remain in the working folder as local changes. Review them before committing.",
+            "The merge was cancelled. It stopped while Git was writing files. What it wrote from 'feature' is left in \
+             the working folder: 'aaa.txt', 'feature.txt'. Discard this in Local Changes before you merge again.",
         );
         let state = bench.state().await;
         assert_eq!(
