@@ -29,19 +29,14 @@ const REMOTE_LIMIT: usize = 1_000;
 /// The transports a remote may name. Anything else would run a local program.
 const ALLOWED_SCHEMES: [&str; 5] = ["http", "https", "ssh", "git", "file"];
 
-/// The characters JavaScript's `\s` matches, for use inside a character class.
-const ECMASCRIPT_SPACE: &str =
-    r"\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
-
 fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("a valid built-in pattern")
 }
 
 static TOKEN_USERNAME: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)^(?:gh[pousr]_|github_pat_|glpat-|gl[a-z]+-|gitea_)"));
-static REMOTE_HELPER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[^/\\]+::"));
-static SCP_LIKE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(&format!(r"^[^{ECMASCRIPT_SPACE}/:]+@[^{ECMASCRIPT_SPACE}/:]+:[^:]")));
+/// `ext::sh -c …`: Git runs `git-remote-ext` with the rest of the address.
+static REMOTE_HELPER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9+.-]*::"));
 static ALREADY_EXISTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)already exists"));
 static NO_SUCH_REMOTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)no such remote|does not exist"));
 
@@ -431,11 +426,8 @@ pub async fn apply_remote_action(
                 "Enter a complete replacement URL without embedded credentials.".to_owned(),
             );
         }
-        if !is_allowed_remote_url(url) {
-            return refuse(
-                RepositoryRemoteFailureReason::InvalidUrl,
-                "Use a remote URL without embedded passwords or tokens, or local command transports. Credentials belong in a Git credential helper or SSH agent.".to_owned(),
-            );
+        if let Some(problem) = remote_url_problem(url) {
+            return refuse(RepositoryRemoteFailureReason::InvalidUrl, problem.advice().to_owned());
         }
     }
 
@@ -555,10 +547,17 @@ async fn edit_remote(
         (push_url.as_deref(), previous.push_url.as_deref()),
     ] {
         // Unchanged display redactions preserve the original privileged URL.
-        if value != old && value.is_some_and(|value| value.contains("<redacted>") || !is_allowed_remote_url(value)) {
+        let Some(value) = value.filter(|_| value != old) else {
+            continue;
+        };
+        let problem = remote_url_problem(value);
+        if value.contains("<redacted>") || problem.is_some() {
             return refuse(
                 RepositoryRemoteFailureReason::InvalidUrl,
-                "Enter a complete URL without embedded passwords, tokens or command transports.",
+                match problem {
+                    Some(RemoteUrlProblem::Invalid) => RemoteUrlProblem::Invalid.advice(),
+                    _ => "Enter a complete URL without embedded passwords, tokens or command transports.",
+                },
             );
         }
     }
@@ -596,58 +595,144 @@ async fn edit_remote(
     })
 }
 
-/// A Windows path with a drive letter: `C:\repository` or `C:/repository`.
+/// A Windows path with a drive letter: `C:\repository` or `C:/repository`. `x://y` is a URL.
 fn is_drive_path(url: &str) -> bool {
     let bytes = url.as_bytes();
-    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+        && bytes.get(3) != Some(&b'/')
 }
 
-/// Git's `ext::` and `--upload-pack`-style transports run a program named in the URL. Repository
-/// trust is a later phase, so this slice declines to configure one rather than quietly gaining
-/// that power.
-pub fn is_allowed_remote_url(url: &str) -> bool {
-    if trimmed(url).is_empty() || url.starts_with('-') || url.contains(['\r', '\n', '\0']) {
-        return false;
+/// Why an address cannot be a remote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteUrlProblem {
+    /// Git would hand it to a program: `ext::`, or a scheme this application does not talk to.
+    Transport,
+    /// It carries a password, a token, or something that may be one.
+    Credentials,
+    /// It is not a path, a URL or `host:path` that Git could reach.
+    Invalid,
+}
+
+impl RemoteUrlProblem {
+    /// What to enter instead, for a dialog that asks for an address.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Self::Transport | Self::Credentials => {
+                "Use a remote URL without embedded passwords or tokens, or local command transports. Credentials belong in a Git credential helper or SSH agent."
+            }
+            Self::Invalid => "Enter a folder, a URL or host:path that Git can use. The host name cannot contain spaces.",
+        }
     }
+}
+
+/// An address as Git reads it.
+enum RemoteAddress<'a> {
+    /// `scheme://…`, with the scheme as it is written.
+    Url(&'a str),
+    /// `host:path`, the short form of an SSH address, with or without a user.
+    Ssh {
+        host: &'a str,
+        path: &'a str,
+    },
+    Path,
+}
+
+fn remote_address(url: &str) -> RemoteAddress<'_> {
     if is_drive_path(url) {
-        return true;
+        return RemoteAddress::Path;
     }
-    match Url::parse(url) {
-        Ok(parsed) => {
-            let scheme = parsed.scheme();
-            if !ALLOWED_SCHEMES.contains(&scheme) {
-                return false;
+    // A separator before the first colon makes it a path, as it does for Git.
+    let Some(first) = url.find([':', '/', '\\', '[']) else {
+        return RemoteAddress::Path;
+    };
+    if url[first..].starts_with("://") {
+        return RemoteAddress::Url(&url[..first]);
+    }
+    let colon = match url.as_bytes()[first] {
+        b':' => Some(first),
+        // A host in brackets has colons of its own: `[::1]:path`, `[git@host:22]:path`.
+        b'[' => url[first..].find("]:").map(|end| first + end + 1),
+        _ => None,
+    };
+    match colon {
+        Some(colon) => RemoteAddress::Ssh {
+            host: &url[..colon],
+            path: &url[colon + 1..],
+        },
+        None => RemoteAddress::Path,
+    }
+}
+
+/// What is wrong with `url` as the address of a remote, if anything.
+///
+/// Git's `ext::` and `--upload-pack`-style transports run a program named in the URL, and an
+/// unknown scheme runs `git-remote-<scheme>`. This application declines to configure or contact
+/// one rather than quietly gaining that power.
+pub fn remote_url_problem(url: &str) -> Option<RemoteUrlProblem> {
+    if trimmed(url).is_empty() || url.starts_with('-') || url.contains(['\r', '\n', '\0']) {
+        return Some(RemoteUrlProblem::Invalid);
+    }
+    if REMOTE_HELPER.is_match(url) {
+        return Some(RemoteUrlProblem::Transport);
+    }
+    let has_credentials = redact_url_credentials(url) != url;
+    match remote_address(url) {
+        RemoteAddress::Path => {}
+        RemoteAddress::Ssh { host, path } => {
+            // `user:password@host:path` reads as a path on the host `user`.
+            if !host.contains('@') && path.split('/').next().is_some_and(|start| start.contains('@')) {
+                return Some(RemoteUrlProblem::Credentials);
             }
-            let has_password = parsed.password().is_some_and(|password| !password.is_empty());
-            let has_query = parsed.query().is_some_and(|query| !query.is_empty());
-            let has_fragment = parsed.fragment().is_some_and(|fragment| !fragment.is_empty());
-            if scheme == "ssh" && !has_password && !has_query {
-                return true;
-            }
-            // Public hosting usernames select an account. Passwords and recognizable tokens are refused.
-            let username = parsed.username();
-            let account = (1..=100).contains(&username.len())
-                && username
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
-            if scheme == "https"
-                && account
-                && !TOKEN_USERNAME.is_match(username)
-                && !has_password
-                && !has_query
-                && !has_fragment
-            {
-                return true;
+            if host.is_empty() || host.contains(is_ecmascript_whitespace) || path.is_empty() || path.starts_with(':') {
+                return Some(RemoteUrlProblem::Invalid);
             }
         }
-        Err(_) => {
-            // SCP/local paths are valid; arbitrary remote-helper transports would execute local programs.
-            if REMOTE_HELPER.is_match(url) {
-                return false;
+        RemoteAddress::Url(scheme) => {
+            if scheme.is_empty() || scheme.contains(is_ecmascript_whitespace) {
+                return Some(RemoteUrlProblem::Invalid);
+            }
+            if !ALLOWED_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str()) {
+                return Some(RemoteUrlProblem::Transport);
+            }
+            match Url::parse(url) {
+                Ok(parsed) if names_only_an_account(&parsed) => return None,
+                Ok(_) => {}
+                Err(_) if has_credentials => {}
+                Err(_) => return Some(RemoteUrlProblem::Invalid),
             }
         }
     }
-    redact_url_credentials(url) == url
+    has_credentials.then_some(RemoteUrlProblem::Credentials)
+}
+
+/// Whether the part of a URL that may hold a credential only selects an account. Public hosting
+/// user names do; passwords and recognizable tokens do not.
+fn names_only_an_account(parsed: &Url) -> bool {
+    let has_password = parsed.password().is_some_and(|password| !password.is_empty());
+    let has_query = parsed.query().is_some_and(|query| !query.is_empty());
+    let has_fragment = parsed.fragment().is_some_and(|fragment| !fragment.is_empty());
+    if parsed.scheme() == "ssh" {
+        return !has_password && !has_query;
+    }
+    let username = parsed.username();
+    let account = (1..=100).contains(&username.len())
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'));
+    parsed.scheme() == "https"
+        && account
+        && !TOKEN_USERNAME.is_match(username)
+        && !has_password
+        && !has_query
+        && !has_fragment
+}
+
+/// Whether `url` may be the address of a remote. See [`remote_url_problem`].
+pub fn is_allowed_remote_url(url: &str) -> bool {
+    remote_url_problem(url).is_none()
 }
 
 /// An absolute path on the platform the application runs on: on Windows a leading separator or a
@@ -665,13 +750,12 @@ pub fn is_standalone_repository_url(url: &str) -> bool {
     if !is_allowed_remote_url(url) {
         return false;
     }
-    if is_absolute_path(url) || is_drive_path(url) {
-        return true;
+    match remote_address(url) {
+        RemoteAddress::Url(_) => true,
+        // `c:repository` is relative to the current directory of a drive on Windows.
+        RemoteAddress::Ssh { host, .. } => !(cfg!(windows) && host.len() == 1),
+        RemoteAddress::Path => is_absolute_path(url) || is_drive_path(url),
     }
-    if SCP_LIKE.is_match(url) {
-        return true;
-    }
-    Url::parse(url).is_ok_and(|parsed| ALLOWED_SCHEMES.contains(&parsed.scheme()))
 }
 
 async fn is_valid_remote_name(runner: &dyn GitRun, cwd: &Path, name: &str) -> Result<bool> {

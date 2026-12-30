@@ -126,12 +126,19 @@ fn decides_each_form_of_url_by_its_transport_and_credentials() {
         ("ssh://git@example.test:team/repo.git", false, false),
         ("user@host:/abs/path", true, true),
         ("user@host:1234/path", true, true),
-        ("user@host:", true, false),
-        ("us er@host:path", true, false),
+        ("user@host:", false, false),
+        ("us er@host:path", false, false),
         ("user@host::module", false, false),
-        // Without a user, the host reads as the scheme of a URL this application does not allow.
-        ("example.test:team/repo.git", false, false),
-        ("host:path", false, false),
+        // The short form of an SSH address needs no user.
+        ("example.test:team/repo.git", true, true),
+        ("host:path", true, true),
+        ("ho st:path", false, false),
+        ("[::1]:path", true, true),
+        ("git@[::1]:path", true, true),
+        ("[git@host:22]:path", true, true),
+        ("user:secret@host:path", false, false),
+        ("custom::payload", false, false),
+        ("::payload", false, false),
         ("a/b::c", true, false),
         ("https://user@github.com/org/private.git?", true, true),
         ("https://user:@github.com/org/private.git", true, true),
@@ -146,31 +153,32 @@ fn decides_each_form_of_url_by_its_transport_and_credentials() {
         ("https://a+b@host/x", false, false),
         ("https://example.test/repo.git?token=abc", false, false),
         ("https://example.test/repo.git?ref=main", true, true),
-        // Not a URL at all, so only the credential check applies to it.
-        ("https://exa mple.test/repo.git", true, false),
+        ("https://exa mple.test/repo.git", false, false),
+        ("ssh://exa mple.test/repo.git", false, false),
         ("https://user:secret@exa mple.test/repo.git", false, false),
-        ("https://example.test:99999/repo.git", true, false),
-        ("https:", true, false),
+        ("https://example.test:99999/repo.git", false, false),
+        ("https://", false, false),
+        ("https:", false, false),
+        // Without two slashes, Git reads a host with the name `https`.
         ("https:example.test/repo", true, true),
         ("file:///tmp/a repo", true, true),
         ("file://host/share/repo", true, true),
         ("ftp://example.test/repo.git", false, false),
         ("rsync://example.test/repo.git", false, false),
         ("git+ssh://git@example.test/repo.git", false, false),
-        ("javascript:alert(1)", false, false),
         ("./source", true, false),
+        ("./source:copy", true, false),
         ("~/source", true, false),
         ("//server/share/repo", true, true),
         ("C:\\repo", true, true),
         ("C:/repo", true, true),
-        ("c:repo", false, false),
-        // One letter and a slash is a drive, whatever follows.
-        ("x://y", true, true),
+        ("c:repo", true, !cfg!(windows)),
+        ("x://y", false, false),
         ("--upload-pack=sh", false, false),
         ("", false, false),
         (" ", false, false),
         ("\u{feff}", false, false),
-        (" https://example.test/repo.git", true, true),
+        (" https://example.test/repo.git", false, false),
         ("https://example.test/a\rb", false, false),
         ("https://example.test/a\0b", false, false),
         ("https://<redacted>@example.test/repo.git", true, true),
@@ -179,6 +187,19 @@ fn decides_each_form_of_url_by_its_transport_and_credentials() {
     for (url, allowed, standalone) in cases {
         assert_eq!(is_allowed_remote_url(url), allowed, "{url:?} as a remote");
         assert_eq!(is_standalone_repository_url(url), standalone, "{url:?} on its own");
+    }
+    for (url, problem) in [
+        ("x://y", RemoteUrlProblem::Transport),
+        ("ext::sh -c id", RemoteUrlProblem::Transport),
+        (
+            "https://user:secret@example.test/repo.git",
+            RemoteUrlProblem::Credentials,
+        ),
+        ("user:secret@host:path", RemoteUrlProblem::Credentials),
+        ("https://exa mple.test/repo.git", RemoteUrlProblem::Invalid),
+        ("host:", RemoteUrlProblem::Invalid),
+    ] {
+        assert_eq!(remote_url_problem(url), Some(problem), "{url:?}");
     }
     let account = |length: usize| format!("https://{}@example.test/r.git", "u".repeat(length));
     assert!(is_allowed_remote_url(&account(100)));

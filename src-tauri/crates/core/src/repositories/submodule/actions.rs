@@ -16,7 +16,7 @@ use crate::error::{Error, GitError, Result};
 use crate::git::{redact_url_credentials, sanitize_git_output, AuthPolicy, CommandResult, GitRun, RunOptions};
 use crate::git_args;
 use crate::repositories::network::ProgressCollector;
-use crate::repositories::remote::is_allowed_remote_url;
+use crate::repositories::remote::remote_url_problem;
 use crate::repositories::topology_paths::{
     find_unrelated_repository, RepositorySearch, SearchObstacle, REPOSITORY_SEARCH_TIMEOUT,
 };
@@ -437,12 +437,8 @@ async fn review(
             )));
         }
         // The URL is written to `.gitmodules`, which is committed and shared.
-        if !is_allowed_remote_url(url) {
-            return Ok(Some(Refusal::new(
-                Reason::Other,
-                "Use a remote URL without embedded passwords or tokens, or local command transports. Credentials belong in a Git credential helper or SSH agent.",
-                &[],
-            )));
+        if let Some(problem) = remote_url_problem(url) {
+            return Ok(Some(Refusal::new(Reason::Other, problem.advice(), &[])));
         }
         let registered = before
             .submodules
