@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { useAppearanceUpdates } from '../hooks/use-appearance-updates';
 import type {
   RepositoryBlame,
@@ -15,33 +16,17 @@ import { useDesktop } from '../hooks/use-desktop';
 import { avatarColor, formatListDate, initials, shortHash } from '../lib/format';
 import { detectPlatform } from '../lib/platform';
 import { useRepositoryDiff } from '../hooks/use-repository-diff';
-import { blameDisplayLines } from '../lib/blame-lines';
-import type { BlameDisplayLine } from '../lib/blame-lines';
+import {
+  blameDisplayLines,
+  blameLayout,
+  blameLineHeight,
+  groupBlameLines,
+  visibleBlameGroups,
+} from '../lib/blame-lines';
+import type { BlameGroup } from '../lib/blame-lines';
 
 function errorMessage(reason: unknown, fallback: string): string {
   return reason instanceof Error ? reason.message : fallback;
-}
-
-interface BlameGroup {
-  readonly commitId: string;
-  readonly lines: BlameDisplayLine[];
-}
-
-function groupLines(lines: readonly BlameDisplayLine[]): BlameGroup[] {
-  const groups: BlameGroup[] = [];
-  for (const line of lines) {
-    const previous = groups.at(-1);
-    if (
-      previous?.commitId === line.commitId &&
-      previous.lines[0]?.originalPath === line.originalPath &&
-      previous.lines[0]?.change === line.change
-    ) {
-      previous.lines.push(line);
-    } else {
-      groups.push({ commitId: line.commitId, lines: [line] });
-    }
-  }
-  return groups;
 }
 
 function revisionLabel(revision: RepositoryFileHistoryRevision): string {
@@ -53,6 +38,114 @@ function selectedRevision(
   index: number,
 ): RepositoryFileHistoryRevision | undefined {
   return history?.revisions[index];
+}
+
+interface BlameContentProps {
+  readonly groups: readonly BlameGroup[];
+  readonly commits: ReadonlyMap<string, RepositoryHistoryCommit>;
+  readonly path: string;
+  readonly truncated: boolean;
+  readonly onOpenCommit: (commit: RepositoryHistoryCommit, path: string) => void;
+}
+
+/** The blamed lines. Of a long file only the part around the visible lines is in the document. */
+function BlameContent({ groups, commits, path, truncated, onOpenCommit }: BlameContentProps) {
+  const root = useRef<HTMLElement>(null);
+  const [viewport, setViewport] = useState({ top: 0, height: 600 });
+  const update = useCallback(() => {
+    const element = root.current;
+    if (element) setViewport({ top: element.scrollTop, height: element.clientHeight });
+  }, []);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [update]);
+  const layout = useMemo(() => blameLayout(groups), [groups]);
+  // A shorter file scrolls without telling, and the lines a commit removed come after the others.
+  useLayoutEffect(update, [layout, update]);
+  const visible = visibleBlameGroups(groups, layout, viewport.top, viewport.height);
+  return (
+    <section
+      className="blame-content"
+      aria-label="Blamed lines"
+      ref={root}
+      onScroll={layout.virtual ? update : undefined}
+    >
+      <div
+        className={layout.virtual ? 'blame-document virtual' : 'blame-document'}
+        style={
+          layout.virtual
+            ? ({
+                height: layout.tops.at(-1),
+                '--blame-longest-line': `${Math.min(layout.longestLine, 100_000)}ch`,
+              } as CSSProperties)
+            : undefined
+        }
+      >
+        {visible.map(({ index, start, end }) => {
+          const group = groups[index]!;
+          const commit = commits.get(group.commitId);
+          if (!commit) return null;
+          const first = group.lines[0];
+          return (
+            <div
+              className="blame-group"
+              key={`${group.commitId}:${first?.line ?? 0}:${first?.change}`}
+              data-testid="blame-group"
+              style={
+                layout.virtual
+                  ? { top: layout.tops[index], height: layout.tops[index + 1]! - layout.tops[index]! }
+                  : undefined
+              }
+            >
+              <div className="blame-attribution">
+                <span
+                  className={`avatar avatar-${avatarColor(commit.author.email || commit.author.name)}`}
+                  aria-hidden="true"
+                >
+                  {initials(commit.author.name, commit.author.email)}
+                </span>
+                <button
+                  type="button"
+                  className="blame-commit-button"
+                  title={`${commit.subject}\n${commit.author.name} · ${formatListDate(commit.author.date)}\n${first?.originalPath ?? ''}:${first?.originalLine ?? 1}`}
+                  aria-label={`${shortHash(commit.id)} · ${commit.subject || '(no subject)'}`}
+                  onClick={() => onOpenCommit(commit, first?.originalPath ?? path)}
+                >
+                  {commit.subject || '(no subject)'}
+                </button>
+                <time dateTime={commit.author.date}>{new Date(commit.author.date).toLocaleDateString()}</time>
+                <span className="blame-range">{shortHash(commit.id)}</span>
+              </div>
+              <div
+                className="blame-lines"
+                style={start > 0 ? { paddingTop: start * blameLineHeight } : undefined}
+              >
+                {group.lines.slice(start, end).map((line) => (
+                  <div
+                    className={`blame-line ${line.change}`}
+                    key={`${line.commitId}:${line.line}:${line.change}`}
+                    data-testid={line.change === 'remove' ? 'blame-deleted-line' : 'blame-line'}
+                    title={`Original line ${line.originalLine} in ${line.originalPath}`}
+                  >
+                    <span className="blame-line-number" aria-hidden="true">
+                      {line.change === 'remove' ? `−${line.line}` : line.line}
+                    </span>
+                    <pre>{line.content}</pre>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {truncated && <p className="sidebar-note">The blamed file is truncated.</p>}
+    </section>
+  );
 }
 
 export default function BlameInspector() {
@@ -165,7 +258,7 @@ export default function BlameInspector() {
   );
   const groups = useMemo(
     () =>
-      groupLines(
+      groupBlameLines(
         blameDisplayLines(
           blame?.lines ?? [],
           diff.value?.target.kind === 'commit' && diff.value.target.commitId === blame?.commitId
@@ -283,58 +376,13 @@ export default function BlameInspector() {
         ) : blame?.state !== 'text' ? (
           <p className="details-empty">{blame?.message ?? 'This file has no inline blame.'}</p>
         ) : (
-          <section className="blame-content" aria-label="Blamed lines">
-            {groups.map((group) => {
-              const commit = commitsById.get(group.commitId);
-              if (!commit) return null;
-              const first = group.lines[0];
-              return (
-                <div
-                  className="blame-group"
-                  key={`${group.commitId}:${first?.line ?? 0}:${first?.change}`}
-                  data-testid="blame-group"
-                >
-                  <div className="blame-attribution">
-                    <span
-                      className={`avatar avatar-${avatarColor(commit.author.email || commit.author.name)}`}
-                      aria-hidden="true"
-                    >
-                      {initials(commit.author.name, commit.author.email)}
-                    </span>
-                    <button
-                      type="button"
-                      className="blame-commit-button"
-                      title={`${commit.subject}\n${commit.author.name} · ${formatListDate(commit.author.date)}\n${first?.originalPath ?? ''}:${first?.originalLine ?? 1}`}
-                      aria-label={`${shortHash(commit.id)} · ${commit.subject || '(no subject)'}`}
-                      onClick={() => openCommitDetails(commit, first?.originalPath ?? revision?.path ?? '')}
-                    >
-                      {commit.subject || '(no subject)'}
-                    </button>
-                    <time dateTime={commit.author.date}>
-                      {new Date(commit.author.date).toLocaleDateString()}
-                    </time>
-                    <span className="blame-range">{shortHash(commit.id)}</span>
-                  </div>
-                  <div className="blame-lines">
-                    {group.lines.map((line) => (
-                      <div
-                        className={`blame-line ${line.change}`}
-                        key={`${line.commitId}:${line.line}:${line.change}`}
-                        data-testid={line.change === 'remove' ? 'blame-deleted-line' : 'blame-line'}
-                        title={`Original line ${line.originalLine} in ${line.originalPath}`}
-                      >
-                        <span className="blame-line-number" aria-hidden="true">
-                          {line.change === 'remove' ? `−${line.line}` : line.line}
-                        </span>
-                        <pre>{line.content}</pre>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-            {blame.truncated && <p className="sidebar-note">The blamed file is truncated.</p>}
-          </section>
+          <BlameContent
+            groups={groups}
+            commits={commitsById}
+            path={revision?.path ?? ''}
+            truncated={blame.truncated}
+            onOpenCommit={openCommitDetails}
+          />
         )}
       </main>
     </ContextMenuHost>

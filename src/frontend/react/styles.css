@@ -1827,6 +1827,33 @@ p {
   border-bottom: 1px solid var(--border);
 }
 
+/* Rows of a fixed height, so that the place of every line is known without drawing the others. */
+.blame-document.virtual {
+  position: relative;
+}
+
+.blame-document.virtual::after {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(max(280px, 34%) + 74px + var(--blame-longest-line));
+  height: 1px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  content: '';
+  pointer-events: none;
+}
+
+.blame-document.virtual .blame-group {
+  position: absolute;
+  right: 0;
+  left: 0;
+}
+
+.blame-document.virtual .blame-line {
+  height: 20px;
+}
+
 .blame-attribution {
   display: flex;
   align-items: flex-start;

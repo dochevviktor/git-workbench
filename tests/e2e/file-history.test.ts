@@ -95,3 +95,58 @@ test('F21 opens rename-aware file history and blame inspectors without changing 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('a long blame shows every line although it draws only the visible ones', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'git-workbench-long-blame-e2e-'));
+  const repositoryPath = join(root, 'repository');
+  await mkdir(repositoryPath);
+  const git = new GitRunner();
+  let application: Application | undefined;
+  try {
+    await git.run(['init', '-q'], { cwd: repositoryPath });
+    const lines = Array.from({ length: 12_000 }, (_, index) => `line ${index + 1}`);
+    await writeFile(join(repositoryPath, 'long.txt'), `${lines.join('\n')}\n`, 'utf8');
+    await commit(git, repositoryPath, 'Many lines');
+    lines[5_999] = 'the edited line';
+    await writeFile(join(repositoryPath, 'long.txt'), `${lines.join('\n')}\n`, 'utf8');
+    const head = await commit(git, repositoryPath, 'Edit one of them');
+
+    const launched = await start(join(root, 'profile'));
+    application = launched.app;
+    const opened = await launched.page.evaluate(openTrustedFixture, repositoryPath);
+    if (!opened.ok) throw new Error(opened.error.message);
+    const blameWindow = application.waitForWindow();
+    await launched.page.evaluate(
+      async ({ id, commitId }) =>
+        window.desktop!.repository.openBlame({ id, commitId, path: 'long.txt', theme: 'light' }),
+      { id: opened.value.id, commitId: head },
+    );
+    const page = await blameWindow;
+    const drawn = page.getByTestId('blame-line');
+    await expect(drawn.first()).toContainText('line 1');
+    // The removed line is one more, and there is a border below each of the four groups.
+    const height = 12_001 * 20 + 4;
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector('.blame-document')!.clientHeight))
+      .toBe(height);
+    const scrollTo = (top: number) =>
+      page.evaluate((value) => {
+        document.querySelector('.blame-content')!.scrollTop = value;
+      }, top);
+
+    await scrollTo(6_000 * 20 - 100);
+    const edited = drawn.filter({ hasText: 'the edited line' });
+    await expect(edited).toBeInViewport();
+    await expect(page.getByTestId('blame-deleted-line')).toContainText('line 6000');
+    await expect(page.getByRole('button', { name: /Edit one of them/u }).first()).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath('long-blame.png') });
+
+    await scrollTo(height);
+    await expect(drawn.last()).toContainText('line 12000');
+    await expect(drawn.last()).toBeInViewport();
+    expect(await drawn.count()).toBeLessThan(400);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
