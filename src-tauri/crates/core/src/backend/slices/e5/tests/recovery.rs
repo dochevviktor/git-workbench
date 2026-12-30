@@ -183,3 +183,45 @@ async fn a_continue_that_stops_at_the_next_conflict_says_so() {
     succeeded(&f.recover("skip").await);
     assert_eq!(f.recovery().await["pendingOperation"], Value::Null);
 }
+
+#[tokio::test]
+async fn an_abort_whose_saved_changes_do_not_apply_again_is_still_done() {
+    let f = Fixture::with_files(&[("value.txt", "base\n"), ("mine.txt", "base\n")]).await;
+    f.git(&["checkout", "--quiet", "-b", "topic"]).await;
+    f.commit_all("value.txt", "topic\n", "topic").await;
+    f.git(&["checkout", "--quiet", "main"]).await;
+    f.commit_all("value.txt", "main\n", "main").await;
+    f.repository.write("new.txt", "saved\n");
+    let request = json!({ "id": f.id, "kind": "merge", "sourceFullName": "refs/heads/topic" });
+    let preview = f.value(REPOSITORY_GET_MERGE_REBASE_PREVIEW, request).await;
+    let action = json!({
+        "kind": "merge", "sourceFullName": "refs/heads/topic", "autostash": true,
+        "snapshot": preview["snapshot"], "changesSnapshot": f.local_changes().await["snapshot"],
+    });
+    let request = json!({ "id": f.id, "action": action });
+    let stopped = f.operation(REPOSITORY_START_MERGE_REBASE, request).await;
+    failed(&stopped, FailureReason::Conflict);
+
+    // Another program has made a file of the same name by now.
+    f.repository.write("new.txt", "another\n");
+    let aborted = f.recover("abort").await;
+    succeeded(&aborted);
+    assert!(
+        aborted
+            .message
+            .starts_with("Recovery action completed, but the saved changes were not applied again."),
+        "{}",
+        aborted.message
+    );
+    let state = f.recovery().await;
+    assert_eq!(state["copies"][0]["pending"], true);
+    assert_eq!(f.repository.read("new.txt"), "another\n");
+    assert_eq!(
+        f.git(&[
+            "show",
+            &format!("{}^3:new.txt", state["copies"][0]["commitId"].as_str().unwrap())
+        ])
+        .await,
+        "saved"
+    );
+}

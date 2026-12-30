@@ -193,7 +193,9 @@ impl Fixture {
             action,
             copy_id: None,
         };
-        recover(self.runner(), context, &request, &CancellationToken::new()).await
+        recover(self.runner(), context, &request, &CancellationToken::new())
+            .await
+            .map(drop)
     }
 
     async fn commit_input(&self) -> CommitContextInput {

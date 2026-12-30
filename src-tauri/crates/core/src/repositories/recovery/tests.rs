@@ -108,12 +108,12 @@ impl<'a> Bench<'a> {
     }
 
     /// Reviews the state and performs the action on it.
-    async fn act(&self, action: Action, copy: Option<&str>) -> Result<()> {
+    async fn act(&self, action: Action, copy: Option<&str>) -> Result<Option<String>> {
         let snapshot = self.state().await.snapshot;
         self.act_on(&snapshot, action, copy).await
     }
 
-    async fn act_on(&self, snapshot: &str, action: Action, copy: Option<&str>) -> Result<()> {
+    async fn act_on(&self, snapshot: &str, action: Action, copy: Option<&str>) -> Result<Option<String>> {
         let head = head_of(self.repository).await;
         let request = RepositoryRecoveryRequest {
             id: self.id.clone(),

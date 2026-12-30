@@ -1124,12 +1124,15 @@ async fn apply_recorded(
 /// everything retained: saved changes that conflict when they are applied leave the stash
 /// application open, and a return to the original branch can stop after the checkout and be
 /// repeated. A Git command that fails is returned as [`Error::Git`]; the caller shows its output.
+///
+/// A text means that the operation was continued, skipped or aborted, but the changes saved before
+/// it could not be applied again: they are kept, and it says why.
 pub async fn recover(
     runner: &dyn GitRun,
     context: RecoveryContext<'_>,
     request: &RepositoryRecoveryRequest,
     cancel: &CancellationToken,
-) -> Result<()> {
+) -> Result<Option<String>> {
     use RepositoryCommitPendingOperation as Pending;
     use RepositoryRecoveryAction as Action;
 
@@ -1148,7 +1151,8 @@ pub async fn recover(
                     "Finish or abort the operation before dismissing a history backup.",
                 ));
             };
-            return dismiss_rebase_backup(runner, context.cwd, context.git_dir, id).await;
+            dismiss_rebase_backup(runner, context.cwd, context.git_dir, id).await?;
+            return Ok(None);
         }
         Action::Continue | Action::Skip | Action::Abort | Action::AbortCheckout => {
             return leave_operation(runner, context, &state, request.action, cancel).await;
@@ -1170,7 +1174,8 @@ pub async fn recover(
             .is_some_and(|application| copy.commit_id.as_ref() == Some(&application.source))
     {
         finish_stash_application(context.git_dir).await?;
-        return save(context, &with_pending(&state.copies, false, |item| item.id == copy.id)).await;
+        save(context, &with_pending(&state.copies, false, |item| item.id == copy.id)).await?;
+        return Ok(None);
     }
     if state.pending_operation.is_some() {
         return Err(Error::operation_failed(
@@ -1195,7 +1200,6 @@ pub async fn recover(
             }
             save(context, &with_pending(&state.copies, true, |item| item.id == copy.id)).await?;
             reapply(runner, context, copy, false).await?;
-            Ok(())
         }
         Action::Finish => {
             if working_changes(runner, context, true).await?.counts.conflicted > 0 {
@@ -1203,7 +1207,7 @@ pub async fn recover(
                     "Resolve and stage the remaining conflicted files first.",
                 ));
             }
-            save(context, &with_pending(&state.copies, false, |item| item.id == copy.id)).await
+            save(context, &with_pending(&state.copies, false, |item| item.id == copy.id)).await?;
         }
         _ => {
             if copy.pending {
@@ -1216,9 +1220,10 @@ pub async fn recover(
             // still listed and can be dismissed again, never a reference that nothing lists.
             forget_references(runner, context.cwd, copy).await?;
             let remaining: Vec<_> = state.copies.iter().filter(|item| item.id != copy.id).cloned().collect();
-            save(context, &remaining).await
+            save(context, &remaining).await?;
         }
     }
+    Ok(None)
 }
 
 /// Continues, skips or aborts the operation in progress. `state` has just been read and matches
@@ -1229,7 +1234,7 @@ async fn leave_operation(
     state: &RepositoryRecoveryState,
     action: RepositoryRecoveryAction,
     cancel: &CancellationToken,
-) -> Result<()> {
+) -> Result<Option<String>> {
     use RepositoryCommitPendingOperation as Pending;
     use RepositoryRecoveryAction as Action;
 
@@ -1285,7 +1290,8 @@ async fn leave_operation(
         let copies = with_pending(&state.copies, false, |copy| {
             source.is_some() && copy.commit_id == source
         });
-        return save(context, &copies).await;
+        save(context, &copies).await?;
+        return Ok(None);
     }
     // Git's single --no-commit conflict can retain a todo without CHERRY_PICK_HEAD. Replaying
     // --continue would try the same change again over the user's staged resolution.
@@ -1329,14 +1335,22 @@ async fn leave_operation(
         if pending_operation == Pending::Squash && action == Action::Abort {
             remove_if_present(&context.git_dir.join("SQUASH_MSG")).await?;
         }
+        let mut left = None;
         if detect_pending_operation(context.git_dir).await?.is_none() {
             let pending = state.copies.iter().find(|copy| copy.pending);
             if let Some(pending) = pending.filter(|_| !no_commit_resolved) {
-                reapply(runner, context, pending, false).await?;
+                // The operation is over, whatever becomes of the saved changes.
+                match reapply(runner, context, pending, false).await {
+                    Ok(_) => {}
+                    Err(error) => match error.as_expected() {
+                        Some(refusal) => left = Some(refusal.message.clone()),
+                        None => return Err(error),
+                    },
+                }
             }
             cleanup_interactive_rebase_artifacts(context.git_dir).await?;
         }
-        Ok(())
+        Ok(left)
     }
     .await;
     // The operation is left either way; nothing else would tell where the edits are.

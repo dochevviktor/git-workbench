@@ -81,8 +81,12 @@ pub(super) fn start_recovery(
             let session = work.worktree_session(caller.owner_id, &request.id).await?;
             let context = recovery_context(&session, &request.id)?;
             match recover(work.runner().as_ref(), context, &request, &handle.cancel).await {
-                Ok(()) => Ok(OperationOutcome::succeeded(
+                Ok(None) => Ok(OperationOutcome::succeeded(
                     "Recovery action completed. Saved Git stashes are retained.",
+                    "",
+                )),
+                Ok(Some(left)) => Ok(OperationOutcome::succeeded(
+                    format!("Recovery action completed, but the saved changes were not applied again. {left}"),
                     "",
                 )),
                 Err(error) => {

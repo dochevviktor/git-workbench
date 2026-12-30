@@ -216,7 +216,9 @@ impl Fixture {
             git_dir: &git_dir,
             head: &head,
         };
-        recover(runner, context, &request, &CancellationToken::new()).await
+        recover(runner, context, &request, &CancellationToken::new())
+            .await
+            .map(drop)
     }
 
     async fn recover(&self, action: RepositoryRecoveryAction, copy_id: Option<&str>) -> Result<()> {

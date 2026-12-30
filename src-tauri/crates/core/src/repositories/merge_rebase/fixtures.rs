@@ -202,6 +202,7 @@ impl<'a> Worktree<'a> {
             &Default::default(),
         )
         .await
+        .map(drop)
     }
 }
 
