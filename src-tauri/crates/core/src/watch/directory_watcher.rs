@@ -6,9 +6,11 @@
 //! every directory is watched, every 30 seconds otherwise, 30 seconds after the start, and when the
 //! owner asks for one ([`DirectoryWatcher::refresh`]).
 //!
-//! Every directory gets its own non-recursive native watch, on every platform, and the walk that
-//! installs them is bounded, so that a very large tree costs a fixed amount instead of exhausting
-//! the operating system's watch limit:
+//! Every directory gets its own non-recursive native watch, except on Windows. A watch is an open
+//! directory there, and Windows renames no directory in which another one is open, so one recursive
+//! watch serves a whole root ([`Hub::recursive`]) and the directories decide only what is reported.
+//! The walk that finds them is bounded, so that a very large tree costs a fixed amount instead of
+//! exhausting the operating system's watch limit:
 //!
 //! - on Linux, the watchers of one [`WatchHub`] together take no more than half of the user's
 //!   inotify watches that other programs have left, and each of them no more than half of what
@@ -50,7 +52,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 mod tests;
 
-/// How many directories one watcher watches where every watch costs a handle and a buffer.
+/// How many directories one watcher watches where nothing else sets a limit.
 #[cfg(not(target_os = "linux"))]
 const WATCH_LIMIT: usize = 1024;
 /// How many directories the watchers of one hub watch together on Linux, however many inotify
@@ -137,7 +139,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// hand it to every watcher; clones refer to the same instance.
 ///
 /// The instance is opened with the first watch and closed when the last watcher has gone.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct WatchHub {
     hub: Arc<Hub>,
 }
@@ -146,7 +148,17 @@ impl WatchHub {
     pub fn new() -> Self {
         #[cfg(target_os = "linux")]
         inotify::measure();
-        Self::default()
+        Self::of(Hub::new(cfg!(windows)))
+    }
+
+    fn of(hub: Hub) -> Self {
+        Self { hub: Arc::new(hub) }
+    }
+}
+
+impl Default for WatchHub {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -615,6 +627,13 @@ impl EventSink {
     }
 }
 
+/// Whether the event says only that the entries of the directory `path` changed. Windows reports that
+/// for the entry of the directory, beside what happened to the entries themselves. Taken for a change
+/// of its own, it would announce every lock file that Git makes in `.git`.
+fn tells_of_entries(kind: EventKind, path: &Path, is_watched: bool) -> bool {
+    kind == EventKind::Modify(ModifyKind::Any) && (is_watched || path.file_name().is_some_and(|name| name == ".git"))
+}
+
 /// Whether an event of this kind adds, removes or renames an entry, which changes what there is
 /// to watch. `None` for an event that changes nothing.
 fn renames(kind: EventKind) -> Option<bool> {
@@ -674,11 +693,6 @@ struct Commit {
 
 type OpenBackend = Box<dyn Fn(EventSink) -> Option<Box<dyn Backend>> + Send + Sync>;
 
-/// FSEvents restarts its event stream for every change to the set of watched paths, so a walk
-/// applies all of its changes in one batch there. Elsewhere a watch is installed before its
-/// directory is listed, which leaves no gap between the listing and the first event.
-const BATCHED: bool = cfg!(target_os = "macos");
-
 enum Queued {
     Watch(PathBuf),
     Unwatch { path: PathBuf, replaced: bool },
@@ -692,12 +706,20 @@ enum Native {
     Remove(PathBuf),
 }
 
+/// The open native watcher.
+struct Instance {
+    watcher: notify::RecommendedWatcher,
+    /// What it watches, if the hub is [recursive](Hub::recursive).
+    trees: BTreeMap<PathBuf, RecursiveMode>,
+}
+
 /// One native watcher for any number of [`DirectoryWatcher`]s.
-#[derive(Default)]
 struct Hub {
+    /// One native watch covers a root and everything below it, instead of one for each directory.
+    recursive: bool,
     /// Held across calls into the native watcher, which wait for its thread. That thread never
     /// takes this lock.
-    native: Mutex<Option<notify::RecommendedWatcher>>,
+    native: Mutex<Option<Instance>>,
     /// Taken by the native watcher's thread for every event, so never held across a call into
     /// the native watcher.
     routes: Arc<Mutex<Routes>>,
@@ -833,6 +855,9 @@ impl Routes {
         };
         for path in &event.paths {
             let path = path.as_path();
+            if tells_of_entries(event.kind, path, self.paths.contains_key(path)) {
+                continue;
+            }
             if let Some(route) = path.parent().and_then(|directory| self.paths.get(directory)) {
                 target(route);
             }
@@ -868,7 +893,45 @@ impl Routes {
     }
 }
 
+impl Routes {
+    /// The fewest native watches that cover every directory: a recursive one for each root that no
+    /// other root contains, and one for each directory outside of them.
+    fn trees(&self) -> BTreeMap<PathBuf, RecursiveMode> {
+        let roots: HashSet<&Path> = self
+            .sinks
+            .values()
+            .flat_map(|sink| sink.shared.roots.iter().map(|root| root.path.as_path()))
+            .collect();
+        let mut trees = BTreeMap::new();
+        let mut covered: Option<&Path> = None;
+        // What is below a directory follows it directly.
+        for path in self.paths.keys() {
+            if covered.is_some_and(|tree| path.starts_with(tree)) {
+                continue;
+            }
+            let is_root = roots.contains(path.as_path());
+            if is_root {
+                covered = Some(path);
+            }
+            let mode = match is_root {
+                true => RecursiveMode::Recursive,
+                false => RecursiveMode::NonRecursive,
+            };
+            trees.insert(path.clone(), mode);
+        }
+        trees
+    }
+}
+
 impl Hub {
+    fn new(recursive: bool) -> Self {
+        Self {
+            recursive,
+            native: Mutex::default(),
+            routes: Arc::default(),
+        }
+    }
+
     fn join(hub: &Arc<Self>, sink: EventSink) -> HubBackend {
         let mut routes = lock(&hub.routes);
         routes.joined += 1;
@@ -896,8 +959,16 @@ impl Hub {
         WATCH_LIMIT
     }
 
+    /// Whether a walk applies all of its changes at once. FSEvents restarts its event stream for
+    /// every change to the set of watched paths, and what a recursive watch covers is known only at
+    /// the end. Elsewhere a watch is installed before its directory is listed, which leaves no gap
+    /// between the listing and the first event.
+    fn is_batched(&self) -> bool {
+        cfg!(target_os = "macos") || self.recursive
+    }
+
     /// Fails when the operating system has no watch instance left to give.
-    fn open(&self) -> Option<notify::RecommendedWatcher> {
+    fn open(&self) -> Option<Instance> {
         // The routes, not the hub: the watcher's thread must never be the one to drop the watcher.
         let routes = Arc::clone(&self.routes);
         let mut targets = Vec::new();
@@ -908,7 +979,11 @@ impl Hub {
             }
             lock(&routes).dispatch(result, &mut targets);
         };
-        notify::RecommendedWatcher::new(handler, notify::Config::default()).ok()
+        let watcher = notify::RecommendedWatcher::new(handler, notify::Config::default()).ok()?;
+        Some(Instance {
+            watcher,
+            trees: BTreeMap::new(),
+        })
     }
 
     /// Changes what the subscriber `id` is told about, and with it what is watched natively.
@@ -948,21 +1023,29 @@ impl Hub {
                 }
             }
         }
-        let commit = self.carry_out(&mut native, work, may_open);
+        let mut commit = self.carry_out(&mut native, work, may_open);
         if commit.broken {
             self.start_over(&mut native, Some(id));
             return commit;
         }
+        self.give_up(&mut commit.failed, id);
+        commit
+    }
+
+    /// Ends the subscription `id` to the directories that could not be watched, and tells the
+    /// others. Keeps those in `failed` that `id` wanted.
+    fn give_up(&self, failed: &mut Vec<PathBuf>, id: u64) {
         let mut routes = lock(&self.routes);
         let Routes { sinks, paths, .. } = &mut *routes;
-        for path in &commit.failed {
+        failed.retain(|path| {
             let Some(route) = paths.get_mut(path) else {
-                continue;
+                return true;
             };
+            let wanted = route.subscribers.contains(&id);
             route.subscribers.retain(|subscriber| *subscriber != id);
             if route.subscribers.is_empty() {
                 paths.remove(path);
-                continue;
+                return wanted;
             }
             // The others shared a watch that could not be put back.
             route.stale = true;
@@ -971,14 +1054,13 @@ impl Hub {
                     sink.failed(std::slice::from_ref(path));
                 }
             }
-        }
-        drop(routes);
-        commit
+            wanted
+        });
     }
 
     /// The native watcher reports nothing any more: closes it and tells every subscriber, except
     /// the one that found out, that all of its watches are gone.
-    fn start_over(&self, native: &mut Option<notify::RecommendedWatcher>, except: Option<u64>) {
+    fn start_over(&self, native: &mut Option<Instance>, except: Option<u64>) {
         // Closed before the routes are locked: closing may wait for the watcher's thread, which
         // may be waiting for the routes.
         *native = None;
@@ -997,19 +1079,14 @@ impl Hub {
         }
     }
 
-    fn carry_out(
-        &self,
-        native: &mut Option<notify::RecommendedWatcher>,
-        work: Vec<Native>,
-        may_open: &mut bool,
-    ) -> Commit {
+    fn carry_out(&self, native: &mut Option<Instance>, work: Vec<Native>, may_open: &mut bool) -> Commit {
         let mut commit = Commit::default();
         let installs = work.iter().any(|step| !matches!(step, Native::Remove(_)));
         if native.is_none() && installs && *may_open {
             *native = self.open();
             *may_open = native.is_some();
         }
-        let Some(watcher) = native else {
+        let Some(instance) = native else {
             let unwatched = |step| match step {
                 Native::Install(path) | Native::Reinstall(path) => Some(path),
                 Native::Remove(_) => None,
@@ -1020,7 +1097,10 @@ impl Hub {
         if work.is_empty() {
             return commit;
         }
-        let mut paths = watcher.paths_mut();
+        if self.recursive {
+            return self.cover(instance, work);
+        }
+        let mut paths = instance.watcher.paths_mut();
         for step in work {
             // Removing fails for a directory that no longer exists: the native watcher has
             // dropped that watch already.
@@ -1046,6 +1126,69 @@ impl Hub {
         commit
     }
 
+    /// Brings the recursive watches in line with the routes. A watch of a directory that `work`
+    /// names is replaced: another directory may be at its path now.
+    fn cover(&self, instance: &mut Instance, work: Vec<Native>) -> Commit {
+        let mut commit = Commit::default();
+        let named: HashSet<PathBuf> = work
+            .into_iter()
+            .map(|step| match step {
+                Native::Install(path) | Native::Reinstall(path) | Native::Remove(path) => path,
+            })
+            .collect();
+        let wanted = lock(&self.routes).trees();
+        let Instance { watcher, trees } = instance;
+        let mut paths = watcher.paths_mut();
+        // Never watched twice, as in `carry_out`. Where a watch has its own handle, one that is not
+        // wanted any more stays until the others are there, so that nothing is missed in between.
+        // inotify keeps one watch for a directory, which the first removal takes from both.
+        let overlaps = cfg!(windows);
+        trees.retain(|path, mode| {
+            let stays = match wanted.get(path) {
+                Some(wanted) => wanted == mode && !named.contains(path),
+                None => overlaps,
+            };
+            if !stays {
+                let _ = paths.remove(path);
+            }
+            stays
+        });
+        let mut failed = Vec::new();
+        for (path, mode) in &wanted {
+            if trees.contains_key(path) {
+                continue;
+            }
+            match paths.add(path, *mode) {
+                Ok(()) => {
+                    commit.installed = true;
+                    trees.insert(path.clone(), *mode);
+                }
+                Err(_) => failed.push(path),
+            }
+        }
+        trees.retain(|path, _| {
+            let stays = wanted.contains_key(path);
+            if !stays {
+                let _ = paths.remove(path);
+            }
+            stays
+        });
+        commit.broken = paths.commit().is_err();
+        for tree in failed {
+            // Without its watch a root covers nothing below it either.
+            let routes = lock(&self.routes);
+            let below = routes
+                .paths
+                .range::<Path, _>((Bound::Included(tree.as_path()), Bound::Unbounded));
+            let covered = below.take_while(|(path, _)| match wanted[tree] {
+                RecursiveMode::Recursive => path.starts_with(tree),
+                RecursiveMode::NonRecursive => *path == tree,
+            });
+            commit.failed.extend(covered.map(|(path, _)| path.clone()));
+        }
+        commit
+    }
+
     /// Ends the subscription `id`: removes the watches nobody else wants and lets go of its sink.
     fn leave(&self, id: u64) {
         let mut native = lock(&self.native);
@@ -1063,13 +1206,16 @@ impl Hub {
             (sink, work, routes.sinks.is_empty())
         };
         let removes = !work.is_empty();
-        if self.carry_out(&mut native, work, &mut false).broken {
+        let mut commit = self.carry_out(&mut native, work, &mut false);
+        if commit.broken {
             self.start_over(&mut native, None);
+        } else {
+            self.give_up(&mut commit.failed, id);
         }
-        if let Some(watcher) = native.as_mut().filter(|_| removes) {
+        if let Some(instance) = native.as_mut().filter(|_| removes) {
             // Some native watchers take removals without waiting for them. They answer this
             // only after they have carried them out.
-            let _ = watcher.configure(notify::Config::default());
+            let _ = instance.watcher.configure(notify::Config::default());
         }
         if unused {
             *native = None;
@@ -1091,7 +1237,7 @@ struct HubBackend {
 impl Backend for HubBackend {
     fn watch(&mut self, path: &Path) -> bool {
         let change = Queued::Watch(path.to_owned());
-        if BATCHED {
+        if self.hub.is_batched() {
             self.queued.push(change);
             return true;
         }
@@ -1106,7 +1252,7 @@ impl Backend for HubBackend {
             path: path.to_owned(),
             replaced,
         };
-        if BATCHED {
+        if self.hub.is_batched() {
             self.queued.push(change);
         } else {
             self.hub.apply(self.id, vec![change], &mut self.may_open);

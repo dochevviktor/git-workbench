@@ -174,6 +174,53 @@ fn hub() -> &'static WatchHub {
     HUB.get_or_init(WatchHub::new)
 }
 
+/// A hub that watches the way it does on Windows, on every system.
+fn recursive_hub() -> &'static WatchHub {
+    static HUB: std::sync::OnceLock<WatchHub> = std::sync::OnceLock::new();
+    HUB.get_or_init(new_recursive_hub)
+}
+
+fn new_recursive_hub() -> WatchHub {
+    WatchHub::of(Hub::new(true))
+}
+
+/// Runs tests with a watch for each directory, and with one for each root.
+macro_rules! with_each_hub {
+    ($($name:ident,)*) => {
+        #[cfg(not(windows))]
+        mod by_directory {
+            $(#[tokio::test]
+            async fn $name() {
+                super::$name(super::hub()).await;
+            })*
+        }
+
+        mod by_root {
+            $(#[tokio::test]
+            async fn $name() {
+                super::$name(super::recursive_hub()).await;
+            })*
+        }
+    };
+}
+
+with_each_hub! {
+    repeated_background_status_reads_do_not_invalidate_a_clean_checkout,
+    watches_replacement_directories_and_ordinary_worktree_lock_files_without_following_moved_handles,
+    notices_nested_edits_atomic_replacement_and_shared_references_and_is_silent_once_disposed,
+    a_root_that_disappears_is_reported_as_fallback_until_it_returns,
+    keeps_watching_a_directory_that_is_moved_away_and_back,
+    a_watcher_below_a_directory_that_another_watcher_sees_moving_keeps_watching,
+    a_replaced_directory_is_watched_again_for_every_watcher_that_shares_it,
+}
+
+/// What the hub watches natively.
+fn trees(hub: &WatchHub) -> Vec<(PathBuf, RecursiveMode)> {
+    let native = lock(&hub.hub.native);
+    let trees = native.iter().flat_map(|instance| &instance.trees);
+    trees.map(|(path, mode)| (path.clone(), *mode)).collect()
+}
+
 fn sorted(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.sort();
     paths
@@ -335,12 +382,11 @@ async fn excludes_symlink_targets_when_there_is_capacity_to_watch_them() {
 }
 
 // windows-portability.test.ts
-#[tokio::test]
-async fn repeated_background_status_reads_do_not_invalidate_a_clean_checkout() {
+async fn repeated_background_status_reads_do_not_invalidate_a_clean_checkout(hub: &WatchHub) {
     let repository = TempRepo::with_commit().await;
     let events = Events::default();
     let watcher = DirectoryWatcher::new(
-        hub(),
+        hub,
         vec![
             WatchRoot::new(&repository.path, WatchRootKind::Worktree),
             WatchRoot::new(repository.git_dir(), WatchRootKind::Git),
@@ -361,13 +407,14 @@ async fn repeated_background_status_reads_do_not_invalidate_a_clean_checkout() {
 }
 
 // p02-sessions.test.ts
-#[tokio::test]
-async fn watches_replacement_directories_and_ordinary_worktree_lock_files_without_following_moved_handles() {
+async fn watches_replacement_directories_and_ordinary_worktree_lock_files_without_following_moved_handles(
+    hub: &WatchHub,
+) {
     let root = temporary_directory("workbench-p02-replaced-watch-");
     let nested = root.path().join("nested");
     fs::create_dir(&nested).unwrap();
     let events = Events::default();
-    let watcher = DirectoryWatcher::new(hub(), worktree(root.path()), events.callback());
+    let watcher = DirectoryWatcher::new(hub, worktree(root.path()), events.callback());
     watcher.ready().await;
     fs::rename(&nested, root.path().join("previous")).unwrap();
     fs::create_dir(&nested).unwrap();
@@ -434,8 +481,7 @@ async fn does_not_follow_directory_symlinks_and_reports_fallback_when_a_watcher_
 // The watcher's part of p02-sessions.test.ts, 'invalidates external nested edits, atomic
 // replacement, refs and linked worktrees and releases closed owners', with the roots a session
 // watches: the Git directory, the common directory when it differs, and the working tree.
-#[tokio::test]
-async fn notices_nested_edits_atomic_replacement_and_shared_references_and_is_silent_once_disposed() {
+async fn notices_nested_edits_atomic_replacement_and_shared_references_and_is_silent_once_disposed(hub: &WatchHub) {
     let repository = TempRepo::init().await;
     let file = repository.write("nested/✓.txt", "one\n");
     repository.git(&["add", "."]).await;
@@ -448,7 +494,7 @@ async fn notices_nested_edits_atomic_replacement_and_shared_references_and_is_si
 
     let main_events = Events::default();
     let main = DirectoryWatcher::new(
-        hub(),
+        hub,
         vec![
             WatchRoot::new(repository.git_dir(), WatchRootKind::Git),
             WatchRoot::new(&repository.path, WatchRootKind::Worktree),
@@ -457,7 +503,7 @@ async fn notices_nested_edits_atomic_replacement_and_shared_references_and_is_si
     );
     let linked_events = Events::default();
     let second = DirectoryWatcher::new(
-        hub(),
+        hub,
         vec![
             WatchRoot::new(
                 repository.git_dir().join("worktrees").join("linked"),
@@ -603,13 +649,12 @@ async fn disposal_stops_callbacks_and_releases_every_native_watch() {
     fs::rename(&repository, root.path().join("moved")).unwrap();
 }
 
-#[tokio::test]
-async fn a_root_that_disappears_is_reported_as_fallback_until_it_returns() {
+async fn a_root_that_disappears_is_reported_as_fallback_until_it_returns(hub: &WatchHub) {
     let root = temporary_directory("workbench-watcher-root-");
     let repository = root.path().join("repository");
     fs::create_dir_all(repository.join("nested")).unwrap();
     let events = Events::default();
-    let watcher = DirectoryWatcher::new(hub(), worktree(&repository), events.callback());
+    let watcher = DirectoryWatcher::new(hub, worktree(&repository), events.callback());
     watcher.ready().await;
 
     fs::remove_dir_all(&repository).unwrap();
@@ -636,13 +681,12 @@ async fn a_root_that_disappears_is_reported_as_fallback_until_it_returns() {
 
 // The native backend stops watching a directory that is renamed, even when the same directory
 // comes back to the same path, where its identity gives no reason to watch it again.
-#[tokio::test]
-async fn keeps_watching_a_directory_that_is_moved_away_and_back() {
+async fn keeps_watching_a_directory_that_is_moved_away_and_back(hub: &WatchHub) {
     let root = temporary_directory("workbench-watcher-moved-");
     let nested = root.path().join("nested");
     fs::create_dir_all(nested.join("below")).unwrap();
     let events = Events::default();
-    let watcher = DirectoryWatcher::new(hub(), worktree(root.path()), events.callback());
+    let watcher = DirectoryWatcher::new(hub, worktree(root.path()), events.callback());
     watcher.ready().await;
     fs::rename(&nested, root.path().join("aside")).unwrap();
     fs::rename(root.path().join("aside"), &nested).unwrap();
@@ -710,18 +754,104 @@ async fn watchers_of_one_hub_share_the_native_watch_of_a_directory() {
     assert!(lock(&hub.hub.routes).paths.is_empty());
 }
 
+// Windows renames no directory in which another one is open.
+#[tokio::test]
+async fn one_recursive_watch_serves_everything_below_a_root() {
+    use RecursiveMode::{NonRecursive, Recursive};
+    let root = temporary_directory("workbench-watcher-trees-");
+    let source = root.path().join("source");
+    let repository = source.join("group").join("repository");
+    fs::create_dir_all(repository.join("src").join("deep")).unwrap();
+    let hub = new_recursive_hub();
+    let (above_events, below_events) = (Events::default(), Events::default());
+    let below = DirectoryWatcher::new(&hub, worktree(&repository), below_events.callback());
+    below.ready().await;
+    below.settled().await;
+    let own = vec![(source.join("group"), NonRecursive), (repository.clone(), Recursive)];
+    assert_eq!(trees(&hub), own);
+
+    // The watch of a root that holds the other one is enough for both.
+    let above = DirectoryWatcher::new(&hub, worktree(&source), above_events.callback());
+    above.ready().await;
+    above.settled().await;
+    assert_eq!(
+        trees(&hub),
+        [(root.path().to_owned(), NonRecursive), (source.clone(), Recursive)]
+    );
+    quiet(&below_events).await;
+    below_events.take();
+    fs::write(repository.join("src").join("deep").join("file"), "one\n").unwrap();
+    eventually("both notice a change", || {
+        above_events.includes(WatchMode::Active) && below_events.includes(WatchMode::Active)
+    })
+    .await;
+    quiet(&below_events).await;
+
+    // The one that needed it leaves, and the other one goes on.
+    settle(&above).await;
+    assert_eq!(trees(&hub), own);
+    below_events.take();
+    fs::write(repository.join("src").join("deep").join("file"), "two\n").unwrap();
+    eventually("the remaining watcher notices a change", || {
+        below_events.includes(WatchMode::Active)
+    })
+    .await;
+    settle(&below).await;
+    assert!(lock(&hub.hub.native).is_none());
+}
+
+/// Windows reports a change of an entry for the directory it is in as well.
+#[tokio::test]
+async fn a_directory_whose_entries_changed_is_not_a_change_of_its_own() {
+    let root = temporary_directory("workbench-watcher-entries-");
+    let repository = root.path().join("repository");
+    let git = repository.join(".git");
+    fs::create_dir_all(git.join("refs")).unwrap();
+    fs::create_dir(repository.join("src")).unwrap();
+    for git_directory in [false, true] {
+        let hub = new_recursive_hub();
+        let events = Events::default();
+        let mut roots = worktree(&repository);
+        if git_directory {
+            roots.push(WatchRoot::new(&git, WatchRootKind::Git));
+        }
+        let watcher = DirectoryWatcher::new(&hub, roots, events.callback());
+        watcher.ready().await;
+        quiet(&events).await;
+        events.take();
+        let report = |kind, path: &Path| {
+            let event = notify::Event::new(EventKind::Modify(kind)).add_path(path.to_owned());
+            lock(&hub.hub.routes).dispatch(Ok(event), &mut Vec::new());
+        };
+        let started = std::time::Instant::now();
+        for directory in [&repository, &git, &repository.join("src")] {
+            report(ModifyKind::Any, directory);
+        }
+        report(ModifyKind::Any, &git.join("index.lock"));
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_silent(&events, started);
+        // A file, and a directory whose name changed.
+        for (kind, name) in [(ModifyKind::Any, "file"), (ModifyKind::Name(RenameMode::To), "src")] {
+            report(kind, &repository.join(name));
+            eventually("the change is noticed", || events.includes(WatchMode::Active)).await;
+            quiet(&events).await;
+            events.take();
+        }
+        settle(&watcher).await;
+    }
+}
+
 // A native watcher forgets the watches below a watched directory that is renamed. The watcher
 // that sees the rename learns that from the event; one that watches only below does not.
-#[tokio::test]
-async fn a_watcher_below_a_directory_that_another_watcher_sees_moving_keeps_watching() {
+async fn a_watcher_below_a_directory_that_another_watcher_sees_moving_keeps_watching(hub: &WatchHub) {
     let root = temporary_directory("workbench-watcher-above-");
     let source = root.path().join("source");
     let group = source.join("group");
     let repository = group.join("repository");
     fs::create_dir_all(repository.join("src")).unwrap();
     let (source_events, repository_events) = (Events::default(), Events::default());
-    let above = DirectoryWatcher::new(hub(), worktree(&source), source_events.callback());
-    let below = DirectoryWatcher::new(hub(), worktree(&repository), repository_events.callback());
+    let above = DirectoryWatcher::new(hub, worktree(&source), source_events.callback());
+    let below = DirectoryWatcher::new(hub, worktree(&repository), repository_events.callback());
     above.ready().await;
     below.ready().await;
 
@@ -742,15 +872,14 @@ async fn a_watcher_below_a_directory_that_another_watcher_sees_moving_keeps_watc
     settle(&below).await;
 }
 
-#[tokio::test]
-async fn a_replaced_directory_is_watched_again_for_every_watcher_that_shares_it() {
+async fn a_replaced_directory_is_watched_again_for_every_watcher_that_shares_it(hub: &WatchHub) {
     let root = temporary_directory("workbench-watcher-replaced-");
     let nested = root.path().join("repository").join("nested");
     fs::create_dir_all(&nested).unwrap();
     let (first_events, second_events) = (Events::default(), Events::default());
     let roots = worktree(&root.path().join("repository"));
-    let first = DirectoryWatcher::new(hub(), roots.clone(), first_events.callback());
-    let second = DirectoryWatcher::new(hub(), roots, second_events.callback());
+    let first = DirectoryWatcher::new(hub, roots.clone(), first_events.callback());
+    let second = DirectoryWatcher::new(hub, roots, second_events.callback());
     first.ready().await;
     second.ready().await;
 
@@ -1357,7 +1486,7 @@ fn takes_no_more_than_half_of_the_watches_that_are_left() {
     assert_eq!(inotify::share_of(8_192, 9_000), 0);
     assert_eq!(inotify::share_of(1_048_576, 100_000), 32_768);
     // Others in the same hub count, a watcher's own watches do not.
-    let hub = Hub::default();
+    let hub = Hub::new(false);
     inotify::measure();
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while !inotify::measured() {
