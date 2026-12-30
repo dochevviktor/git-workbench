@@ -90,25 +90,30 @@ pub async fn resolve_amend_base(runner: &dyn GitRun, cwd: &Path) -> Result<Optio
         }));
     }
 
-    // `hash-object` without `-w` only computes the empty tree's ID for this repository's hash algorithm.
-    let empty_tree = runner
+    Ok(Some(AmendBase {
+        commit_id,
+        parent_id: None,
+        base: empty_tree(runner, cwd).await?,
+    }))
+}
+
+/// The ID of the tree without files, in this repository's hash algorithm.
+pub(super) async fn empty_tree(runner: &dyn GitRun, cwd: &Path) -> Result<String> {
+    // Without `-w` this only computes the ID.
+    let result = runner
         .run(
             &git_args!["hash-object", "-t", "tree", "--stdin"],
             id_options(cwd).stdin(Vec::new()),
         )
         .await?;
-    let base = empty_tree.text().trim().to_owned();
-    if !is_object_id(&base) {
+    let tree = result.text().trim().to_owned();
+    if !is_object_id(&tree) {
         return Err(RevisionNotFoundError.into());
     }
-    Ok(Some(AmendBase {
-        commit_id,
-        parent_id: None,
-        base,
-    }))
+    Ok(tree)
 }
 
-async fn optional_revision(runner: &dyn GitRun, cwd: &Path, revision: &str) -> Result<Option<String>> {
+pub(super) async fn optional_revision(runner: &dyn GitRun, cwd: &Path, revision: &str) -> Result<Option<String>> {
     let args = git_args!["rev-parse", "--verify", "--quiet", revision];
     match runner.run(&args, id_options(cwd)).await {
         Ok(result) => Ok(Some(result.text().trim().to_owned()).filter(|value| is_object_id(value))),

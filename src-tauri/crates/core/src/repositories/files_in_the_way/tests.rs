@@ -168,6 +168,30 @@ async fn finds_what_undoing_a_commit_and_applying_a_stash_would_replace() {
     assert_eq!(in_the_way_of(&repository, added).await, ["settings"]);
 }
 
+/// A branch without commits has no files, so every file of what it takes over is a new one.
+#[tokio::test]
+async fn finds_what_a_branch_without_commits_would_replace() {
+    let repository = ignoring().await;
+    repository.write("tracked.txt", "stashed\n");
+    repository.git(&["add", "tracked.txt"]).await;
+    repository.git(&["stash", "push", "--quiet"]).await;
+    repository.git(&["switch", "--quiet", "--orphan", "empty"]).await;
+    repository.ignore("settings\ncache\ntracked.txt");
+    for incoming in [Incoming::Files("other"), Incoming::Merge("other")] {
+        assert!(in_the_way_of(&repository, incoming).await.is_empty());
+    }
+    repository.write("settings", "mine\n");
+    repository.write("cache/deep", "mine\n");
+    repository.write("tracked.txt", "mine\n");
+    for incoming in [Incoming::Files("other"), Incoming::Merge("other")] {
+        assert_eq!(in_the_way_of(&repository, incoming).await, ["cache/deep", "settings"]);
+    }
+    assert_eq!(
+        in_the_way_of(&repository, Incoming::Stash("stash@{0}")).await,
+        ["tracked.txt"]
+    );
+}
+
 /// Git compares names with their ASCII letters folded; Windows and macOS fold the others as well.
 #[tokio::test]
 async fn finds_an_ignored_file_whose_name_differs_in_the_case_of_any_letter() {

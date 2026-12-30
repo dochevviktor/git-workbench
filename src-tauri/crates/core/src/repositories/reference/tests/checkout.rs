@@ -72,35 +72,41 @@ async fn refuses_to_overwrite_an_untracked_file() {
     assert_eq!(repository.read("feature.txt"), "mine\n");
 }
 
-/// Git replaces an ignored file without a word, unless it is told not to.
+/// Git replaces an ignored file without a word, unless it is told not to. A branch without commits
+/// is no exception.
 #[tokio::test]
 async fn refuses_to_overwrite_an_ignored_file() {
-    let repository = TempRepo::with_commit().await;
-    add_branch_commit(&repository, "feature", "feature\n").await;
-    let feature = repository.git(&["rev-parse", "feature"]).await;
-    repository.ignore("feature.txt");
-    repository.write("feature.txt", "mine\n");
-    let before = state(&repository).await;
-    for action in [
-        checkout("feature"),
-        json!({ "kind": "checkout-commit", "commitId": feature }),
-        json!({
-            "kind": "create-branch",
-            "name": "topic",
-            "startPoint": { "kind": "reference", "fullName": "refs/heads/feature" },
-            "checkout": true,
-            "tracking": "auto",
-        }),
-    ] {
-        let result = apply(&repository, action).await;
-        let (message, _) = assert_blocked(&result, Reason::LocalChanges, false);
-        assert_eq!(
-            message,
-            "Git ignores 'feature.txt' here, and the checkout would overwrite it, so it was not started. Move or \
-             rename it first, then try again."
-        );
-        assert_eq!(state(&repository).await, before);
-        assert_eq!(repository.read("feature.txt"), "mine\n");
+    for has_commits in [true, false] {
+        let repository = TempRepo::with_commit().await;
+        add_branch_commit(&repository, "feature", "feature\n").await;
+        let feature = repository.git(&["rev-parse", "feature"]).await;
+        if !has_commits {
+            repository.git(&["switch", "--quiet", "--orphan", "empty"]).await;
+        }
+        repository.ignore("feature.txt");
+        repository.write("feature.txt", "mine\n");
+        let before = state(&repository).await;
+        for action in [
+            checkout("feature"),
+            json!({ "kind": "checkout-commit", "commitId": feature }),
+            json!({
+                "kind": "create-branch",
+                "name": "topic",
+                "startPoint": { "kind": "reference", "fullName": "refs/heads/feature" },
+                "checkout": true,
+                "tracking": "auto",
+            }),
+        ] {
+            let result = apply(&repository, action).await;
+            let (message, _) = assert_blocked(&result, Reason::LocalChanges, false);
+            assert_eq!(
+                message,
+                "Git ignores 'feature.txt' here, and the checkout would overwrite it, so it was not started. Move or \
+                 rename it first, then try again."
+            );
+            assert_eq!(state(&repository).await, before);
+            assert_eq!(repository.read("feature.txt"), "mine\n");
+        }
     }
 }
 

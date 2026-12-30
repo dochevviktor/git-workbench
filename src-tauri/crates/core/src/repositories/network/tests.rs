@@ -805,6 +805,203 @@ async fn fast_forwards_a_pull_and_refuses_one_that_would_need_a_merge() {
     assert_eq!(context.local.git(&["log", "-1", "--format=%s"]).await, "local commit");
 }
 
+/// The three ways to pull, without and with the source named.
+fn every_pull() -> Vec<NetworkPullRequest> {
+    let mut requests = Vec::new();
+    for named in [None, Some("origin")] {
+        for rebase in [None, Some(false), Some(true)] {
+            requests.push(NetworkPullRequest {
+                remote: named.map(str::to_owned),
+                branch: named.map(|_| "main".to_owned()),
+                rebase,
+                ..NetworkPullRequest::default()
+            });
+        }
+    }
+    requests
+}
+
+/// A repository on `main` without commits, whose upstream has `remote.txt` and `built`.
+async fn unborn() -> Fixture {
+    let context = Fixture::published().await;
+    let peer = context.peer("peer").await;
+    context.peer_commit(&peer, "built", "remote\n", "built").await;
+    context.local.git(&["update-ref", "-d", "HEAD"]).await;
+    context.local.git(&["rm", "--quiet", "--cached", "-r", "."]).await;
+    for entry in std::fs::read_dir(&context.local.path).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != ".git" {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    context
+}
+
+#[tokio::test]
+async fn a_branch_without_commits_takes_over_the_ones_of_its_upstream() {
+    for request in every_pull() {
+        let context = unborn().await;
+        let tip = context.remote_git(&["rev-parse", "main"]).await;
+        let pulled = run_pull_in(&context.local, context.cwd(), plan(&pull(request.clone()))).await;
+        assert_eq!(pulled.status, OperationStatus::Succeeded, "{request:?}: {pulled:?}");
+        assert_eq!(context.local.head().await, tip);
+        assert_eq!(context.local.git(&["symbolic-ref", "HEAD"]).await, "refs/heads/main");
+        assert_eq!(context.local.read("built"), "remote\n");
+        assert_eq!(context.local.git(&["status", "--porcelain"]).await, "");
+    }
+}
+
+/// Git refuses to replace an untracked file there, but not an ignored one.
+#[tokio::test]
+async fn a_branch_without_commits_keeps_the_files_in_the_way_of_a_pull() {
+    for request in every_pull() {
+        for ignored in [true, false] {
+            let context = unborn().await;
+            if ignored {
+                context.local.ignore("built");
+            }
+            context.local.write("built", "mine\n");
+            let refused = run_pull_in(&context.local, context.cwd(), plan(&pull(request.clone()))).await;
+            assert_eq!(refused.status, OperationStatus::Failed, "{request:?}: {refused:?}");
+            assert_eq!(refused.failure_reason, Some(FailureReason::LocalChanges));
+            assert_eq!(
+                refused.message,
+                if ignored {
+                    "Git ignores 'built' here, and the pull would overwrite it, so it was not started. Move or \
+                     rename it first, then try again."
+                } else {
+                    "Local changes would be overwritten. Commit or stash them first."
+                }
+            );
+            assert_eq!(context.local.read("built"), "mine\n");
+            assert_eq!(context.local.git(&["for-each-ref", "refs/heads"]).await, "");
+        }
+    }
+}
+
+/// `git pull --ff` and `--ff-only` go before the setting `merge.ff`, and so do the steps.
+#[tokio::test]
+async fn a_pull_goes_before_the_setting_that_a_merge_reads() {
+    for setting in ["false", "only"] {
+        for request in every_pull() {
+            let context = Fixture::published().await;
+            context.local.git(&["config", "merge.ff", setting]).await;
+            let peer = context.peer("peer").await;
+            context.peer_commit(&peer, "one.txt", "one\n", "one").await;
+            let tip = context.remote_git(&["rev-parse", "main"]).await;
+            let pulled = run_pull_in(&context.local, context.cwd(), plan(&pull(request.clone()))).await;
+            assert_eq!(pulled.status, OperationStatus::Succeeded, "{setting}: {pulled:?}");
+            assert_eq!(context.local.head().await, tip, "{setting}: {request:?}");
+        }
+        let context = Fixture::published().await;
+        context.local.git(&["config", "merge.ff", setting]).await;
+        let peer = context.peer("peer").await;
+        context.peer_commit(&peer, "one.txt", "one\n", "one").await;
+        context.local.commit_file("local.txt", "local\n", "local").await;
+        let request = NetworkPullRequest {
+            rebase: Some(false),
+            ..NetworkPullRequest::default()
+        };
+        let merged = run_pull_in(&context.local, context.cwd(), plan(&pull(request))).await;
+        assert_eq!(merged.status, OperationStatus::Succeeded, "{setting}: {merged:?}");
+        let parents = context.local.git(&["show", "-s", "--format=%P", "HEAD"]).await;
+        assert_eq!(parents.split(' ').count(), 2);
+    }
+}
+
+/// `git pull` merges all of them at once, and refuses the other two ways.
+#[tokio::test]
+async fn a_pull_of_two_upstream_branches_merges_both() {
+    let context = Fixture::published().await;
+    let peer = context.peer("peer").await;
+    for branch in ["one", "two"] {
+        context
+            .local
+            .git_in(&peer, &["checkout", "--quiet", "-b", branch, "origin/main"])
+            .await;
+        context.peer_commit(&peer, branch, "remote\n", branch).await;
+    }
+    let merges = "branch.main.merge";
+    context.local.git(&["config", merges, "refs/heads/one"]).await;
+    context.local.git(&["config", "--add", merges, "refs/heads/two"]).await;
+    let before = context.local.head().await;
+    for (rebase, message) in [
+        (None, UPSTREAM_DIVERGED),
+        (
+            Some(true),
+            "This branch has several upstream branches, so it cannot be rebased. Choose a remote and a branch to pull.",
+        ),
+    ] {
+        let request = NetworkPullRequest {
+            rebase,
+            ..NetworkPullRequest::default()
+        };
+        let refused = run_pull_in(&context.local, context.cwd(), plan(&pull(request))).await;
+        assert_eq!(refused.message, message, "{refused:?}");
+        assert_eq!(context.local.head().await, before);
+    }
+    let request = NetworkPullRequest {
+        rebase: Some(false),
+        ..NetworkPullRequest::default()
+    };
+    let merged = run_pull_in(&context.local, context.cwd(), plan(&pull(request.clone()))).await;
+    assert_eq!(merged.status, OperationStatus::Succeeded, "{merged:?}");
+    let parents = context.local.git(&["show", "-s", "--format=%P", "HEAD"]).await;
+    assert_eq!(
+        parents,
+        context
+            .local
+            .git(&["rev-parse", "origin/one", "origin/two"])
+            .await
+            .replace('\n', " ")
+    );
+
+    // Neither Git nor this can tell which of them a branch without commits starts from.
+    context.local.git(&["switch", "--quiet", "--orphan", "empty"]).await;
+    let merges = "branch.empty.merge";
+    context.local.git(&["config", "branch.empty.remote", "origin"]).await;
+    context.local.git(&["config", merges, "refs/heads/one"]).await;
+    context.local.git(&["config", "--add", merges, "refs/heads/two"]).await;
+    let refused = run_pull_in(&context.local, context.cwd(), plan(&pull(request))).await;
+    assert_eq!(
+        refused.message,
+        "This branch has several upstream branches and no commits yet, so they cannot be merged. Choose a remote and \
+         a branch to pull."
+    );
+}
+
+/// Every worktree has a record of its own of what was fetched for it.
+#[tokio::test]
+async fn a_pull_in_a_linked_worktree_merges_what_was_fetched_there() {
+    let context = Fixture::published().await;
+    let peer = context.peer("peer").await;
+    context
+        .local
+        .git_in(&peer, &["checkout", "--quiet", "-b", "topic"])
+        .await;
+    context.peer_commit(&peer, "topic.txt", "remote\n", "topic").await;
+    let linked = context.local.sibling("linked");
+    context.local.git(&["fetch", "--quiet", "origin", "topic"]).await;
+    context
+        .local
+        .git(&["worktree", "add", "--quiet", "-b", "topic", text(&linked), "main"])
+        .await;
+    context
+        .local
+        .git(&["branch", "--quiet", "--set-upstream-to=origin/topic", "topic"])
+        .await;
+    // The main worktree fetched something else last.
+    context.local.git(&["fetch", "--quiet", "origin", "main"]).await;
+    let main = context.local.head().await;
+    let pulled = run_pull_in(&context.local, &linked, plan(&pull(NetworkPullRequest::default()))).await;
+    assert_eq!(pulled.status, OperationStatus::Succeeded, "{pulled:?}");
+    assert_eq!(
+        context.local.git_in(&linked, &["rev-parse", "HEAD"]).await,
+        context.remote_git(&["rev-parse", "topic"]).await
+    );
+    assert_eq!(context.local.head().await, main);
+}
+
 #[tokio::test]
 async fn rejects_a_diverged_push_without_overwriting_the_remote() {
     let context = Fixture::new().await;

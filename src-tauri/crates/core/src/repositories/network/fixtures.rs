@@ -8,8 +8,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use super::{
-    plan_network_operation, run_network_operation, NetworkDeleteRemoteBranchRequest, NetworkFetchRequest, NetworkPlan,
-    NetworkPushRequest, PushForce, RepositoryNetworkRequest, RepositoryPushTarget,
+    plan_network_operation, run_network_operation, run_pull, NetworkDeleteRemoteBranchRequest, NetworkFetchRequest,
+    NetworkPlan, NetworkPushRequest, PushForce, RepositoryNetworkRequest, RepositoryPushTarget,
 };
 use crate::dto::{HeadState, OperationSource, OperationStatus, RepositoryHead, RepositoryOperation};
 use crate::git::{AuthPolicy, CommandResult, GitRun, GitVersion, RunOptions};
@@ -126,6 +126,20 @@ pub async fn run_operation(
     assert_ne!(finished.status, OperationStatus::Running);
     crate::testing::contract::sample("repositoryOperationSchema", &finished);
     finished
+}
+
+/// Runs a planned pull in the worktree `cwd` in the steps the repository service takes.
+pub async fn run_pull_in(local: &TempRepo, cwd: &Path, plan: NetworkPlan) -> RepositoryOperation {
+    let git_dir = PathBuf::from(local.git_in(cwd, &["rev-parse", "--absolute-git-dir"]).await);
+    let registry = OperationRegistry::default();
+    let (runner, cwd) = (local.runner.clone(), cwd.to_owned());
+    let accepted = registry
+        .start(descriptor(&plan), move |handle| async move {
+            run_pull(&*runner, &plan, &cwd, &git_dir, &handle, AuthPolicy::Prompt).await
+        })
+        .expect("the operation is accepted");
+    registry.settled().await;
+    registry.get(&accepted.id).expect("a finished operation is kept")
 }
 
 /// A working repository with one commit on `main` and an empty bare remote `origin` beside it.

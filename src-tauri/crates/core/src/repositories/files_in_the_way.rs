@@ -13,6 +13,7 @@ use std::path::Path;
 
 use super::history_operation::native;
 use super::is_missing;
+use super::raw_changes::{empty_tree, optional_revision};
 use super::staging::shown_paths;
 use super::submodule::{has_entries, read_child_head};
 use crate::error::{Error, Result};
@@ -81,23 +82,23 @@ pub(crate) async fn refuse_overwriting_ignored(
 /// The ignored files that `incoming` replaces or deletes.
 async fn ignored_in_the_way(runner: &dyn GitRun, cwd: &Path, incoming: Incoming<'_>) -> Result<Vec<String>> {
     match incoming {
-        Incoming::Files(commit) => overwritten_files(runner, cwd, "HEAD", commit, Unlisted::Ignored).await,
+        Incoming::Files(commit) => replaced_by(runner, cwd, commit).await,
         Incoming::Merge(commit) => {
             let tree = merged_tree(runner, cwd, commit, None).await?;
-            overwritten_files(runner, cwd, "HEAD", &tree, Unlisted::Ignored).await
+            replaced_by(runner, cwd, &tree).await
         }
         // Taking a first commit back only deletes files.
         Incoming::Change { to: None, .. } => Ok(Vec::new()),
         Incoming::Change {
             from: None,
             to: Some(to),
-        } => overwritten_files(runner, cwd, "HEAD", to, Unlisted::Ignored).await,
+        } => replaced_by(runner, cwd, to).await,
         Incoming::Change {
             from: Some(from),
             to: Some(to),
         } => {
             let tree = merged_tree(runner, cwd, to, Some(from)).await?;
-            overwritten_files(runner, cwd, "HEAD", &tree, Unlisted::Ignored).await
+            replaced_by(runner, cwd, &tree).await
         }
         Incoming::Rebase(onto) if stands_on(runner, cwd, onto).await? => Ok(Vec::new()),
         Incoming::Rebase(onto) => replayed_files(runner, cwd, Some(onto)).await,
@@ -112,6 +113,18 @@ async fn ignored_in_the_way(runner: &dyn GitRun, cwd: &Path, incoming: Incoming<
             unlisted_among(runner, cwd, changes, HashSet::new()).await
         }
     }
+}
+
+/// The ignored files that putting `target` in the place of `HEAD` replaces or deletes. A branch
+/// without commits has no file yet.
+async fn replaced_by(runner: &dyn GitRun, cwd: &Path, target: &str) -> Result<Vec<String>> {
+    let found = overwritten_files(runner, cwd, "HEAD", target, Unlisted::Ignored).await;
+    let failed = found.as_ref().is_err_and(Error::is_git_command);
+    if failed && optional_revision(runner, cwd, "HEAD").await?.is_none() {
+        let nothing = empty_tree(runner, cwd).await?;
+        return overwritten_files(runner, cwd, &nothing, target, Unlisted::Ignored).await;
+    }
+    found
 }
 
 /// Whether every commit that `incoming` names is in the repository.
@@ -151,7 +164,7 @@ async fn stands_on(runner: &dyn GitRun, cwd: &Path, onto: &str) -> Result<bool> 
 /// later commit may have deleted such a file again, so `HEAD` does not show it.
 async fn replayed_files(runner: &dyn GitRun, cwd: &Path, onto: Option<&str>) -> Result<Vec<String>> {
     if let Some(onto) = onto {
-        let files = overwritten_files(runner, cwd, "HEAD", onto, Unlisted::Ignored).await?;
+        let files = replaced_by(runner, cwd, onto).await?;
         if !files.is_empty() {
             return Ok(files);
         }

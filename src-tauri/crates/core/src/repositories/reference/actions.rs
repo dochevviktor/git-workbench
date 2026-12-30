@@ -173,7 +173,7 @@ pub async fn apply_reference_action(
         }
     }
 
-    if let Some(target) = checkout_target(&context, action).filter(|_| input.context.head.commit.is_some()) {
+    if let Some(target) = checkout_target(&context, action) {
         let incoming = Incoming::Files(target);
         if let Some(refusal) = refuse_overwriting_ignored(runner, cwd, incoming, "the checkout").await? {
             return blocked(input, ActionRefusal::new(Reason::LocalChanges, refusal));

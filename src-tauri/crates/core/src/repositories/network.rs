@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::files_in_the_way::{refuse_overwriting_ignored, Incoming, KEEP_IGNORED};
 use super::history_operation::{keep_hidden_edits, KeptEdits, Threat};
+use super::raw_changes::optional_revision;
 use crate::dto::{FailureReason, HeadState, OperationKind, OperationProgress, RepositoryHead};
 use crate::error::{ErrorCode, GitCommandError};
 use crate::git::{redact_url_credentials, AuthPolicy, CommandResult, GitRun, RunOptions};
@@ -636,13 +637,21 @@ pub async fn run_pull(
             failed(MISSING_ON_REMOTE, FailureReason::NotFound)
         };
     };
-    if rebases && heads.len() > 1 {
+    let unborn = optional_revision(runner, cwd, "HEAD").await?.is_none();
+    if heads.len() > 1 && (rebases || unborn) {
         return failed(
-            "This branch has several upstream branches, so it cannot be rebased. Choose a remote and a branch to pull.",
+            if unborn {
+                "This branch has several upstream branches and no commits yet, so they cannot be merged. Choose a \
+                 remote and a branch to pull."
+            } else {
+                "This branch has several upstream branches, so it cannot be rebased. Choose a remote and a branch to \
+                 pull."
+            },
             FailureReason::Other,
         );
     }
-    let fast_forwards = heads.len() == 1 && is_ancestor(runner, cwd, "HEAD", head).await?;
+    // A branch without commits takes over those of its upstream.
+    let fast_forwards = heads.len() == 1 && (unborn || is_ancestor(runner, cwd, "HEAD", head).await?);
     for head in &heads {
         let incoming = match () {
             () if fast_forwards => Incoming::Files(head),
@@ -860,7 +869,8 @@ const UPSTREAM_DIVERGED: &str =
 const INCOMPLETE: &str = "Git could not complete the operation. Its output is shown below.";
 static LOCAL_CHANGES: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?i)local changes to the following files would be overwritten|untracked working tree files would be (?:overwritten|removed)|please commit your changes|cannot rebase|unmerged files",
+        // The files that a branch without commits takes over are refused one by one.
+        r"(?im)local changes to the following files would be overwritten|untracked working tree files would be (?:overwritten|removed)|^error: (?:untracked working tree file|entry) '|please commit your changes|cannot rebase|unmerged files",
     )
 });
 const LOCAL_CHANGES_IN_THE_WAY: &str = "Local changes would be overwritten. Commit or stash them first.";
