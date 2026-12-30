@@ -189,12 +189,13 @@ async fn reports_quarantined_settings_with_recoverable_originals() {
         "recent-repositories.json",
         "repository-manager.json",
         "repository-workspace.json",
+        "recent-repositories.json.background-fetch",
     ] {
         std::fs::write(profile.join(name), "{broken").unwrap();
     }
     let app = TestBackend::builder().profile(&profile).build();
     let recovery = app.backend.workspace_recovery(1).await.unwrap();
-    assert_eq!(recovery.settings.len(), 3, "{:?}", recovery.settings);
+    assert_eq!(recovery.settings.len(), 4, "{:?}", recovery.settings);
     for entry in &recovery.settings {
         assert_eq!(std::fs::read_to_string(&entry.path).unwrap(), "{broken");
     }
@@ -204,6 +205,7 @@ async fn reports_quarantined_settings_with_recoverable_originals() {
         named,
         [
             "recent-repositories.json",
+            "recent-repositories.json.background-fetch",
             "repository-manager.json",
             "repository-workspace.json"
         ]
@@ -213,7 +215,7 @@ async fn reports_quarantined_settings_with_recoverable_originals() {
         .call(1, crate::ipc::channels::REPOSITORY_GET_WORKSPACE_RECOVERY, Value::Null)
         .await
         .unwrap();
-    assert_eq!(routed["settings"].as_array().unwrap().len(), 3);
+    assert_eq!(routed["settings"].as_array().unwrap().len(), 4);
 }
 
 #[tokio::test]

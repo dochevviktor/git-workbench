@@ -907,6 +907,7 @@ impl Backend {
         // Loading a document is what sets an unreadable one aside, so it is listed below.
         tokio::try_join!(self.recent_store.list(), self.manager_store.configuration())?;
         let _ = self.git_instances.read().await;
+        let _ = self.fetch_preferences.is_globally_enabled().await;
         let mut tabs = Vec::new();
         for tab in self.tab_store_for(owner_id)?.list_tabs().await? {
             let open = self.state().session(owner_id, &tab.id).is_some();
