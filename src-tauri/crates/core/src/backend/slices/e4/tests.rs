@@ -397,6 +397,69 @@ async fn tests_a_local_remote_and_clones_into_a_new_tab_without_changing_source_
     assert!(!root.parent().unwrap().join("escape").exists());
 }
 
+/// Why a clone can be trusted at once: nothing that runs a program comes with it.
+#[tokio::test]
+async fn a_clone_takes_over_no_configuration_hook_or_submodule_of_its_source() {
+    let source = TempRepo::with_commit().await;
+    let root = source.root.path().to_path_buf();
+    let ran = root.join("ran");
+    let run = format!("touch {}", text(&ran));
+    source.write(".gitattributes", "*.txt filter=danger\n");
+    source.write(
+        ".gitmodules",
+        format!(
+            "[submodule \"child\"]\n\tpath = child\n\turl = {}\n",
+            text(&source.path)
+        ),
+    );
+    source.git(&["add", "--all"]).await;
+    let head = source.head().await;
+    source
+        .git(&["update-index", "--add", "--cacheinfo", &format!("160000,{head},child")])
+        .await;
+    source.git(&["commit", "--quiet", "-m", "hostile"]).await;
+    for key in ["filter.danger.smudge", "core.fsmonitor", "core.sshCommand", "alias.st"] {
+        source.git(&["config", key, &run]).await;
+    }
+    source.git(&["config", "core.hooksPath", "hooks"]).await;
+    for folder in ["hooks", ".git/hooks"] {
+        let hook = source.write(&format!("{folder}/post-checkout"), format!("#!/bin/sh\n{run}\n"));
+        #[cfg(unix)]
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        #[cfg(not(unix))]
+        let _ = hook;
+    }
+    // The commands that prepare the source run its programs; what counts is the clone.
+    let _ = std::fs::remove_file(&ran);
+
+    let app = TestBackend::new();
+    let accepted: RepositoryOperation = app
+        .call(
+            1,
+            channels::REPOSITORY_CLONE,
+            json!({ "url": text(&source.path), "parentPath": text(&root), "name": "copy" }),
+        )
+        .await
+        .unwrap();
+    let cloned = app.finished(1, &accepted.id).await;
+    assert_eq!(cloned.status, OperationStatus::Succeeded, "{cloned:?}");
+    let copy = root.join("copy");
+    let configured = std::fs::read_to_string(copy.join(".git/config")).unwrap();
+    let sections: Vec<&str> = configured.lines().filter(|line| line.starts_with('[')).collect();
+    assert_eq!(
+        sections,
+        ["[core]", "[remote \"origin\"]", "[branch \"main\"]"],
+        "{configured}"
+    );
+    assert!(
+        !configured.contains("touch") && !configured.contains("hooksPath"),
+        "{configured}"
+    );
+    assert!(!copy.join(".git/hooks/post-checkout").exists());
+    assert!(!copy.join("child/.git").exists());
+    assert!(!ran.exists());
+}
+
 /// Clones and then fails, as Git does when only the checkout went wrong. Git keeps the clone then.
 struct FailedCheckout {
     inner: Arc<dyn GitRun>,

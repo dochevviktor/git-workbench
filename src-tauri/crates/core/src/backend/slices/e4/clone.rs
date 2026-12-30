@@ -214,6 +214,12 @@ pub(super) async fn clone_repository(
                 outcome.output,
             ));
         }
+        // The new repository is trusted without a question. Trust is about configuration and hooks
+        // that run programs, and none of them came from the remote: a clone receives objects and
+        // references. Its configuration was written by Git from the arguments above, and its hooks
+        // are those of the user's own template. The commit that was checked out can name filters
+        // and submodules, but only the user's configuration says what a filter runs, and submodules
+        // are not cloned with it.
         let opened = async {
             let mut summary = backend.open(owner_id, &shown, None).await?;
             backend.set_trust(owner_id, &summary.id, true).await?;
