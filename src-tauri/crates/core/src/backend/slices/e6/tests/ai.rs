@@ -73,6 +73,43 @@ async fn a_preview_can_be_the_first_request_of_a_window() {
     refused(f.send(&preview).await, ErrorCode::StaleSnapshot, EXPIRED);
 }
 
+/// A preview reads and a transmission does not even do that, so neither waits for an operation.
+#[tokio::test]
+async fn previews_and_sends_while_an_operation_runs_in_the_repository() {
+    use crate::dto::{OperationKind, OperationSource};
+    use crate::operations::{OperationDescriptor, OperationOutcome};
+    let f = Fixture::with_ai().await;
+    let running = f
+        .app
+        .backend
+        .start_operation(
+            OperationDescriptor {
+                owner_id: 1,
+                repository_id: f.id.clone(),
+                kind: OperationKind::Fetch,
+                source: OperationSource::User,
+                title: "Fetch".to_owned(),
+                command: String::new(),
+            },
+            |handle| async move {
+                handle.cancel.cancelled().await;
+                Ok(OperationOutcome::failed("Stopped.", ""))
+            },
+        )
+        .unwrap();
+    let preview = f.ask(AI_PREVIEW, f.staged()).await;
+    let content = json!([{ "type": "output_text", "text": "Add a file" }]);
+    f.app.http.reply_json(
+        200,
+        json!({
+            "status": "completed",
+            "output": [{ "type": "message", "role": "assistant", "content": content }],
+        }),
+    );
+    assert_eq!(f.send(&preview).await.unwrap()["text"], "Add a file");
+    assert_eq!(f.find(1, &running).unwrap().status, OperationStatus::Running);
+}
+
 /// The configuration is the application's, so every window has to hear of a change.
 #[tokio::test]
 async fn tells_every_window_when_ai_is_configured_or_disabled() {
