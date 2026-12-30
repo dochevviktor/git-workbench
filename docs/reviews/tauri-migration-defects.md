@@ -13,6 +13,10 @@ here on is added below this line.
 
 Defects taken over from the original and corrected since, with the commit that explains each.
 
+### macOS, found by the second run of the tests there (2026-12-30)
+
+- A change is no longer missed because a folder was added or another repository opened at the same moment (4f777aa).
+
 ### Windows, found by the first run of the tests there (2026-12-30)
 
 - A watched repository no longer has every folder open, which kept its folders from being renamed or removed, and reading it no longer causes a refresh (4f94b9f).
