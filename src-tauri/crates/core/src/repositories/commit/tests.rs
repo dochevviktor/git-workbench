@@ -921,6 +921,45 @@ async fn keeps_a_message_a_commit_msg_hook_rewrote() {
     );
 }
 
+/// Skipping the hooks would not help here.
+#[tokio::test]
+async fn a_failure_of_git_itself_is_not_blamed_on_a_hook() {
+    let repository = repository().await;
+    write_hook(&repository, "pre-commit", "#!/bin/sh\nexit 0\n");
+    stage(&repository, "file.txt", "one\n").await;
+    // Another Git takes the lock after the commit was prepared.
+    let lock = git_file(&repository, "index.lock");
+    let taken = lock.clone();
+    let runner = InterferingRunner::transforming(repository.runner.clone(), move |args, result| {
+        if args[0] == "rev-parse" && args.contains(&"hooks".to_owned()) {
+            std::fs::write(&taken, "").unwrap();
+        }
+        result
+    });
+    let result = commit_through(&runner, &repository, "Locked", |_| {}).await.unwrap();
+    let (reason, message, output, can_skip_hooks) = failure(result);
+    assert_eq!((reason, can_skip_hooks), (Reason::Other, false));
+    assert_eq!(
+        message,
+        "Git could not complete the commit. Another Git process is using this repository, or one that stopped left a \
+         lock file behind. Try again in a moment."
+    );
+    assert!(output.contains("index.lock"), "{output}");
+    std::fs::remove_file(lock).unwrap();
+
+    // The one failure of its own that Git ends like a hook.
+    let full = "error: unable to write file: No space left on device\nerror: Error building trees";
+    let result = failing_commit(&repository, |_| {}, move || command_failure("", full))
+        .await
+        .unwrap();
+    let (reason, message, _, can_skip_hooks) = failure(result);
+    assert_eq!((reason, can_skip_hooks), (Reason::Other, false));
+    assert_eq!(
+        message,
+        "Git could not complete the commit. The disk is full. Free some space and try again."
+    );
+}
+
 /// `--no-verify` skips the two hooks that can refuse a commit, exactly as it does in Git.
 #[tokio::test]
 async fn skipping_hooks_skips_only_the_verifying_ones() {

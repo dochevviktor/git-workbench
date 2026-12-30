@@ -529,11 +529,15 @@ pub async fn commit_changes(
                     let reason = if SIGNING_FAILURE.is_match(&output) {
                         RepositoryCommitFailureReason::Signing
                     } else {
-                        classify_failure(&output, &context, request.skip_hooks)
+                        classify_failure(&output, command.exit_code, &context, request.skip_hooks)
                     };
+                    let mut message = failure_message(reason, &context).to_owned();
+                    if let (RepositoryCommitFailureReason::Other, Some(cause)) = (reason, error.cause()) {
+                        message = format!("Git could not complete the commit. {cause}");
+                    }
                     return Ok(failed(
                         reason,
-                        failure_message(reason, &context).to_owned(),
+                        message,
                         if signing { String::new() } else { output },
                         reason == RepositoryCommitFailureReason::Hook && !request.skip_hooks,
                     )
@@ -749,6 +753,7 @@ static SIGNING_FAILURE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)gpg fai
 
 fn classify_failure(
     output: &str,
+    exit_code: Option<i32>,
     context: &RepositoryCommitContext,
     skip_hooks: bool,
 ) -> RepositoryCommitFailureReason {
@@ -761,6 +766,9 @@ fn classify_failure(
     static NOTHING_STAGED: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"(?i)nothing to commit|no changes added to commit|nothing added to commit"));
     static HOOK: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)(?-u:\b)hook(?-u:\b)"));
+    // A hook that refuses, cannot be run or is killed ends `git commit` with status 1, whatever its
+    // own status is. Git's own failures have another one, but for a tree that cannot be written.
+    let may_be_hook = !skip_hooks && exit_code == Some(1) && !output.contains("Error building trees");
 
     if IDENTITY.is_match(output) {
         RepositoryCommitFailureReason::Identity
@@ -770,7 +778,7 @@ fn classify_failure(
         RepositoryCommitFailureReason::Conflicts
     } else if NOTHING_STAGED.is_match(output) {
         RepositoryCommitFailureReason::NothingStaged
-    } else if !skip_hooks && (!context.hooks.is_empty() || HOOK.is_match(output)) {
+    } else if may_be_hook && (!context.hooks.is_empty() || HOOK.is_match(output)) {
         RepositoryCommitFailureReason::Hook
     } else {
         RepositoryCommitFailureReason::Other
