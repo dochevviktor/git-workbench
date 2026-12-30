@@ -52,44 +52,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - Two stash entries with the same commit cannot be told apart (found with the data-loss fixes).
 - In a repository whose list of tracked files exceeds 4 MiB, applying a stash may be refused (found with the data-loss fixes, by reading).
 
-### Branches, tags, worktrees and submodules
-
-- When several branches are deleted and Git refuses one, the result is "blocked" for all although the others are gone (e3, by reading).
-- A Git failure while comparing a submodule shows as an internal error (e3, by reading).
-- Tabs of a removed worktree close only after Git removed the folder; a read running there meanwhile fails with Git's error (e3, by reading).
-- The operation title quotes the old or remote name for a rename and a remote checkout, and quotes "3 selected" like a name (e3, by reading).
-- Opening or comparing a submodule refreshes the session twice, and removing one reads the whole submodule list twice (e3, by reading).
-- A later edit to a file whose name is not UTF-8 does not make the review before a removal expire (a3 and b5, by reading).
-- Adding a submodule that fails after cloning leaves the clone in place; the port says so (b4).
-- A failed update of a submodule with an `ext::` URL leaves that URL in `.git/config` (b4).
-- A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes).
-
-### Fetch, pull, push and clone
-
-- A clone is trusted without asking the user (e4, by reading).
-- The clone command shown is not the one that runs (e4, by reading).
-- A failed or cancelled clone leaves its partly written folder, and a retry under the same name is refused as existing (e4, by reading).
-- "Test connection" of a configured remote does not check its URL against the transport rules; only `ext::` is switched off (e4, by reading).
-- A push review that ends after its tab was closed drops all reviews of that window and repository, also those of a reopened tab (e4, by reading).
-- A failure to read the current branch before a push is planned shows as an internal error (e4, by reading).
-- A branch beyond the first 10,000 cannot be pushed; it is refused as no longer existing (e4, by reading).
-- Every push from a bare repository fails with "This repository has no working tree." (e4, by reading).
-- An invalid branch name makes a network operation fail with "Git returned a non-zero exit status." and no explanation (e4, by reading).
-- A pull with saved changes that stops in conflicts is a plain failure instead of the conflict state (e4, by reading).
-- A push that completed is reported as failed when writing the upstream setting fails afterwards (e4, by reading).
-- The transport check reads only the fetch URL; a push or remote-branch deletion goes to the push URL unchecked (e4, by reading).
-- A configured URL with embedded credentials is refused with the "will not run the configured transport" message (e4, by reading).
-- Fast-forwarding the checked-out branch ignores the local-changes options; colliding changes fail it with only the exit-status message (e4, by reading).
-- A pull into a named branch while no branch is checked out is titled "Pull 'null'" (a4, by reading).
-- Pushing a local branch that does not exist says "The remote branch moved since it was last fetched…" (a4, by reading).
-- A remote address such as `example.test:team/repo.git` is refused, while the same address with `git@` is accepted (a4, by reading).
-- Any URL with a one-letter scheme, such as `x://y`, is accepted as a remote (a4, by reading).
-- Addresses that are not valid URLs, such as `https://exa mple.test/repo.git`, are accepted as remotes (a4, by reading).
-- An empty answer from Git in a push preview is shown as 0 replaced commits (a4, by reading).
-- A fetch setting for a 101st remote of a repository is dropped silently (a2, by reading).
-- A fetch setting for a 1,001st repository makes the settings file unreadable, and it is set aside at the next start (a2, by reading).
-- While an automatic fetch starts, another background operation of the same repository can be taken for it (a6, by reading).
-
 ### Merge, rebase, cherry-pick, recovery and patches
 
 - The patch save does not keep the destination out of the working tree or `.git` (e5, by reading).
@@ -296,6 +258,37 @@ Defects taken over from the original and corrected since, with the commit that e
 - A refresh no longer disables "Merge" in a conflict for a moment, nor undoes the choice of a side (ccfb057).
 - The history list no longer takes back a scroll made right after "Home", "End" or a search result (cae6831).
 - The preview of a merge, cherry-pick or rebase says "unknown" for a commit Git cannot find, not "will cause conflicts" (2983bf5).
+
+### Fetch, pull, push and clone
+
+- Activity shows the command that runs, for a clone and for the connection test (d6bfcea).
+- A clone that failed or was cancelled removes the folder it created, so the same name can be used again; a folder that holds any file not from the clone stays, and the message says so (dfb1939).
+- The connection test refuses the same addresses as fetch and push, before anything is contacted (3db3664).
+- Closing a tab drops only the push review of that tab; a reopened tab keeps its own (bba3eae).
+- The branch to push is looked up by its name, however many branches there are. Branches of a bare repository can be pushed (e63666c).
+- An invalid branch name is refused before Git runs, and the message says that the name is not one Git accepts (19999c5).
+- A pull that stops with conflicts says so, and that Recovery continues or aborts it (e840c36).
+- A push whose upstream could not be saved is reported as completed, with that note (5b5606a).
+- Push and remote deletion check the address the push goes to, including pushurl and pushInsteadOf (04ea82f).
+- A remote whose URL holds a password or token is refused with that reason and where credentials belong (2b4e910).
+- A fast-forward of the checked-out branch says when local changes stand in its way and what to do with them. It offers no choice for them, unlike Pull (3f16a49).
+- The title of a pull into a named branch names it, also while no branch is checked out (7ff1ba0).
+- Pushing a branch that was deleted meanwhile says so, instead of blaming the remote (2baa78b).
+- A remote address is read as Git reads it: `host:path` needs no user, only schemes the application talks to are accepted, and an address that is not one is refused with the right form (691d288).
+- A push review whose count of replaced commits is missing fails and says so, instead of showing 0 (bc1c1d0).
+- The automatic-fetch settings of up to 1,000 repositories with 1,000 remotes each are kept; beyond that the ones unused for longest are dropped, and a longer file is shortened instead of set aside (a5efe83).
+- Only the operation that was accepted for the automatic fetch counts as it, so turning a remote off stops its fetch and the schedule goes on (503701b).
+
+### Branches, tags, worktrees and submodules
+
+- When Git deletes only some of the selected branches or tags, the message says how many, which ones it kept and why (2868a27).
+- A failed comparison of a submodule says so, and why where that is known (85cbda1).
+- A tab whose folder was removed says that the folder does not exist any more, instead of "Git could not be started." (a20eb01).
+- Titles of operations name what they do: "rename branch 'old' to 'new'", "checkout remote branch 'origin/topic' as 'mine'" and "delete 3 branches" (53328db).
+- Comparing, opening and removing a submodule reads the repository once before it starts, not twice (5eb74e0).
+- An edit to a file whose name is not UTF-8, made after the review of a removal, asks for a new review (591da15).
+- When adding a submodule fails or is cancelled after cloning, the clone, its repository inside `.git` and the recorded URL are removed again; a folder with other files is kept (a48ca86).
+- Init, update and sync of a submodule whose URL would run a program are refused before Git starts, so the URL no longer reaches `.git/config` (68fe3cf).
 
 ## Defects of the original that the port no longer has
 
@@ -674,6 +667,13 @@ Requests of the work packages that were looked at and will not be done, with the
 - The response head of answers that are too large, and all values of a repeated header (a7). No provider needs either.
 - A way to cancel the lookup of LFS payloads (b1). It only reads, and ends by itself after at most 20 seconds.
 - One `for-each-ref` for the three listings of references (b3). Measured, it is slower: 130 ms instead of 83 ms with 5,000 loose references, 87 ms instead of 59 ms with packed ones. The three run side by side.
+
+## Known limits that stay
+
+Points of the original list that were examined and left as they are, with the reason.
+
+- A clone is trusted without asking the user. **Stays:** nothing a remote sends sets configuration or hooks; those of a fresh clone come from this application, Git and the user's own template (reason and test in b99457a).
+- A file written into a submodule between the check for ignored files and the checkout is not protected; nor is an edit saved while Git already deletes a worktree (found with the data-loss fixes). **Stays:** Both are inside one Git command: `submodule update` has no option to keep ignored files and `worktree remove` none to stop at a new edit; both scopes are examined again directly before the command, and the comment at refuse_overwriting says what remains.
 
 ## Packages
 
