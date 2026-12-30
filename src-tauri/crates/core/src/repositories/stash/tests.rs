@@ -577,6 +577,50 @@ async fn exports_the_index_before_the_first_commit() {
     assert!(contains(&bytes, "+first"));
 }
 
+/// More than one command line holds. The patch has every file once, and only those.
+#[tokio::test]
+async fn exports_more_files_than_fit_on_a_command_line() {
+    let repository = TempRepo::init().await;
+    let folder = "a folder with a long name/".repeat(4);
+    let names: Vec<String> = (0..1_200).map(|index| format!("{folder}file {index:04}")).collect();
+    for name in &names {
+        repository.write(name, "base\n");
+    }
+    // Git takes these characters for a pattern that also matches the first file.
+    repository.write("file[1]", "base\n");
+    repository.write("file1", "base\n");
+    repository.git(&["add", "--all"]).await;
+    repository.git(&["commit", "--quiet", "--message", "Base"]).await;
+    for name in &names {
+        repository.write(name, "changed\n");
+    }
+    repository.write("file[1]", "changed\n");
+    repository.write("file1", "changed\n");
+    let new: Vec<String> = (0..20).map(|index| format!("new {index:02}")).collect();
+    for name in &new {
+        repository.write(name, "new\n");
+    }
+
+    let mut selected: Vec<&str> = names.iter().chain(&new).map(String::as_str).collect();
+    selected.push("file[1]");
+    let exported = String::from_utf8(patch(&repository, working(&selected, true)).await.unwrap()).unwrap();
+    let headers = |text: &str| text.lines().filter(|line| line.starts_with("diff --git ")).count();
+    assert_eq!(headers(&exported), 1_221);
+    assert!(exported.contains("b/file[1]\n") && !exported.contains("b/file1\n"));
+    // New files in the order they were asked for.
+    let position = |name: &str| exported.find(&format!("+++ b/{name}")).unwrap();
+    assert!(new.windows(2).all(|pair| position(&pair[0]) < position(&pair[1])));
+
+    // It is whole: it takes a clean copy to the same state.
+    let changed = repository.git(&["status", "--porcelain"]).await;
+    repository.git(&["stash", "--quiet", "--include-untracked"]).await;
+    let file = repository.sibling("exported.patch");
+    std::fs::write(&file, exported).unwrap();
+    repository.git(&["apply", file.to_str().unwrap()]).await;
+    repository.write("file1", "changed\n");
+    assert_eq!(repository.git(&["status", "--porcelain"]).await, changed);
+}
+
 #[tokio::test]
 async fn refuses_patches_over_the_export_limit() {
     let limit = Scripted::new(|args: &[String]| match args[0].as_str() {

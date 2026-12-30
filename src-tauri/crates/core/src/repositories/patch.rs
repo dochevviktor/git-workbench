@@ -40,7 +40,9 @@ const MAXIMUM_PREVIEWS: usize = 16;
 /// Mailbox parts that one import may contain.
 const MAXIMUM_MAILBOX_PATCHES: usize = 100;
 /// File changes one patch may contain.
-const MAXIMUM_PATCH_FILES: usize = 1_000;
+const MAXIMUM_PATCH_FILES: usize = 10_000;
+/// The most files one export names, as many as the list of changes shows.
+const PATCH_PATH_LIMIT: usize = 10_000;
 /// How long the preflight of one patch may take before its Git commands are cancelled.
 const PREFLIGHT_DEADLINE: Duration = Duration::from_secs(20);
 /// How long a preview waits for the user's decision.
@@ -101,7 +103,7 @@ impl Validate for RepositoryPatchTarget {
                 include_untracked: _,
                 changes_snapshot,
             } => {
-                items_between(paths, 1, 1_000, "patch paths")?;
+                items_between(paths, 1, PATCH_PATH_LIMIT, "patch paths")?;
                 check(
                     paths.iter().all(|path| !path.is_empty() && is_revision_path(path)),
                     "patch path",
@@ -437,7 +439,7 @@ pub async fn validate_patch(runner: &dyn GitRun, cwd: &Path, bytes: &[u8]) -> Re
             &git_args!["apply", "--numstat", "-z", "-"],
             RunOptions::new(cwd)
                 .stdin(bytes)
-                .max_output_bytes(1024 * 1024)
+                .max_output_bytes(MAXIMUM_PATCH_BYTES)
                 .timeout_ms(10_000),
         )
         .await?;
@@ -449,7 +451,7 @@ pub async fn validate_patch(runner: &dyn GitRun, cwd: &Path, bytes: &[u8]) -> Re
         .collect();
     if paths.is_empty() || paths.len() > MAXIMUM_PATCH_FILES {
         return Err(Error::invalid_request(
-            "The patch must contain between 1 and 1,000 file changes.",
+            "The patch must contain between 1 and 10,000 file changes.",
         ));
     }
     let mut seen: HashSet<&str> = HashSet::new();

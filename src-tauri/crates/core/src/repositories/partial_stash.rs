@@ -42,7 +42,8 @@ const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 /// The longest message the contract accepts for a stash. A default message is cut to as many UTF-16
 /// code units, which is never more characters than that.
 const STASH_MESSAGE_LIMIT: usize = 512;
-const STASH_PATH_LIMIT: usize = 1_000;
+/// The most files one request names, as many as the list of changes shows.
+const STASH_PATH_LIMIT: usize = 10_000;
 
 /// `repositoryStashActionSchema`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,10 +378,11 @@ pub async fn save_selected_file_stash(runner: &dyn GitRun, input: SelectedFileSt
     runner.run(&git_args!["read-tree", head.as_str()], scoped()).await?;
     let records = index_records(runner, &options, &paths).await?;
     let present: HashSet<&[u8]> = records.iter().map(|record| record_path(record)).collect();
+    let new_paths: HashSet<&str> = input.new_paths.iter().map(String::as_str).collect();
     let absent: Vec<&str> = paths
         .iter()
         .copied()
-        .filter(|path| !present.contains(path.as_bytes()) && !input.new_paths.iter().any(|new| new == path))
+        .filter(|path| !present.contains(path.as_bytes()) && !new_paths.contains(path))
         .collect();
     let deleted = index_records(runner, &scoped(), &absent).await?;
     let deleted: HashSet<&[u8]> = deleted.iter().map(|record| record_path(record)).collect();

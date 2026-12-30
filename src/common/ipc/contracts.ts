@@ -2431,7 +2431,7 @@ export const repositoryStashActionSchema = z.discriminatedUnion('kind', [
     /** Stage previously untracked paths before saving a two-parent stash. */
     stageNewFiles: z.boolean().optional(),
     /** Empty means all supported local changes; otherwise these are validated changed paths. */
-    paths: z.array(repositoryStashPathSchema).max(1_000),
+    paths: z.array(repositoryStashPathSchema).max(10_000),
     changesSnapshot: repositoryDiffSnapshotSchema.optional(),
   }),
   z.strictObject({
@@ -2468,7 +2468,7 @@ export const repositoryPatchTargetSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('stash'), stashId: gitObjectIdSchema }),
   z.strictObject({
     kind: z.literal('working'),
-    paths: z.array(repositoryStashPathSchema).min(1).max(1_000),
+    paths: z.array(repositoryStashPathSchema).min(1).max(10_000),
     includeUntracked: z.boolean(),
     changesSnapshot: repositoryDiffSnapshotSchema.optional(),
   }),

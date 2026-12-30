@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -33,6 +34,8 @@ const STASH_CHANGE_TIMEOUT_MS: u64 = 120_000;
 const PATCH_OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 /// UTF-16 units that the paths of one command may take. Windows allows 32,767 for all of it.
 const PATH_ARGUMENTS_LIMIT: usize = 24_000;
+/// How many new files are read at once for a patch, each by a Git of its own.
+const UNTRACKED_READS: usize = 8;
 /// The last second of the year 9999. The contract's dates have four-digit years.
 const LAST_CONTRACT_SECOND: i64 = 253_402_300_799;
 const MAX_STASH_MESSAGE: usize = 16_384;
@@ -777,14 +780,20 @@ async fn read_working_patch(
             base,
             "--",
         ];
-        for paths in path_batches(tracked_paths, &changes) {
+        // Git also reads what is below a path, which must not appear a second time.
+        let named: HashSet<&str> = tracked_paths.iter().copied().collect();
+        let tracked_paths: Vec<&str> = tracked_paths
+            .into_iter()
+            .filter(|path| !path.match_indices('/').any(|(end, _)| named.contains(&path[..end])))
+            .collect();
+        for batch in path_batches(tracked_paths, &changes) {
             let mut args = args.clone();
-            args.extend(paths.into_iter().map(str::to_owned));
+            args.extend(batch.into_iter().map(str::to_owned));
             append_patch(&mut patch, run_patch(runner, cwd, &args).await?)?;
         }
     }
-    for path in untracked_paths {
-        let args = git_args![
+    let reads = untracked_paths.into_iter().map(|path| {
+        git_args![
             "diff",
             "--no-ext-diff",
             "--src-prefix=a/",
@@ -796,14 +805,13 @@ async fn read_working_patch(
             "--",
             "/dev/null",
             path,
-        ];
-        // `--no-index` reports a difference with exit status 1.
-        let bytes = match runner.run(&args, read_options(cwd, PATCH_OUTPUT_LIMIT)).await {
-            Ok(CommandResult { stdout, .. }) => stdout,
-            Err(Error::Git(GitError::Command(command))) if command.exit_code == Some(1) => command.stdout,
-            Err(error) => return Err(error),
-        };
-        append_patch(&mut patch, bytes)?;
+        ]
+    });
+    let reads: Vec<Vec<String>> = reads.collect();
+    let mut untracked =
+        futures::stream::iter(reads.into_iter().map(|args| read_new_file(runner, cwd, args))).buffered(UNTRACKED_READS);
+    while let Some(bytes) = untracked.next().await {
+        append_patch(&mut patch, bytes?)?;
     }
     Ok(patch)
 }
@@ -834,6 +842,15 @@ fn path_batches<'a>(mut paths: Vec<&'a str>, changes: &'a RepositoryWorkingChang
     }
     batches.push(batch);
     batches
+}
+
+async fn read_new_file(runner: &dyn GitRun, cwd: &Path, args: Vec<String>) -> Result<Vec<u8>> {
+    // `--no-index` reports a difference with exit status 1.
+    match runner.run(&args, read_options(cwd, PATCH_OUTPUT_LIMIT)).await {
+        Ok(CommandResult { stdout, .. }) => Ok(stdout),
+        Err(Error::Git(GitError::Command(command))) if command.exit_code == Some(1) => Ok(command.stdout),
+        Err(error) => Err(error),
+    }
 }
 
 fn append_patch(patch: &mut Vec<u8>, bytes: Vec<u8>) -> Result<()> {

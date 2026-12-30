@@ -5,7 +5,7 @@
 //! operation. An error is returned only where the original threw one: the caller turns it into the
 //! failure the operation ends with.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::dto::FailureReason;
@@ -322,13 +322,17 @@ async fn save_changes(
     } else {
         // A renamed file is saved together with its old name. The file a copy came from is another
         // file, whose changes were not selected.
-        let stash_paths: Vec<String> = unique(selected.iter().flat_map(|path| {
-            let previous = tracked()
-                .find(|change| change.path == *path && change.status == RepositoryWorkingChangeStatus::Renamed)
-                .and_then(|change| change.previous_path.as_deref())
-                .filter(|previous| !previous.is_empty());
-            previous.into_iter().chain(std::iter::once(*path))
-        }))
+        let mut previous: HashMap<&str, &str> = HashMap::new();
+        for change in tracked().filter(|change| change.status == RepositoryWorkingChangeStatus::Renamed) {
+            if let Some(name) = change.previous_path.as_deref().filter(|name| !name.is_empty()) {
+                previous.entry(&change.path).or_insert(name);
+            }
+        }
+        let stash_paths: Vec<String> = unique(
+            selected
+                .iter()
+                .flat_map(|path| previous.get(path).copied().into_iter().chain(std::iter::once(*path))),
+        )
         .into_iter()
         .map(str::to_owned)
         .collect();

@@ -654,15 +654,25 @@ export function ChangesView({
           {
             id: 'stash-selected',
             label: paths.length > 1 ? `Stash ${paths.length} Files…` : 'Stash File…',
-            disabled: paths.length === 0 || onStashPaths === undefined,
-            disabledReason: paths.length === 0 ? 'This row is not a stashable working-tree file.' : undefined,
+            disabled: paths.length === 0 || paths.length > 10_000 || onStashPaths === undefined,
+            disabledReason:
+              paths.length === 0
+                ? 'This row is not a stashable working-tree file.'
+                : paths.length > 10_000
+                  ? 'At most 10,000 selected files can be stashed at once.'
+                  : undefined,
             run: () => onStashPaths?.(paths),
           },
           {
             id: 'save-selected-patch',
             label: 'Save as Patch…',
-            disabled: paths.length === 0 || onSavePatch === undefined,
-            disabledReason: paths.length === 0 ? 'This row is not a patchable working-tree file.' : undefined,
+            disabled: paths.length === 0 || paths.length > 10_000 || onSavePatch === undefined,
+            disabledReason:
+              paths.length === 0
+                ? 'This row is not a patchable working-tree file.'
+                : paths.length > 10_000
+                  ? 'At most 10,000 files can be saved as one patch.'
+                  : undefined,
             run: () => onSavePatch?.(paths),
           },
           menuSeparator,

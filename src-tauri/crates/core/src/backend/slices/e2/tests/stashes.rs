@@ -1014,3 +1014,27 @@ async fn an_application_that_was_stopped_says_whether_it_changed_anything() {
         }
     }
 }
+
+/// As many as the list of changes shows can be selected, here with files that stay.
+#[tokio::test]
+async fn stashes_more_than_a_thousand_selected_files() {
+    let f = Fixture::over(TempRepo::init().await, TestBackend::new()).await;
+    let names: Vec<String> = (0..1_600).map(|index| format!("folder/file {index:04}")).collect();
+    for name in &names {
+        f.repository.write(name, "base\n");
+    }
+    f.repository.git(&["add", "--all"]).await;
+    f.repository.git(&["commit", "--quiet", "--message", "Base"]).await;
+    for name in &names {
+        f.repository.write(name, "changed\n");
+    }
+    let request = json!({ "kind": "save", "message": "many", "includeUntracked": false, "paths": names[..1_500] });
+    succeeded(&f.stash_action(request).await);
+    let left = f.repository.git(&["diff", "--name-only"]).await;
+    assert_eq!(left.lines().count(), 100);
+    let saved = f
+        .repository
+        .git(&["diff", "--name-only", "stash@{0}^", "stash@{0}"])
+        .await;
+    assert_eq!(saved.lines().count(), 1_500);
+}

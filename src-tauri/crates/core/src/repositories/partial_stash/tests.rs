@@ -858,7 +858,8 @@ fn requests_are_validated_like_the_contract() {
     assert!(!parse(save("m".repeat(513), vec![])));
     assert!(!parse(save(String::new(), vec!["../a"])));
     assert!(!parse(save(String::new(), vec![""])));
-    assert!(!parse(save(String::new(), vec!["a"; 1_001])));
+    assert!(parse(save(String::new(), vec!["a"; 10_000])));
+    assert!(!parse(save(String::new(), vec!["a"; 10_001])));
     let rename = |message: &str| serde_json::json!({ "kind": "rename", "stashId": "a".repeat(40), "message": message });
     assert!(parse(rename(&format!("  {}  ", "m".repeat(512)))));
     assert!(!parse(rename("   ")));

@@ -947,10 +947,10 @@ async fn refuses_link_and_submodule_changes_missing_prefixes_and_oversized_patch
             .collect::<String>()
             .into_bytes()
     };
-    assert!(f.validate(&files(1_000)).await.is_ok());
+    assert!(f.validate(&files(10_000)).await.is_ok());
     assert_eq!(
-        refusal(f.validate(&files(1_001)).await),
-        "The patch must contain between 1 and 1,000 file changes."
+        refusal(f.validate(&files(10_001)).await),
+        "The patch must contain between 1 and 10,000 file changes."
     );
     let malformed = f.validate(b"malformed").await.unwrap_err();
     assert!(malformed.is_git_command());
@@ -959,7 +959,7 @@ async fn refuses_link_and_submodule_changes_missing_prefixes_and_oversized_patch
     let silent = Scripted::new(|_| Step::Output(Vec::new()));
     assert_eq!(
         refusal(validate_patch(&silent, &f.repository.path, SMALL_PATCH).await),
-        "The patch must contain between 1 and 1,000 file changes."
+        "The patch must contain between 1 and 10,000 file changes."
     );
     // The paths Git parsed are checked even when the patch's own headers look harmless.
     let escaping = Scripted::new(|_| Step::Output(b"1\t0\tfine.txt\x000\t1\t../outside.txt\0".to_vec()));
@@ -970,7 +970,7 @@ async fn refuses_link_and_submodule_changes_missing_prefixes_and_oversized_patch
     let (args, options) = escaping.calls().remove(0);
     assert_eq!(args, git_args!["apply", "--numstat", "-z", "-"]);
     assert_eq!(options.stdin.as_deref(), Some(SMALL_PATCH));
-    assert_eq!(options.max_output_bytes, Some(1024 * 1024));
+    assert_eq!(options.max_output_bytes, Some(MAXIMUM_PATCH_BYTES));
     assert_eq!(options.timeout_ms, Some(10_000));
     assert_eq!(options.cwd, f.repository.path);
     assert!(options.index_file.is_none());
@@ -1674,7 +1674,7 @@ fn validates_patch_requests_like_the_contract() {
         assert_eq!(sample("repositoryPatchExportRequestSchema", &request)["target"], target);
         sample("repositoryPatchTargetSchema", &request.target);
     }
-    let many: Vec<String> = (0..1_001).map(|index| format!("f{index}")).collect();
+    let many: Vec<String> = (0..10_001).map(|index| format!("f{index}")).collect();
     for target in [
         json!({ "kind": "commit", "commitId": "HEAD" }),
         json!({ "kind": "commit", "commitId": commit, "parent": 0 }),
