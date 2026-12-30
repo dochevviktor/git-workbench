@@ -364,6 +364,8 @@ impl GitRunner {
         let invocation = program_invocation(&executable, &command_args)
             .await
             .map_err(|_| GitError::Spawn)?;
+        #[cfg(test)]
+        assert_fits_windows(&invocation.args);
         if cancelled(&options) {
             return Err(GitError::Cancelled.into());
         }
@@ -503,6 +505,19 @@ impl GitRun for GitRunner {
             Err(error) => Err(error),
         }
     }
+}
+
+/// Windows starts no program whose command line is longer than 32,767 characters. Every test looks out
+/// for that, because other systems allow far more.
+#[cfg(test)]
+fn assert_fits_windows(args: &[String]) {
+    // A space and the quotes that Windows needs, and room for the path of the program.
+    let length: usize = args.iter().map(|arg| crate::text::utf16_len(arg) + 3).sum();
+    let shown: Vec<&String> = args.iter().take(8).collect();
+    assert!(
+        length < 32_000,
+        "Windows cannot start this command of {length} characters: {shown:?}"
+    );
 }
 
 #[cfg(test)]
