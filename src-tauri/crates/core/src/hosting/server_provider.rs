@@ -344,13 +344,20 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The state of `key`, replaced by `initial()` when `page` is the first page or nothing is known
-/// yet. A new credential evicts the oldest one once the limit is reached.
-fn continuation<T>(states: &Continuations<T>, key: String, page: u32, initial: impl FnOnce() -> T) -> Arc<Mutex<T>> {
+/// The state of `key`. The first page starts it over with `initial()`; a later page has to
+/// continue what is known. A new credential evicts the oldest one once the limit is reached.
+fn continuation<T>(
+    states: &Continuations<T>,
+    key: String,
+    page: u32,
+    initial: impl FnOnce() -> T,
+) -> Result<Arc<Mutex<T>>> {
     let mut states = locked(states);
     let existing = states.iter().position(|(candidate, _)| *candidate == key);
-    match existing {
-        Some(index) if page != 1 => states[index].1.clone(),
+    if page != 1 {
+        return existing.map(|index| states[index].1.clone()).ok_or_else(stale_page);
+    }
+    Ok(match existing {
         Some(index) => {
             let state = Arc::new(Mutex::new(initial()));
             states[index].1 = state.clone();
@@ -364,7 +371,7 @@ fn continuation<T>(states: &Continuations<T>, key: String, page: u32, initial: i
             states.push((key, state.clone()));
             state
         }
-    }
+    })
 }
 
 fn stale_page() -> Error {
@@ -460,7 +467,7 @@ impl BitbucketProvider {
     ) -> Result<HostedRepositories> {
         let offsets = continuation(&self.server_offsets, sha256_hex(token), page, || {
             HashMap::from([(1, 0)])
-        });
+        })?;
         let offset = locked(&offsets).get(&page).copied().ok_or_else(stale_page)?;
         let body = self
             .get(&format!("/repos?limit=100&start={offset}"), token, cancel)
@@ -524,7 +531,7 @@ impl BitbucketProvider {
                 },
             )]),
             workspaces: HashMap::new(),
-        });
+        })?;
         let mut cursor = locked(&state).cursors.get(&page).copied().ok_or_else(stale_page)?;
         // Visit one bounded workspace/repository page. Empty workspaces remain traversable with Next.
         let known = locked(&state).workspaces.get(&cursor.workspace_page).cloned();

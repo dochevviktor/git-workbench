@@ -653,9 +653,8 @@ async fn remembers_a_bounded_number_of_credentials() {
     provider.repositories(&credential(20), 1, &cancel()).await.unwrap();
     let error = provider.repositories(&credential(0), 3, &cancel()).await.unwrap_err();
     assert_eq!(failure(&error).0, ErrorCode::StaleSnapshot);
-    // That refused request registered its credential again, displacing the next oldest in turn.
-    let error = provider.repositories(&credential(1), 2, &cancel()).await.unwrap_err();
-    assert_eq!(failure(&error).0, ErrorCode::StaleSnapshot);
+    // That refused request displaced nobody: every other credential can still continue.
+    assert!(provider.repositories(&credential(1), 2, &cancel()).await.is_ok());
     assert!(provider.repositories(&credential(3), 2, &cancel()).await.is_ok());
     assert!(provider.repositories(&credential(20), 2, &cancel()).await.is_ok());
     assert_eq!(locked(&provider.server_offsets).len(), 20);
