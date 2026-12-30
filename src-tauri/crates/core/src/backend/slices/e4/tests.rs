@@ -1204,6 +1204,8 @@ async fn a_refused_pull_leaves_an_edit_git_was_told_to_ignore_alone() {
 /// it stops in the conflict with the saved changes waiting in Recovery.
 #[tokio::test]
 async fn a_conflicted_pull_stops_in_recovery_with_the_saved_changes_kept() {
+    const STOPPED: &str =
+        "The pull stopped with conflicts. Resolve and stage the files, then continue or abort from Recovery.";
     for (rebase, staged) in [(false, true), (true, true), (false, false), (true, false)] {
         let site = Site::published().await;
         let peer = site.fixture.peer("peer").await;
@@ -1232,10 +1234,10 @@ async fn a_conflicted_pull_stops_in_recovery_with_the_saved_changes_kept() {
             }))
             .await;
         assert_eq!(pulled.status, OperationStatus::Failed, "rebase={rebase}: {pulled:?}");
-        assert!(
-            pulled.message.ends_with("Saved changes are available in Recovery."),
-            "{}",
-            pulled.message
+        assert_eq!(pulled.failure_reason, Some(FailureReason::Conflict));
+        assert_eq!(
+            pulled.message,
+            format!("{STOPPED} Saved changes are available in Recovery.")
         );
         let recovery = site.recovery().await;
         assert_eq!(
@@ -1250,6 +1252,32 @@ async fn a_conflicted_pull_stops_in_recovery_with_the_saved_changes_kept() {
         assert!(recovery.copies[0].pending);
         assert!(!local.path.join("saved.txt").exists());
     }
+
+    // The same without anything to save.
+    let site = Site::published().await;
+    let peer = site.fixture.peer("peer").await;
+    let before = site
+        .fixture
+        .local
+        .commit_file("file.txt", "local commit\n", "local")
+        .await;
+    site.fixture
+        .peer_commit(&peer, "file.txt", "remote commit\n", "remote")
+        .await;
+    let pulled = site
+        .network(json!({
+            "kind": "pull",
+            "remote": "origin",
+            "branch": "main",
+            "into": "refs/heads/main",
+            "expectedHead": before,
+            "rebase": false,
+            "prune": false,
+        }))
+        .await;
+    assert_eq!(pulled.status, OperationStatus::Failed, "{pulled:?}");
+    assert_eq!(pulled.failure_reason, Some(FailureReason::Conflict));
+    assert_eq!(pulled.message, STOPPED);
 }
 
 /// Nothing happened, so the changes are in the files again, staged as they were.

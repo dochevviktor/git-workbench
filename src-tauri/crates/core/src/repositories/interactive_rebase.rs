@@ -1091,7 +1091,7 @@ fn changes_not_reapplied(mut outcome: OperationOutcome, error: &Error) -> Operat
 }
 
 /// Whether the index holds a conflict. Git's words are no evidence: a hook can print any of them.
-async fn has_conflicts(runner: &dyn GitRun, cwd: &Path) -> Result<bool> {
+pub(crate) async fn has_conflicts(runner: &dyn GitRun, cwd: &Path) -> Result<bool> {
     match runner
         .run(&git_args!["ls-files", "--unmerged", "-z"], read_options(cwd))
         .await

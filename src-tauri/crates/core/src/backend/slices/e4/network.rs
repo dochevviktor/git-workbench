@@ -19,6 +19,7 @@ use crate::git::{AuthPolicy, RunOptions};
 use crate::git_args;
 use crate::ipc::OwnerId;
 use crate::operations::{OperationDescriptor, OperationHandle, OperationOutcome};
+use crate::repositories::interactive_rebase::has_conflicts;
 use crate::repositories::network::{
     check_branch_name, last_fetched_commit, plan_network_operation, run_network_operation, run_pull,
     NetworkFastForwardRequest, NetworkFetchRequest, NetworkPlan, NetworkPullRequest, NetworkPushRequest, PushForce,
@@ -37,6 +38,8 @@ use crate::repositories::remote::{read_remotes, RemoteUrlProblem};
 use crate::watch::background_fetch_scheduler::BackgroundFetchTarget;
 
 const LOCAL_BRANCH_PREFIX: &str = "refs/heads/";
+const PULL_CONFLICTS: &str =
+    "The pull stopped with conflicts. Resolve and stage the files, then continue or abort from Recovery.";
 /// How long the local step of a fast-forward may take.
 const FAST_FORWARD_TIMEOUT_MS: u64 = 120_000;
 
@@ -439,7 +442,15 @@ impl Job {
             }
             handle.set_command(&self.plan.command);
             let git_dir = current.git_dir();
-            let result = run_pull(runner.as_ref(), &self.plan, cwd, git_dir, handle, self.authentication).await?;
+            let mut result = run_pull(runner.as_ref(), &self.plan, cwd, git_dir, handle, self.authentication).await?;
+            // Nothing was in conflict before: an unfinished operation has refused the pull above.
+            if !result.succeeded
+                && result.failure_reason != Some(FailureReason::Cancelled)
+                && has_conflicts(runner.as_ref(), cwd).await.unwrap_or(false)
+            {
+                result.message = PULL_CONFLICTS.to_owned();
+                result.failure_reason = Some(FailureReason::Conflict);
+            }
             if autostash && !result.succeeded {
                 return Err(Error::other(PullStopped(result)));
             }
