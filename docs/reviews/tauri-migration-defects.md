@@ -16,42 +16,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - For a very large folder tree, a refresh during a scan can say "active" although not every folder is watched (a6, by reading).
 - Only the first 1,024 folders of a repository are watched; changes elsewhere are noticed only every 30 s (a6).
 
-### History and diffs
-
-- When saving an old version of a file, the repository's other linked worktrees are not protected as destinations (e1, by reading).
-- History pages, file histories and blames of all tabs of a window share four places; a fifth request is refused (e1, by reading).
-- A history, file history or blame read that hits the 20 s limit is reported as cancelled, not as too slow (e1, by reading).
-- The check read made before a blame inspector opens cannot be cancelled; its read ID is ignored (e1, by reading).
-- More than 10,000 references are cut, which the sidebar says; about 80,000 exceed the 8 MiB read (e1 and b3, by estimate).
-- Cancelling a diff does not stop its short first Git commands; they run to their end (e1, by reading).
-- Listing stashes counts as a write, so every history page stops later requests from joining reads that already run (e1, by reading).
-- Entries beyond the 105,000th of one folder in a revision cannot be listed (b1, by reading).
-- The working diff of a deleted file fails with an internal error when its folder has been replaced by a file (b1 and d1, seen).
-- A line history of a file over 8 MiB says "Historical Save As supports files up to 8 MiB.", which names another feature (a5, by reading).
-- A blame never reaches its 100,000-line cut; it fails with an output-limit error first, at 80,000 lines for example (a5).
-- A quoted path in blame output with an escaped emoji or a missing closing quote is read wrongly (a5).
-- The lookup of an LFS payload for an image diff cannot be stopped once it has started; it ends after at most 20 s (b1).
-
-### Staging, commit and stash
-
-- A stash beyond the newest 100 "no longer exists" for the application (e2, by reading).
-- Pop: when the drop fails, the operation is shown as failed although the stash was applied (e2, by reading).
-- When files were staged, unstaged or discarded but the status read afterwards fails, the change is reported as an error (e2, by reading).
-- Problems in the steps after a commit are written to the log but not shown (e2 and c1, by reading).
-- A cancellation or the output limit that arrives after Git made the commit shows a cancelled or failed commit, with no hint that it may exist (c1 and e2).
-- No more than 100 files can be discarded at once: "Select between 1 and 100 tracked files." (d1).
-- A discarded file whose line endings or content Git converts comes back from Recovery as Git stores it, for example CRLF as LF (d1, seen).
-- A Recovery copy that is no longer needed stays behind when the check after saving finds a change (d1).
-- A file that changed type cannot be selected by hunk (d1).
-- A partial stash, or one of only staged deletions, needs a configured Git identity, while `git stash` has a fallback (d1).
-- If the message of the current commit is over the length limit, the commit composer cannot open (c1, seen).
-- When any commit hook exists, every unrecognised commit failure, a full disk for example, is blamed on a hook and skipping hooks is offered (c1).
-- If the commit at `HEAD` has a date Git cannot interpret, the commit composer does not open (b3, seen).
-- If the commit at `HEAD` is dated before 1970, amending is blocked with "The current commit could not be read." (b3, seen).
-- If recording a stash application fails at the last step, a temporary file stays in the Git folder (a3, by reading).
-- Two stash entries with the same commit cannot be told apart (found with the data-loss fixes).
-- In a repository whose list of tracked files exceeds 4 MiB, applying a stash may be refused (found with the data-loss fixes, by reading).
-
 ### Merge, rebase, cherry-pick, recovery and patches
 
 - The patch save does not keep the destination out of the working tree or `.git` (e5, by reading).
@@ -77,12 +41,6 @@ Items without "seen" or "by reading" are those where the report does not say. A 
 - An octopus merge inside `rebase --rebase-merges` could still reset edits in files marked assume-unchanged (found with the data-loss fixes, by reading).
 - A hard reset with nothing but a staged submodule makes no Recovery copy, so the staged commit is not noted anywhere; the folder stays (found with the later requests, by reading).
 - Exporting a patch of many selected files puts their names on the command line, which Windows limits (found with the later requests, by reading).
-
-### Conflicts
-
-- The conflicts view fails when merge state such as `MERGE_HEAD` cannot be read safely, or with more than 1,000 conflicted files (c2).
-- The reason why a conflicted file cannot be resolved here is shown only after "Resolve and Stage"; the choice buttons stay enabled (c2).
-- A conflict from a no-commit cherry-pick is always labelled "Cherry-picked 'selected commit'" (b0).
 
 ### Interactive rebase
 
@@ -289,6 +247,43 @@ Defects taken over from the original and corrected since, with the commit that e
 - An edit to a file whose name is not UTF-8, made after the review of a removal, asks for a new review (591da15).
 - When adding a submodule fails or is cancelled after cloning, the clone, its repository inside `.git` and the recorded URL are removed again; a folder with other files is kept (a48ca86).
 - Init, update and sync of a submodule whose URL would run a program are refused before Git starts, so the URL no longer reaches `.git/config` (68fe3cf).
+
+### Staging, commit and stash
+
+- Every stash can be applied, popped, dropped and inspected; 1,000 are listed and the menu and the sidebar say when there are more. A stash is identified by its commit; entries with the same commit are the same stash, shown once and dropped together (bb67064).
+- A pop whose stash cannot be deleted counts as a success and says that the stash is still in the list (661e52b).
+- A change that was made is reported as made; only the list of changes is missing until the next refresh (d2a4bb1).
+- What a commit leaves undone after it, a merge state that could not be ended for example, is said with the commit and which button ends it (a65afda).
+- A commit that exists is shown as made even when Git was cancelled, too slow or too talkative after it: `HEAD` is compared before and after (1581caa).
+- Up to 10,000 files can be staged or discarded at once; the discard dialog shows the changes of the first 100 and names all others. The Recovery copy holds all of them (724340c).
+- Recovery gives back the exact bytes that were on disk, for line endings, identifiers, encodings and other filters; Git LFS files come back through Git LFS as before (30a8449).
+- A Recovery copy is removed again when the discard was stopped or changed nothing (117ddb1).
+- A file whose type changed, a file that became a link for example, is only used as a whole, as Git has no patch for a part of it; the buttons for hunks and lines are disabled with that reason (8911b5e).
+- A partial stash works without a configured identity, with the same replacement as git stash (83062c2).
+- The commit composer opens on a commit with a message over the length limit; only amending it is blocked, with the reason (7faaed2).
+- A hook is named, and skipping hooks offered, only for a failure a hook can have caused and Git does not explain otherwise (3f42ed9).
+- No temporary file stays when recording a stash application fails at its last step (786f8af).
+- A stash is applied in a repository of any size (93b72fc).
+
+### Conflicts
+
+- Unreadable merge state costs only the name of the incoming side; beyond 1,000 files the first are listed, all are counted, and each can be opened and resolved (b6a80b5).
+- Why a conflicted file cannot be resolved here is shown with the file, and the choices that are not possible are disabled (5c363bb).
+- The conflict of a cherry-pick or revert without commit is labelled with its branch or commit (54e4b44).
+
+### History and diffs
+
+- An old version of a file is not saved into another worktree of the repository either (39263a9).
+- Each tab has four places of its own for slow reads: history pages, file histories, blames and diffs (977dd8c).
+- A history, file history or blame that reaches its time limit says "Git took too long to respond." (2be72cd).
+- The read made before a blame window opens can be cancelled (3159e5b).
+- The history of a repository with any number of references is shown. The first 50,000 are read, those of the current branch first, and the sidebar says that some are missing (b26de70).
+- Every Git command of a cancelled diff ends with it, the lookup of a Git LFS file included (be9c765).
+- Listing stashes is a read, and other reads are shared meanwhile (bc77cfc).
+- Folders are listed up to a million entries; beyond that the list says that the limit is reached (8da0853).
+- A line history of a file over 8 MiB names the right feature and points to the history of the whole file (b170b37).
+- A blame shows the first 100,000 lines of a longer file, with the note that the file is cut (d4f0253).
+- Escaped characters in the file names of a blame are read as they are (ab41ffd).
 
 ## Defects of the original that the port no longer has
 
