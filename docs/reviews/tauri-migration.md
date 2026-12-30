@@ -204,7 +204,7 @@ Ordered by what blocks a release first.
 - [x] The notices contain the license texts of the Rust crates, not only their names.
 - [x] CI builds the packages on `ubuntu-24.04`, the oldest Ubuntu whose Git the application supports,
       because a package needs the glibc it was built with. One built on Fedora 44 is for that system.
-- [ ] Rewrite [the release record](ci-releases.md) for the Tauri packages once CI has run.
+- [x] [The release record](ci-releases.md) describes the Tauri packages; the Electron one is kept beside it.
 
 ### Small cleanups
 

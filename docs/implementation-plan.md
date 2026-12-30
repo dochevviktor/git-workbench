@@ -18,19 +18,19 @@ work. The source-return option is explicitly requested behavior; the catalogue's
 on the destination. [Alignment and evidence](research/fork-catalogue-alignment.md#branch-use-correction--2026-10-15)
 retain this distinction and native-platform limits. Verification is recorded in the progress ledger.
 
-CI toolbar correction (2026-10-09): [packaged native failures](reviews/ci-releases.md#compact-toolbar-correction--2026-10-09)
+CI toolbar correction (2026-10-09): [packaged native failures](reviews/ci-releases-electron.md#compact-toolbar-correction--2026-10-09)
 at `5d27bc6` share an accessible-name change at compact widths. Explicit toolbar action labels and
 a three-width native/package regression address it. The first hosted rerun also exposed a watcher-limit
 notification failure, corrected with a controlled regression. Final hosted validation, installer
 uploads, complete bundle assembly and Arch verification pass on `2c64340`. P14 remains partial.
 
-CI release-validation correction (2026-10-08): [first hosted-run failures and fixes](reviews/ci-releases.md#first-hosted-run-correction--2026-10-08)
+CI release-validation correction (2026-10-08): [first hosted-run failures and fixes](reviews/ci-releases-electron.md#first-hosted-run-correction--2026-10-08)
 records successful native installer generation at `efedbb4` and validation failures that blocked
 uploads/publication. Corrections drain directory-watcher resources, use cross-platform test commands,
 respect responsive editor width, reconcile intentional window shutdown and align one Windows Git-flow
 integration deadline. Release policy and P14's wider gates remain unchanged; native reruns are required.
 
-CI distribution follow-up (2026-10-08): [versioned installers and Arch packaging](reviews/ci-releases.md)
+CI distribution follow-up (2026-10-08): [versioned installers and Arch packaging](reviews/ci-releases-electron.md)
 extends the green three-OS CI with native installer artifacts and version-gated GitHub Releases.
 Local Linux packaging, sandbox smoke, Arch recipe construction and release-policy tests are verified;
 the new hosted Windows/macOS packaging and actual publication need their first run. P14 remains partial.
@@ -413,7 +413,7 @@ CI compact toolbar correction, 2026-10-09: `npm run check` passes **736 unit/int
 one Windows-only skip**. The three-width regression reproduces the original accessible-name change
 and passes after the correction; it is included in native and packaged smoke. The full desktop suite
 passes **99 scenarios with six explicit skips**, without retries. Hosted verification is recorded in
-the [CI record](reviews/ci-releases.md#compact-toolbar-correction--2026-10-09).
+the [CI record](reviews/ci-releases-electron.md#compact-toolbar-correction--2026-10-09).
 The first hosted rerun passes macOS native/package checks but exposes a watcher-limit notification
 failure. Its correction passes final check (**739 tests, 11 explicit skips**), build/AppImage,
 **20 package scenarios** and **eight session/window desktop scenarios**. At `2c64340`, hosted Windows
@@ -427,7 +427,7 @@ explicit skips**, including the new service/window/tab watcher-shutdown regressi
 creation pass; the full desktop suite passes **99 scenarios (five skips)** and the final AppImage
 passes **19 scenarios (one Windows-only skip)** without retries. All three close routes also pass
 three consecutive runs. The
-[release follow-up](reviews/ci-releases.md#first-hosted-run-correction--2026-10-08) records packaged checks,
+[release follow-up](reviews/ci-releases-electron.md#first-hosted-run-correction--2026-10-08) records packaged checks,
 the successful hosted installer builds and the remaining Windows/macOS/publication verification.
 P14 remains partial.
 
@@ -437,7 +437,7 @@ type/lint/format checks. Linux production build/AppImage creation and **19 packa
 resolution, `makepkg --printsrcinfo`, an offline package build and package-content/sandbox-permission
 checks. Release tests exercise fixture assembly, version conflicts, stale commits, draft retries,
 upload failures and checksum validation; `actionlint` accepts the workflow. See the
-[release record](reviews/ci-releases.md) for full-check results and unverified hosted/signing/AUR gates.
+[release record](reviews/ci-releases-electron.md) for full-check results and unverified hosted/signing/AUR gates.
 
 Fifth CI follow-up, 2026-10-08: the original F19/F20 scenarios and four controlled menu cases pass
 three consecutive one-core runs (**18 passes**, no retries). Local check passes **718 tests with five

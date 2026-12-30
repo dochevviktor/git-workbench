@@ -1,13 +1,13 @@
 # P14 audit and Linux release candidate — 2026-10-01
 
-CI toolbar follow-up (2026-10-09): [compact-width correction](ci-releases.md#compact-toolbar-correction--2026-10-09)
+CI toolbar follow-up (2026-10-09): [compact-width correction](ci-releases-electron.md#compact-toolbar-correction--2026-10-09)
 adds independent F31/F34 accessible-name coverage for F32/F33/F37 settings entry on native and packaged
 apps. The regression reproduces the hosted failure locally. A separate F02 watcher-limit notification
 correction also has controlled coverage. Final hosted validation, native/package checks and installer
 uploads pass on all three OSes at `2c64340`, followed by successful complete-bundle and Arch verification.
 Versioned publication, the feature ledger's case-level unknowns and broader P14 gates remain separate.
 
-CI distribution update (2026-10-08): [versioned installers and Arch packaging](ci-releases.md)
+CI distribution update (2026-10-08): [versioned installers and Arch packaging](ci-releases-electron.md)
 supersedes the original local-only publishing policy below. New CI creates version-gated GitHub
 Releases with Windows/Linux/macOS installers and an Arch recipe. Local Linux/Arch checks pass;
 the new hosted packaging/publication path and trusted signing remain unverified. P14 stays partial.
@@ -108,13 +108,13 @@ Evidence is retained in `release/p14/commit-refresh-before` and the correspondin
 
 ## Feature ledger
 
-Release validation follow-up (2026-10-08): [the first hosted-run correction](ci-releases.md#first-hosted-run-correction--2026-10-08)
+Release validation follow-up (2026-10-08): [the first hosted-run correction](ci-releases-electron.md#first-hosted-run-correction--2026-10-08)
 adds F02/F03 watcher shutdown guarantees and portable F32/F33/F37 package test entry points. The local
 742-test check, full 99-scenario desktop suite and all 19 applicable AppImage scenarios pass. The native installers built successfully on
 the hosted runners; the new validation corrections and actual publication need a fresh CI run.
 Feature-family, native-device, signing and live-service gates below remain separate.
 
-Distribution maintenance (2026-10-08): [CI release verification](ci-releases.md) adds native installer
+Distribution maintenance (2026-10-08): [CI release verification](ci-releases-electron.md) adds native installer
 artifacts, version/commit-bound release publication, complete checksums and a generated Arch recipe.
 Linux package smoke preserves the existing sandbox/isolation assertions; the Arch build validates
 dependencies, metadata, content and sandbox permissions. No F-item status changes: this is delivery
