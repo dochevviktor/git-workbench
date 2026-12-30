@@ -38,6 +38,7 @@ use super::recovery::{
     LocalChangesInput, RecoveryContext, RepositoryLocalChangesPolicy, RepositoryLocalChangesPreview,
 };
 use super::reference::{read_reference_context, ReferenceContextInput, ReferencePurpose, RepositoryReferenceContext};
+use super::staging::shown_path;
 use super::working_tree::{read_working_changes, ReadWorkingChangesInput, RepositoryWorkingChanges};
 
 mod hidden_edits;
@@ -1068,6 +1069,13 @@ async fn run_reset(
         save_discard_recovery(runner, recovery_context(context), &title, &reviewed.changes.paths).await?;
     }
 
+    // A submodule is in no Recovery copy, because its folder stays. What was staged for it does not.
+    let submodules = if hard && !reviewed.changes.left_out.is_empty() {
+        staged_submodules(runner, &context.cwd).await?
+    } else {
+        Vec::new()
+    };
+
     let mode = reset.mode.as_str();
     let args = git_args![
         "reset",
@@ -1133,12 +1141,14 @@ async fn run_reset(
         if discards {
             notes.push_str(" A Recovery copy preserves the discarded tracked changes.");
         }
+        notes.push_str(&unstaged_submodules_note(&submodules));
         with_note(&format!("Reset '{branch}' ({mode}) to '{}'.", target.label()), &notes)
     };
-    Ok(OperationOutcome::succeeded(
-        message,
-        display_output(&result.stdout, &result.stderr),
-    ))
+    let mut output = display_output(&result.stdout, &result.stderr);
+    for (path, commit) in &submodules {
+        output.push_str(&format!("\n{path}: {commit} was staged"));
+    }
+    Ok(OperationOutcome::succeeded(message, output.trim_start()))
 }
 
 /// The outcome of an interrupted reset that could not be done to its end either.
@@ -1172,6 +1182,46 @@ async fn reset_changed_nothing(
     head.ok() == context.head.commit
         && changes.is_ok_and(|changes| changes.snapshot == reviewed.changes.snapshot)
         && written.is_ok_and(|files| files.is_empty())
+}
+
+/// The submodules with a staged commit, and that commit.
+async fn staged_submodules(runner: &dyn GitRun, cwd: &Path) -> Result<Vec<(String, String)>> {
+    let args = git_args![
+        "diff-index",
+        "--cached",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+        "HEAD",
+        "--"
+    ];
+    let listing = runner.run(&args, read_options(cwd)).await?.text();
+    let mut fields = listing.split('\0');
+    let mut submodules = Vec::new();
+    // `:<mode> <mode> <object> <object> <status>`, then the path.
+    while let (Some(change), Some(path)) = (fields.next(), fields.next()) {
+        let mut parts = change.split(' ').skip(1);
+        if let (Some("160000"), _, Some(commit)) = (parts.next(), parts.next(), parts.next()) {
+            submodules.push((path.to_owned(), commit.to_owned()));
+        }
+    }
+    Ok(submodules)
+}
+
+fn unstaged_submodules_note(submodules: &[(String, String)]) -> String {
+    let mut named = submodules
+        .iter()
+        .take(3)
+        .map(|(path, commit)| format!("{} for {}", truncate_utf16(commit, 7), shown_path(path)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    match submodules.len() {
+        0 => return String::new(),
+        1..=3 => {}
+        count => named.push_str(&format!(" and {} more", count - 3)),
+    }
+    format!(" No longer staged: {named}. The folders of submodules stay as they are.")
 }
 
 /// The NUL-separated paths whose index entry differs from `HEAD`, intent-to-add entries included.

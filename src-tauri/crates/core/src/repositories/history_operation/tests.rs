@@ -2742,3 +2742,30 @@ async fn a_reset_that_was_stopped_before_it_changed_anything_says_so() {
         }
     }
 }
+
+/// The folder of a submodule stays, so there is no copy of it. What was staged for it is told.
+#[tokio::test]
+async fn a_hard_reset_names_the_staged_commit_of_a_submodule() {
+    let f = fixture(false).await;
+    let repository = &f.bench.repository;
+    let staged = "1234567890abcdef1234567890abcdef12345678";
+    std::fs::create_dir_all(repository.path.join("libs/module")).unwrap();
+    let entry = format!("160000,{},libs/module", f.base);
+    repository.git(&["update-index", "--add", "--cacheinfo", &entry]).await;
+    repository
+        .git(&["commit", "--quiet", "--message", "Add a submodule"])
+        .await;
+    let head = repository.head().await;
+    let entry = format!("160000,{staged},libs/module");
+    repository.git(&["update-index", "--cacheinfo", &entry]).await;
+    let outcome = f.bench.succeed(&reset(&head, Mode::Hard), CONFIRM).await;
+    assert!(
+        outcome
+            .message
+            .ends_with(" No longer staged: 1234567 for 'libs/module'. The folders of submodules stay as they are."),
+        "{}",
+        outcome.message
+    );
+    assert!(outcome.output.contains(&format!("libs/module: {staged} was staged")));
+    assert!(repository.path.join("libs/module").is_dir());
+}
