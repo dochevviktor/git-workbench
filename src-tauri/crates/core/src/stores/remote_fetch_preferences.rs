@@ -4,6 +4,9 @@
 //! whether background fetching is enabled at all. Changes are applied to the state in memory and
 //! saved one at a time. A document that cannot be understood is set aside as
 //! `<name>.corrupt-<milliseconds>-<uuid>` and nothing is opted out, so every remote stays enabled.
+//!
+//! The document is bounded. What is recorded beyond that takes the place of the repository that has
+//! not been asked about for the longest time.
 
 use std::path::PathBuf;
 
@@ -13,10 +16,11 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use super::support::{integral_numbers, quarantine_document, read_text_lossy, replace_document};
 use crate::error::{Error, Result};
-use crate::ipc::validate::{check, is_remote_name, is_repository_id, max_items, Validate, Validation};
+use crate::ipc::validate::{check, is_remote_name, is_repository_id, Validate, Validation};
 
 const MAXIMUM_REPOSITORIES: usize = 1_000;
-const MAXIMUM_REMOTES_PER_REPOSITORY: usize = 100;
+/// As many as the list of remotes names.
+const MAXIMUM_REMOTES_PER_REPOSITORY: usize = 1_000;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -28,7 +32,6 @@ struct PreferenceEntry {
 impl Validate for PreferenceEntry {
     fn validate(&self) -> Validation {
         check(is_repository_id(&self.repository_id), "repository id")?;
-        max_items(&self.remotes, MAXIMUM_REMOTES_PER_REPOSITORY, "remotes")?;
         check(self.remotes.iter().all(|remote| is_remote_name(remote)), "remote name")
     }
 }
@@ -50,14 +53,13 @@ struct PreferenceFile {
 impl Validate for PreferenceFile {
     fn validate(&self) -> Validation {
         check(self.version == 1 || self.version == 2, "fetch preference version")?;
-        max_items(&self.entries, MAXIMUM_REPOSITORIES, "fetch preference entries")?;
         self.entries.validate()
     }
 }
 
 struct State {
-    /// The opted-out remotes of each repository, in the order they were first recorded. `None`
-    /// until the document has been read.
+    /// The opted-out remotes of each repository, the one used last at the end. `None` until the
+    /// document has been read.
     entries: Option<Vec<(String, Vec<String>)>>,
     enabled: bool,
 }
@@ -75,6 +77,24 @@ impl State {
             .map(|(_, remotes)| remotes)
     }
 
+    /// Notes that the repository is in use, so that others make room before it.
+    fn touch(&mut self, repository_id: &str) {
+        let entries = self.entries();
+        if let Some(index) = entries.iter().position(|(id, _)| id == repository_id) {
+            entries[index..].rotate_left(1);
+        }
+    }
+
+    /// Drops what the document has no room for, the oldest first. An older version wrote documents
+    /// that are too long, so this also follows a read.
+    fn trim(&mut self) {
+        let entries = self.entries();
+        entries.drain(..entries.len().saturating_sub(MAXIMUM_REPOSITORIES));
+        for (_, remotes) in entries {
+            remotes.drain(..remotes.len().saturating_sub(MAXIMUM_REMOTES_PER_REPOSITORY));
+        }
+    }
+
     fn remotes_mut(&mut self, repository_id: &str) -> Option<&mut Vec<String>> {
         self.entries()
             .iter_mut()
@@ -89,7 +109,8 @@ impl State {
         entries.len() != before
     }
 
-    fn document(&self) -> Result<String> {
+    fn document(&mut self) -> Result<String> {
+        self.trim();
         let document = PreferenceFile {
             version: 2,
             enabled: self.enabled,
@@ -99,7 +120,7 @@ impl State {
                 .flatten()
                 .map(|(repository_id, remotes)| PreferenceEntry {
                     repository_id: repository_id.clone(),
-                    remotes: remotes.iter().take(MAXIMUM_REMOTES_PER_REPOSITORY).cloned().collect(),
+                    remotes: remotes.clone(),
                 })
                 .collect(),
         };
@@ -156,7 +177,8 @@ impl RemoteFetchPreferenceStore {
     }
 
     pub async fn disabled_remotes(&self, repository_id: &str) -> Result<Vec<String>> {
-        let state = self.loaded().await?;
+        let mut state = self.loaded().await?;
+        state.touch(repository_id);
         Ok(state.remotes(repository_id).cloned().unwrap_or_default())
     }
 
@@ -281,6 +303,7 @@ impl RemoteFetchPreferenceStore {
                     }
                 }
                 state.entries = Some(entries);
+                state.trim();
             }
             None => {
                 state.entries = Some(Vec::new());
@@ -496,10 +519,6 @@ mod tests {
         );
 
         let entry = |remotes: Value| json!({ "version": 2, "enabled": true, "entries": [{ "repositoryId": a, "remotes": remotes }] });
-        let hundred_and_one: Vec<String> = (0..101).map(|index| format!("remote-{index}")).collect();
-        let thousand_and_one: Vec<Value> = (0..1001)
-            .map(|index| json!({ "repositoryId": format!("repo-{index:064x}"), "remotes": [] }))
-            .collect();
         let rejected = [
             "{not-json".to_owned(),
             "[]".to_owned(),
@@ -510,8 +529,6 @@ mod tests {
             json!({ "version": 2, "enabled": true, "entries": [], "extra": 1 }).to_string(),
             json!({ "version": 2, "entries": [{ "repositoryId": "repo-1", "remotes": [] }] }).to_string(),
             json!({ "version": 2, "entries": [{ "repositoryId": a, "remotes": [], "extra": 1 }] }).to_string(),
-            json!({ "version": 2, "entries": thousand_and_one }).to_string(),
-            entry(json!(hundred_and_one)).to_string(),
             entry(json!([""])).to_string(),
             entry(json!(["-option"])).to_string(),
             entry(json!(["my remote"])).to_string(),
@@ -547,6 +564,47 @@ mod tests {
             assert!(store.is_globally_enabled().await.unwrap(), "{text}");
             assert_eq!(names_in(root.path()), ["fetch.json"], "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_opt_out_beyond_the_limit_replaces_the_one_unused_for_longest() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fetch.json");
+        let id = |index: usize| format!("repo-{index:064x}");
+        // Longer than an older version could read again, and written by it all the same.
+        let written: Vec<Value> = (0..=MAXIMUM_REPOSITORIES)
+            .map(|index| json!({ "repositoryId": id(index), "remotes": ["origin"] }))
+            .collect();
+        std::fs::write(&path, json!({ "version": 2, "entries": written }).to_string()).unwrap();
+        let store = RemoteFetchPreferenceStore::new(&path);
+        assert!(!store.is_disabled(&id(0), "origin").await.unwrap());
+        assert_eq!(store.disabled_remotes(&id(1)).await.unwrap(), ["origin"]);
+        store.set_enabled(&repository_id('a'), "origin", false).await.unwrap();
+
+        let reopened = RemoteFetchPreferenceStore::new(&path);
+        for (repository, disabled) in [(repository_id('a'), true), (id(1), true), (id(2), false), (id(3), true)] {
+            assert_eq!(
+                reopened.is_disabled(&repository, "origin").await.unwrap(),
+                disabled,
+                "{repository}"
+            );
+        }
+        assert_eq!(names_in(root.path()), ["fetch.json"]);
+    }
+
+    #[tokio::test]
+    async fn every_remote_of_a_long_list_can_be_opted_out() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fetch.json");
+        let store = RemoteFetchPreferenceStore::new(&path);
+        let id = repository_id('a');
+        for index in 0..=100 {
+            store.set_enabled(&id, &format!("remote-{index}"), false).await.unwrap();
+        }
+        let reopened = RemoteFetchPreferenceStore::new(&path);
+        assert!(reopened.is_disabled(&id, "remote-0").await.unwrap());
+        assert!(reopened.is_disabled(&id, "remote-100").await.unwrap());
+        assert_eq!(names_in(root.path()), ["fetch.json"]);
     }
 
     #[tokio::test]
