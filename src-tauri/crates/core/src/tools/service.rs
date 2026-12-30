@@ -319,6 +319,7 @@ impl Materialized<'_> {
             None => self.directory.insert(self.files.directory()?),
         };
         let folder = directory.path().join(key);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut private = tokio::fs::DirBuilder::new();
         #[cfg(unix)]
         private.mode(0o700);
